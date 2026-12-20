@@ -24,6 +24,7 @@ final class SoundEngine {
     private let musicNode = AVAudioPlayerNode()
     private var nextNodeIndex = 0
     private var started = false
+    private var nodesAttached = false
     private var musicPlaying = false
 
     /// Tampons d'effets pré-générés, indexés par nom.
@@ -50,16 +51,21 @@ final class SoundEngine {
         try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
         try? session.setActive(true)
 
-        // Attacher et connecter tous les nœuds AVANT engine.start().
-        let mixer = engine.mainMixerNode
-        effectNodes = (0..<effectNodeCount).map { _ in AVAudioPlayerNode() }
-        for node in effectNodes {
-            engine.attach(node)
-            engine.connect(node, to: mixer, format: format)
+        // Attacher et connecter tous les nœuds AVANT engine.start(),
+        // une seule fois : si engine.start() échoue et qu'on réessaie,
+        // ré-attacher les mêmes nœuds planterait.
+        if !nodesAttached {
+            let mixer = engine.mainMixerNode
+            effectNodes = (0..<effectNodeCount).map { _ in AVAudioPlayerNode() }
+            for node in effectNodes {
+                engine.attach(node)
+                engine.connect(node, to: mixer, format: format)
+            }
+            musicNode.volume = 0.15
+            engine.attach(musicNode)
+            engine.connect(musicNode, to: mixer, format: format)
+            nodesAttached = true
         }
-        musicNode.volume = 0.15
-        engine.attach(musicNode)
-        engine.connect(musicNode, to: mixer, format: format)
 
         engine.prepare()
         do {

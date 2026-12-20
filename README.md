@@ -1,6 +1,6 @@
 # VoxelMouche
 
-Jeu de casse voxel en vue à la première personne pour iPhone, inspiré des
+Jeu de casse voxel en vue à la première personne pour iPhone et iPad, inspiré des
 jeux de casse voxel : on s'infiltre dans une villa de luxe, on détruit tout
 ce qui peut l'être — murs, meubles, verre — et on ressort avant que
 l'alarme ne sonne trop fort.
@@ -46,11 +46,14 @@ Chaque push sur `main` compile le jeu sur GitHub Actions et publie une
 - dans les **Artifacts** du run GitHub Actions (`VoxelMouche-ipa`).
 
 L'IPA n'est pas signée : il faut la signer soi-même avec son propre
-certificat de développeur Apple avant de l'installer sur son iPhone.
+certificat de développeur Apple avant de l'installer sur son iPhone ou son iPad.
 Aucun certificat, aucune clé et aucun identifiant Apple ne se trouvent
 dans ce repo — et il ne faut jamais en committer.
 
-Configuration requise : iPhone sous iOS 17 minimum.
+Configuration requise : iPhone ou iPad sous iOS / iPadOS 17 minimum.
+Le support iPad (interface adaptée au grand écran, résolution de rendu
+plus prudente pour les puces plus anciennes comme l'A13 de l'iPad 9)
+reste à valider sur appareil réel.
 
 ## Compiler soi-même
 
@@ -77,12 +80,12 @@ script, le repo ne contient que du texte.
 
 ## Architecture
 
-- **Swift natif + Metal**, iOS 17, iPhone, paysage.
+- **Swift natif + Metal**, iOS 17, iPhone + iPad, paysage.
 - **Rendu par ray-marching voxel** dans un shader Metal : pas de maillage
   à reconstruire quand on casse, la grille est lue directement par le GPU.
 - **Grille de 240 × 90 × 180 voxels** de 0,1 m (soit 24 × 9 × 18 m),
   assez fine pour découper un mur proprement, assez petite pour tenir
-  en mémoire sur un iPhone.
+  en mémoire sur un iPhone ou un iPad.
 - **Physique simplifiée** : soutien/effondrement, débris et propagation
   du feu calculés côté CPU sur la grille.
 - **Audio procédural** (`Audio.swift`) : effets et musique synthétisés,

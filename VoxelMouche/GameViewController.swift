@@ -204,6 +204,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var hotbarButtons: [UIButton] = []
     private var toolNameLabel: UILabel!
 
+    /// iPad (ex. iPad 9 / A13) : interface agrandie, rendu plus prudent.
+    private var isPad: Bool { traitCollection.userInterfaceIdiom == .pad }
+    private var uiScale: CGFloat { isPad ? 1.35 : 1 }
+    private var healthBarWidth: CGFloat { 130 * uiScale }
+    private var detectionBarWidth: CGFloat { 180 * uiScale }
+    private var joystickSize: CGFloat { 110 * uiScale }
+
     private let accent = UIColor(red: 1.0, green: 0.55, blue: 0.15, alpha: 1)
     private let panelColor = UIColor(red: 0.07, green: 0.09, blue: 0.14, alpha: 0.88)
 
@@ -235,6 +242,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             mtkView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
+        // A13 (iPad 9) plus faible que l'A15 de l'iPhone 13 et écran plus
+        // grand : on démarre plus bas, l'adaptation fera le reste.
+        renderScale = isPad ? 0.8 : 1.15
+
         world.buildVilla(variant: 0)
         renderer = Renderer(mtkView: mtkView, world: world)
 
@@ -257,6 +268,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             mtkView.drawableSize = CGSize(width: size.width * renderScale,
                                           height: size.height * renderScale)
         }
+        // Position « home » du joystick recalculée pour la taille réelle
+        // de l'écran (la frame initiale était fausse sur grand écran iPad).
+        if joystickTouch == nil, joystickBase != nil {
+            let home = joystickHome
+            moveJoystickUI(to: home, knob: home)
+        }
+    }
+
+    private var joystickHome: CGPoint {
+        CGPoint(x: view.safeAreaInsets.left + 30 + joystickSize / 2,
+                y: view.bounds.height - view.safeAreaInsets.bottom - 50 - joystickSize / 2)
     }
 
     @objc private func frameTick(_ link: CADisplayLink) {
@@ -274,11 +296,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         framesSinceScaleCheck += 1
         guard framesSinceScaleCheck >= 90 else { return }
         framesSinceScaleCheck = 0
-        if frameTimeEMA > 1.0 / 28.0 && renderScale > 0.75 {
-            renderScale -= 0.15
+        let minScale: CGFloat = isPad ? 0.55 : 0.75
+        let maxScale: CGFloat = isPad ? 1.1 : 1.6
+        if frameTimeEMA > 1.0 / 28.0 && renderScale > minScale {
+            renderScale = max(minScale, renderScale - 0.15)
             view.setNeedsLayout()
-        } else if frameTimeEMA < 1.0 / 55.0 && renderScale < 1.6 {
-            renderScale += 0.1
+        } else if frameTimeEMA < 1.0 / 55.0 && renderScale < maxScale {
+            renderScale = min(maxScale, renderScale + 0.1)
             view.setNeedsLayout()
         }
     }
@@ -289,7 +313,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                            color: UIColor = .white, align: NSTextAlignment = .center) -> UILabel {
         let l = UILabel()
         l.text = text
-        l.font = .systemFont(ofSize: size, weight: weight)
+        l.font = .systemFont(ofSize: size * uiScale, weight: weight)
         l.textColor = color
         l.textAlignment = align
         l.numberOfLines = 0
@@ -303,7 +327,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         b.setTitle(title, for: .normal)
         b.setTitleColor(.white, for: .normal)
         b.setTitleColor(UIColor(white: 1, alpha: 0.35), for: .disabled)
-        b.titleLabel?.font = .systemFont(ofSize: size, weight: .bold)
+        b.titleLabel?.font = .systemFont(ofSize: size * uiScale, weight: .bold)
         b.titleLabel?.numberOfLines = 0
         b.titleLabel?.textAlignment = .center
         b.backgroundColor = bg ?? UIColor(red: 0.13, green: 0.17, blue: 0.26, alpha: 0.95)
@@ -345,7 +369,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         NSLayoutConstraint.activate([
             panel.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
             panel.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
-            panel.widthAnchor.constraint(equalToConstant: width),
+            panel.widthAnchor.constraint(equalToConstant: min(width * uiScale, max(320, view.bounds.width - 24))),
             panel.topAnchor.constraint(greaterThanOrEqualTo: overlay.topAnchor, constant: 12),
             panel.bottomAnchor.constraint(lessThanOrEqualTo: overlay.bottomAnchor, constant: -12),
             stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22),
@@ -534,15 +558,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         NSLayoutConstraint.activate([
             objectiveLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             objectiveLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            objectiveLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 560),
+            objectiveLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 560 * uiScale),
             timerLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             timerLabel.topAnchor.constraint(equalTo: objectiveLabel.bottomAnchor, constant: 2),
             moneyLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             moneyLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toastLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 110),
+            toastLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 110 * uiScale),
             toolNameLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toolNameLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -74)
+            toolNameLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -74 * uiScale)
         ])
 
         // Santé
@@ -556,12 +580,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         healthFill.layer.cornerRadius = 6
         healthFill.isUserInteractionEnabled = false
         hud(healthFill)
-        healthFillWidth = healthFill.widthAnchor.constraint(equalToConstant: 130)
+        healthFillWidth = healthFill.widthAnchor.constraint(equalToConstant: healthBarWidth)
         NSLayoutConstraint.activate([
             healthBg.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 64),
             healthBg.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
-            healthBg.widthAnchor.constraint(equalToConstant: 130),
-            healthBg.heightAnchor.constraint(equalToConstant: 12),
+            healthBg.widthAnchor.constraint(equalToConstant: healthBarWidth),
+            healthBg.heightAnchor.constraint(equalToConstant: 12 * uiScale),
             healthFill.leadingAnchor.constraint(equalTo: healthBg.leadingAnchor),
             healthFill.topAnchor.constraint(equalTo: healthBg.topAnchor),
             healthFill.heightAnchor.constraint(equalTo: healthBg.heightAnchor),
@@ -583,8 +607,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         NSLayoutConstraint.activate([
             detectionBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             detectionBar.topAnchor.constraint(equalTo: timerLabel.bottomAnchor, constant: 4),
-            detectionBar.widthAnchor.constraint(equalToConstant: 180),
-            detectionBar.heightAnchor.constraint(equalToConstant: 10),
+            detectionBar.widthAnchor.constraint(equalToConstant: detectionBarWidth),
+            detectionBar.heightAnchor.constraint(equalToConstant: 10 * uiScale),
             detectionFill.leadingAnchor.constraint(equalTo: detectionBar.leadingAnchor),
             detectionFill.topAnchor.constraint(equalTo: detectionBar.topAnchor),
             detectionFill.heightAnchor.constraint(equalTo: detectionBar.heightAnchor),
@@ -592,57 +616,57 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         ])
 
         pauseButton = makeButton("⏸", size: 18)
-        pauseButton.layer.cornerRadius = 22
+        pauseButton.layer.cornerRadius = 22 * uiScale
         pauseButton.contentEdgeInsets = .zero
         pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
         hud(pauseButton)
         NSLayoutConstraint.activate([
             pauseButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             pauseButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            pauseButton.widthAnchor.constraint(equalToConstant: 44),
-            pauseButton.heightAnchor.constraint(equalToConstant: 44)
+            pauseButton.widthAnchor.constraint(equalToConstant: 44 * uiScale),
+            pauseButton.heightAnchor.constraint(equalToConstant: 44 * uiScale)
         ])
 
         // Joystick (positionné dynamiquement, frame-based)
         joystickBase = UIView()
         joystickBase.backgroundColor = UIColor(white: 1, alpha: 0.10)
-        joystickBase.layer.cornerRadius = 55
+        joystickBase.layer.cornerRadius = joystickSize / 2
         joystickBase.layer.borderWidth = 2
         joystickBase.layer.borderColor = UIColor(white: 1, alpha: 0.35).cgColor
         joystickBase.isUserInteractionEnabled = false
-        joystickBase.frame = CGRect(x: 30, y: 220, width: 110, height: 110)
+        joystickBase.frame = CGRect(x: 30, y: 220, width: joystickSize, height: joystickSize)
         view.addSubview(joystickBase)
         hudElements.append(joystickBase)
         joystickKnob = UIView()
         joystickKnob.backgroundColor = UIColor(white: 1, alpha: 0.45)
-        joystickKnob.layer.cornerRadius = 26
+        joystickKnob.layer.cornerRadius = 26 * uiScale
         joystickKnob.isUserInteractionEnabled = false
-        joystickKnob.frame = CGRect(x: 59, y: 249, width: 52, height: 52)
+        joystickKnob.frame = CGRect(x: 59, y: 249, width: 52 * uiScale, height: 52 * uiScale)
         view.addSubview(joystickKnob)
         hudElements.append(joystickKnob)
 
         // Boutons d'action / saut
         actionButton = makeButton("Casser", size: 16, bg: accent.withAlphaComponent(0.92))
-        actionButton.layer.cornerRadius = 39
+        actionButton.layer.cornerRadius = 39 * uiScale
         actionButton.contentEdgeInsets = .zero
         actionButton.addTarget(self, action: #selector(actionDown), for: .touchDown)
         actionButton.addTarget(self, action: #selector(actionUp),
                                for: [.touchUpInside, .touchUpOutside, .touchCancel])
         hud(actionButton)
         jumpButton = makeButton("⬆️\nSaut", size: 14)
-        jumpButton.layer.cornerRadius = 32
+        jumpButton.layer.cornerRadius = 32 * uiScale
         jumpButton.contentEdgeInsets = .zero
         jumpButton.addTarget(self, action: #selector(jumpDown), for: .touchDown)
         hud(jumpButton)
         NSLayoutConstraint.activate([
             actionButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -26),
-            actionButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -84),
-            actionButton.widthAnchor.constraint(equalToConstant: 78),
-            actionButton.heightAnchor.constraint(equalToConstant: 78),
+            actionButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -84 * uiScale),
+            actionButton.widthAnchor.constraint(equalToConstant: 78 * uiScale),
+            actionButton.heightAnchor.constraint(equalToConstant: 78 * uiScale),
             jumpButton.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -16),
             jumpButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -30),
-            jumpButton.widthAnchor.constraint(equalToConstant: 64),
-            jumpButton.heightAnchor.constraint(equalToConstant: 64)
+            jumpButton.widthAnchor.constraint(equalToConstant: 64 * uiScale),
+            jumpButton.heightAnchor.constraint(equalToConstant: 64 * uiScale)
         ])
 
         hotbarStack = UIStackView()
@@ -652,7 +676,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         NSLayoutConstraint.activate([
             hotbarStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
-            hotbarStack.heightAnchor.constraint(equalToConstant: 56)
+            hotbarStack.heightAnchor.constraint(equalToConstant: 56 * uiScale)
         ])
     }
 
@@ -664,7 +688,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             b.tag = i
             b.layer.cornerRadius = 12
             b.contentEdgeInsets = .zero
-            b.widthAnchor.constraint(equalToConstant: 56).isActive = true
+            b.widthAnchor.constraint(equalToConstant: 56 * uiScale).isActive = true
             b.addTarget(self, action: #selector(slotTapped(_:)), for: .touchUpInside)
             hotbarStack.addArrangedSubview(b)
             hotbarButtons.append(b)
@@ -944,7 +968,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 var dx = p.x - joystickOrigin.x
                 var dy = p.y - joystickOrigin.y
                 let len = sqrt(dx * dx + dy * dy)
-                let maxR: CGFloat = 52
+                let maxR: CGFloat = 52 * uiScale
                 if len > maxR {
                     dx = dx / len * maxR
                     dy = dy / len * maxR
@@ -957,8 +981,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 let dx = Float(p.x - lookLast.x)
                 let dy = Float(p.y - lookLast.y)
                 lookLast = p
-                yaw += dx * 0.0042
-                pitch = clampf(pitch - dy * 0.0042, -1.45, 1.45)
+                // Sur iPad, un point est physiquement plus grand :
+                // sensibilité par point réduite pour le même geste.
+                let lookSensitivity: Float = isPad ? 0.0032 : 0.0042
+                yaw += dx * lookSensitivity
+                pitch = clampf(pitch - dy * lookSensitivity, -1.45, 1.45)
             }
         }
     }
@@ -976,7 +1003,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             if touch === joystickTouch {
                 joystickTouch = nil
                 joystickVector = .zero
-                let home = CGPoint(x: 85, y: view.bounds.height - 105)
+                let home = joystickHome
                 moveJoystickUI(to: home, knob: home)
             }
             if touch === lookTouch {
@@ -986,8 +1013,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func moveJoystickUI(to center: CGPoint, knob: CGPoint) {
-        joystickBase.frame = CGRect(x: center.x - 55, y: center.y - 55, width: 110, height: 110)
-        joystickKnob.frame = CGRect(x: knob.x - 26, y: knob.y - 26, width: 52, height: 52)
+        let knobSize = 52 * uiScale
+        joystickBase.frame = CGRect(x: center.x - joystickSize / 2,
+                                    y: center.y - joystickSize / 2,
+                                    width: joystickSize, height: joystickSize)
+        joystickKnob.frame = CGRect(x: knob.x - knobSize / 2,
+                                    y: knob.y - knobSize / 2,
+                                    width: knobSize, height: knobSize)
     }
 
     // MARK: - Boucle de jeu
@@ -1036,14 +1068,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func refreshHUD() {
-        healthFillWidth.constant = 130 * clampf(health, 0, 100) / 100
+        healthFillWidth.constant = healthBarWidth * CGFloat(clampf(health, 0, 100)) / 100
         healthFill.backgroundColor = health > 35
             ? UIColor(red: 0.3, green: 0.9, blue: 0.4, alpha: 1) : .red
         let showDetection = isStory && !alarmTriggered && detection > 0.02
         detectionBar.isHidden = !showDetection
         detectionFill.isHidden = !showDetection
         if showDetection {
-            detectionFillWidth.constant = 180 * clampf(detection, 0, 1)
+            detectionFillWidth.constant = detectionBarWidth * CGFloat(clampf(detection, 0, 1))
             detectionFill.backgroundColor = detection > 0.65 ? .red : .yellow
         }
         if alarmTriggered && isStory {
@@ -1660,9 +1692,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
 
         let sunDir = simd_normalize(SIMD3<Float>(-0.45, 0.75, -0.35))
+        // Aspect ~4:3 sur iPad contre ~19,5:9 sur iPhone : FOV vertical
+        // élargi sur écran moins panoramique pour garder un champ
+        // horizontal jouable.
+        let aspect = view.bounds.height > 0
+            ? Float(view.bounds.width / view.bounds.height) : 2
+        let fovY: Float = aspect < 1.6 ? 1.45 : 1.25
         let params = RenderParams(cameraPos: cameraPos, yaw: camYaw, pitch: camPitch,
                                   time: elapsed, daylight: daylight,
-                                  sunDirection: sunDir, fovY: 1.25,
+                                  sunDirection: sunDir, fovY: fovY,
                                   alarmActive: alarmTriggered)
 
         var boxes: [BoxInstance] = []

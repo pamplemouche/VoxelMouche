@@ -383,7 +383,7 @@ final class Renderer {
         if copyCount > 0 {
             world.grid.withUnsafeBytes { raw in
                 if let base = raw.baseAddress {
-                    staging.contents().copyMemory(from: base, count: copyCount)
+                    staging.contents().copyMemory(from: base, byteCount: copyCount)
                 }
             }
         }
@@ -443,7 +443,7 @@ final class Renderer {
             if copyCount > 0 {
                 world.grid.withUnsafeBytes { raw in
                     if let base = raw.baseAddress {
-                        staging.contents().copyMemory(from: base, count: copyCount)
+                        staging.contents().copyMemory(from: base, byteCount: copyCount)
                     }
                 }
             }
@@ -483,7 +483,7 @@ final class Renderer {
         }
         bytes.withUnsafeBytes { raw in
             if let base = raw.baseAddress {
-                staging.contents().copyMemory(from: base, count: voxelCount)
+                staging.contents().copyMemory(from: base, byteCount: voxelCount)
             }
         }
         blit.copy(from: staging, sourceOffset: 0,
