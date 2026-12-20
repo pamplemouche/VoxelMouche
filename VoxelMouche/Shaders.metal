@@ -98,7 +98,7 @@ float3 materialColor(uint m) {
 
 float materialAlpha(uint m) {
     if (m == 8u || m == 45u) return 0.35; // glass + éclats de verre
-    if (m == 14u) return 0.55; // water
+    if (m == 14u) return 0.62; // water : bassin/piscine, bord lisible
     return 1.0;
 }
 
@@ -128,175 +128,905 @@ float2 faceUV(float3 p, float3 n) {
     return p.xy;
 }
 
-// Texture procédurale d'un matériau : motif reconnaissable (mortier de
-// brique, grain du bois, tuiles, veines du marbre, dalles, dos de
-// livres...), pas seulement la couleur moyenne. Même fonction pour le
-// voxel intact, le morceau en chute et le gravat posé : un voxel non
-// brûlé garde donc exactement sa texture du début à la fin.
-float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p) {
+// Hash d'une cellule 2D de motif (dalle, brique, planche, tuile...) :
+// variation par élément, stable dans le monde comme sur un morceau
+// en chute (uv locales) ou un gravat posé (uv monde).
+float cellHash(float2 cell, float seed) {
+    return hash01(int3(int(floor(cell.x)), int(floor(cell.y)),
+                       int(seed)));
+}
+
+// Texture procédurale d'un matériau : motif reconnaissable et riche
+// (pavés en appareil, coffrage du béton, mortier de brique, grain et
+// nœuds du bois de quai, tôles rivetées et rouille de la coque,
+// strates du rocher, touffes du végétal, caustiques de l'eau du
+// bassin, veines du marbre, tuiles, dos de livres...), pas
+// seulement la couleur moyenne. Même fonction pour le voxel intact,
+// le morceau en chute, le cube matériau du viewmodel et le gravat
+// posé : un voxel non brûlé garde donc exactement sa texture du
+// début à la fin (ids gravats 38-72 = original + 37, voir
+// baseMaterial).
+//
+// Trois échelles dosées, tout procédural, aucune texture externe :
+//   - élément (dalle/brique/planche/tuile, 0,15 à 0,5 m) : hash par
+//     cellule, lisible de loin, c'est elle qui fait la richesse
+//     type capture de référence à distance de jeu ;
+//   - usure basse fréquence (taches, saleté, mousse, rouille,
+//     ~1,4 m) : un hash de cellule, palier >= 1 seulement ;
+//   - micro-détail (grain, granulats, brins, 1,5 à 3 cm) : hash
+//     fin existant, contraste fondu avec la distance (microFade)
+//     pour ne jamais moirer sur une pente d'herbe ou un toit vus
+//     de loin ; les joints d'appareil fondent plus tard
+//     (patFade) vers leur teinte moyenne.
+// Coûts : aucune lecture tex3D ajoutée. Palier 0 : les deux hash
+// historiques + l'arithmétique d'appareil (quelques à ~15 flops
+// selon le matériau, les sin remplacent ceux déjà là). Palier 1 :
+// +1 hash d'usure (+1 hash d'élément là où le motif en demande un,
+// +knots/veine fine/caustiques sur les seuls matériaux concernés).
+// Palier 2 : +1 hash micro et les fissures/rayures fines. Les
+// branches qualité sont uniformes (même palier pour tout l'écran),
+// donc sans divergence. distMeters/quality/time viennent des
+// uniforms existants aux sites d'appel : aucun uniform nouveau,
+// layout Swift<->Metal inchangé.
+float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
+                             float distMeters, float quality,
+                             float time) {
     uint m = baseMaterial(mRaw);
     float3 base = materialColor(m);
     float voxelNoise = hash01(int3(floor(p)));
     float fineNoise = hash01(int3(floor(p * 3.0)));
-    float shade = 0.92 + 0.16 * voxelNoise;
+    float microFade = 1.0 - smoothstep(9.0, 26.0, distMeters);
+    float patFade = 1.0 - smoothstep(26.0, 58.0, distMeters);
+    float jointAmt = 0.40 + 0.60 * patFade;
+    float stain = 0.5;
+    if (quality > 0.5) {
+        stain = hash01(int3(int(floor(p.x * 0.07)),
+                            int(floor(p.y * 0.07)),
+                            int(floor(p.z * 0.07)))
+                       + int3(int(m) * 17, 3, 11));
+    }
+    float micro = fineNoise;
+    if (quality > 1.5) {
+        micro = hash01(int3(floor(p * 7.0)));
+    }
+    float fFine = mix(0.5, fineNoise, microFade);
+    float fMicro = mix(0.5, micro, microFade);
+    float wear = 0.95 + 0.10 * stain;
+    float vShade = 0.94 + 0.12 * mix(0.5, voxelNoise,
+                                     0.35 + 0.65 * microFade);
 
     switch (m) {
-        case 1u: // grass : brins clairs/foncés
-            return base * (0.78 + 0.45 * fineNoise);
-        case 2u: // dirt : terre + cailloux
-            return fineNoise > 0.86 ? base * 1.45 : base * (0.82 + 0.36 * fineNoise);
-        case 3u: // concrete : mouchetis + joints de panneau
-            if (fract1(uv.x / 4.0) < 0.03 || fract1(uv.y / 4.0) < 0.03)
-                return base * 0.72;
-            return base * (0.88 + 0.24 * fineNoise);
-        case 5u: { // brick : rangées + mortier décalé
-            float row = floor(uv.y * 2.0);
-            float offset = fract1(row * 0.5) < 0.25 ? 0.0 : 0.5;
-            if (fract1(uv.y * 2.0) < 0.14
-                || fract1(uv.x + offset) < 0.08)
-                return float3(0.78, 0.74, 0.68);
-            return base * (0.85 + 0.30 * hash01(int3(int(uv.x + offset),
-                                                     int(row), 7)));
+        case 1u: { // grass : plaques de verts, herbe sèche, brins, fleurs
+            float patch = cellHash(uv * 0.16, 1.0);
+            float3 col = mix(base * 0.70, base * 1.20, patch);
+            col = mix(col, float3(0.55, 0.62, 0.22),
+                      smoothstep(0.62, 0.92, stain) * 0.38);
+            col *= 0.82 + 0.36 * fFine;
+            col = mix(col, float3(0.95, 0.85, 0.35),
+                      step(0.985, micro) * microFade * 0.75);
+            return col * vShade;
         }
-        case 6u: // wood : grain horizontal
-        case 7u: {
-            float grain = 0.5 + 0.5 * sin((uv.y * 9.0 + fineNoise * 2.0) * 3.14159);
-            return base * (0.78 + 0.38 * grain);
+        case 2u: { // dirt : mottes, terre humide, cailloux
+            float clod = cellHash(uv * 0.8, 2.0);
+            float3 col = base * (0.74 + 0.38 * clod)
+                       * (0.84 + 0.32 * fFine);
+            col = mix(col, base * 0.55,
+                      smoothstep(0.60, 0.92, stain) * 0.45);
+            col = mix(col, float3(0.56, 0.51, 0.45),
+                      step(0.88, micro) * microFade * 0.65);
+            return col * vShade;
         }
-        case 8u: { // glass : reflet diagonal
-            float streak = smoothstep(0.42, 0.50, fract1((uv.x + uv.y) * 0.35))
-                         - smoothstep(0.58, 0.66, fract1((uv.x + uv.y) * 0.35));
-            return base + float3(0.35) * streak;
+        case 3u: { // concrete : coffrage, trous de banche, coulures
+            float2 panel = float2(fract1(uv.x * 0.1),
+                                  fract1(uv.y * 0.1));
+            float2 pd = min(panel, 1.0 - panel);
+            float joint = 1.0 - smoothstep(0.008, 0.028,
+                                           min(pd.x, pd.y));
+            float tie = 1.0 - smoothstep(0.020, 0.042,
+                                         length(panel - 0.5));
+            float dripHash = cellHash(float2(uv.x * 0.5, 0.0), 3.0);
+            float drip = smoothstep(0.68, 0.95, dripHash)
+                       * (1.0 - panel.y) * 0.20;
+            float3 col = base * (0.87 + 0.26 * fFine) * wear;
+            col = mix(col, float3(0.42, 0.40, 0.36), drip);
+            col *= 1.0 - 0.30 * joint * jointAmt
+                   - 0.35 * tie * microFade;
+            if (quality > 1.5) { // fissure fine, palier haut seul
+                float crack = fabs(fract1(uv.x * 0.23 + uv.y * 0.31
+                                          + stain * 0.7) - 0.5);
+                col *= 1.0 - 0.28 * smoothstep(0.484, 0.5, crack)
+                       * microFade * step(0.55, stain);
+            }
+            return col;
         }
-        case 9u: { // roof : rangées de tuiles décalées
-            float row = floor(uv.y * 2.0);
-            float offset = fract1(row * 0.5) < 0.25 ? 0.0 : 0.5;
-            if (fract1(uv.y * 2.0) < 0.16 || fract1(uv.x * 1.5 + offset) < 0.07)
-                return base * 0.62;
-            return base * (0.88 + 0.24 * fineNoise);
+        case 4u:  // wallWhite : enduit clair, coulures discrètes
+        case 23u: { // plaster : enduit chaud, plus patiné
+            float warm = (m == 23u) ? 1.0 : 0.45;
+            float dripHash = cellHash(float2(uv.x * 0.4, 1.0), 4.0);
+            float drip = smoothstep(0.72, 0.96, dripHash)
+                       * (1.0 - fract1(uv.y * 0.08)) * 0.16 * warm;
+            float3 col = base * (0.93 + 0.14 * fFine)
+                       * (0.97 + 0.06 * stain);
+            col = mix(col, float3(0.62, 0.57, 0.48), drip);
+            if (quality > 1.5) {
+                float crack = fabs(fract1(uv.x * 0.19 - uv.y * 0.27
+                                          + stain) - 0.5);
+                col *= 1.0 - 0.20 * smoothstep(0.487, 0.5, crack)
+                       * microFade * warm;
+            }
+            return col * vShade;
         }
-        case 10u: { // marble : veines
-            float vein = fabs(sin((uv.x * 1.7 + uv.y * 2.9
-                                   + fineNoise * 3.0) * 3.14159));
-            return vein < 0.10 ? base * 0.62 : base * (0.96 + 0.07 * fineNoise);
+        case 5u: { // brick : appareil, mortier sableux, briques cuites
+            float ry = uv.y * 1.4;
+            float row = floor(ry);
+            float off = fract1(row * 0.5) < 0.25 ? 0.0 : 1.05;
+            float bx = (uv.x + off) / 2.1;
+            float bh = cellHash(float2(bx, row), 5.0);
+            float mortar = max(1.0 - smoothstep(0.09, 0.16,
+                                                fract1(ry)),
+                               1.0 - smoothstep(0.035, 0.07,
+                                                fract1(bx)));
+            float3 col = mix(base * 0.76, base * 1.22, bh);
+            col = mix(col, float3(0.74, 0.38, 0.23),
+                      step(0.80, bh) * 0.50);
+            col = mix(col, float3(0.36, 0.21, 0.17),
+                      step(0.93, bh) * 0.55);
+            col *= 0.90 + 0.20 * fFine;
+            col = mix(col, float3(0.88, 0.85, 0.79),
+                      smoothstep(0.80, 0.96, stain) * 0.16);
+            float3 mortarCol = float3(0.76, 0.71, 0.63)
+                             * (0.90 + 0.20 * fFine);
+            return mix(col, mortarCol, mortar * jointAmt) * vShade;
         }
-        case 11u: // gold : éclats
-            return fineNoise > 0.92 ? base * 1.45 : base * shade;
-        case 12u: // metal : panneaux + rivets
-            if (fract1(uv.x / 2.0) < 0.04 || fract1(uv.y / 2.0) < 0.04)
-                return base * 0.66;
-            return base * (0.90 + 0.18 * fineNoise);
-        case 13u: // leaves : masses de feuillage
-            return base * (0.65 + 0.70 * hash01(int3(floor(p * 2.0))));
-        case 14u: { // water : ondulations
-            float wave = 0.5 + 0.5 * sin((uv.x * 2.0 + uv.y * 3.0) * 3.14159);
-            return base * (0.85 + 0.35 * wave);
+        case 6u: // wood : planches de quai/pont, grain, nœuds, grisaille
+        case 7u: { // woodDark : planches sombres, grain riche
+            float prow = floor(uv.y / 1.5);
+            float ph = cellHash(float2(prow, 0.0), float(m));
+            float pf = fract1(uv.y / 1.5);
+            float gap = 1.0 - smoothstep(0.03, 0.10,
+                                         min(pf, 1.0 - pf));
+            float seg = fract1((uv.x + ph * 7.0) / 12.0);
+            float segJoint = 1.0 - smoothstep(0.006, 0.02,
+                                              min(seg, 1.0 - seg));
+            float grain = 0.5 + 0.5 * sin((uv.y * 13.0 + ph * 9.0
+                + sin(uv.x * 0.55 + ph * 4.0) * 1.2) * 3.14159);
+            float3 col = mix(base * 0.80, base * 1.16, ph);
+            if (m == 6u) {
+                col = mix(col, float3(0.58, 0.52, 0.44),
+                          smoothstep(0.55, 0.90, stain) * 0.36);
+            } else {
+                col = mix(col, float3(0.54, 0.33, 0.18), ph * 0.45);
+            }
+            col *= 0.86 + 0.28 * mix(0.5, grain, microFade);
+            if (quality > 0.5) { // nœuds, paliers 1 et 2
+                float kh = cellHash(float2(uv.x / 7.0, prow), 9.0);
+                float2 kc = float2(fract1(uv.x / 7.0) - 0.5,
+                                   pf - 0.5);
+                float knot = step(0.78, kh)
+                    * (1.0 - smoothstep(0.08, 0.22,
+                                        length(kc * float2(1.0, 2.0))));
+                col = mix(col, base * 0.42, knot * 0.70 * microFade);
+            }
+            col *= 1.0 - 0.48 * max(gap, segJoint) * jointAmt;
+            return col * vShade;
         }
-        case 15u: { // carpet : losanges
-            float diamond = fabs(fract1(uv.x) - 0.5) + fabs(fract1(uv.y) - 0.5);
-            return diamond < 0.22 ? base * 1.35 : base * shade;
+        case 8u: { // glass : reflets diagonaux, grands carreaux
+            float diag = fract1((uv.x + uv.y) * 0.30);
+            float streak = smoothstep(0.40, 0.48, diag)
+                         - smoothstep(0.56, 0.64, diag);
+            float diag2 = fract1((uv.x + uv.y) * 0.30 + 0.45);
+            float streak2 = smoothstep(0.44, 0.50, diag2)
+                          - smoothstep(0.54, 0.60, diag2);
+            float2 pane = float2(fract1(uv.x / 6.0),
+                                 fract1(uv.y / 6.0));
+            float2 pd = min(pane, 1.0 - pane);
+            float frame = 1.0 - smoothstep(0.01, 0.03,
+                                           min(pd.x, pd.y));
+            float3 col = base * (0.90 + 0.20 * stain)
+                       + float3(0.38) * streak
+                       + float3(0.16) * streak2;
+            return col * (1.0 - 0.18 * frame * jointAmt);
         }
-        case 16u: // asphalt : granulats clairs
-            return fineNoise > 0.88 ? base * 1.90 : base * (0.85 + 0.30 * fineNoise);
-        case 17u: // sand
-            return base * (0.90 + 0.20 * fineNoise);
-        case 18u: // terracotta : bandes
-            return fract1(uv.y) < 0.18 ? base * 0.78 : base * shade;
-        case 19u: { // emerald : facettes
-            float facet = fract1(uv.x + uv.y) < 0.5 ? 1.18 : 0.82;
-            return base * facet;
+        case 9u: { // roof : tuiles courbes, lèvre d'ombre, mousse
+            float ry = uv.y * 0.85;
+            float row = floor(ry);
+            float off = fract1(row * 0.5) < 0.25 ? 0.0 : 0.8;
+            float tx = (uv.x + off) / 1.6;
+            float th = cellHash(float2(tx, row), 10.0);
+            float curve = 0.82 + 0.30 * sin(fract1(tx) * 3.14159);
+            float lip = 0.60 + 0.40 * smoothstep(0.02, 0.28,
+                                                 fract1(ry));
+            float sideGap = 1.0 - smoothstep(0.03, 0.09,
+                                             fract1(tx));
+            float3 col = mix(base * 0.78, base * 1.20, th);
+            col = mix(col, float3(0.72, 0.40, 0.26),
+                      step(0.82, th) * 0.45);
+            col = mix(col, float3(0.34, 0.44, 0.26),
+                      smoothstep(0.72, 0.95, stain) * 0.32);
+            col *= mix(1.0, curve, patFade)
+                 * mix(1.0, lip, jointAmt)
+                 * (0.92 + 0.16 * fFine);
+            col *= 1.0 - 0.35 * sideGap * jointAmt;
+            return col * vShade;
         }
-        case 20u: // alarm : bande sombre
-            return fract1(uv.y * 2.0) < 0.30 ? base * 0.55 : base;
-        case 22u: { // fabric : tissage
+        case 10u: { // marble : veines grises et dorées, dalles polies
+            float warp = stain * 2.0 + fFine * 1.5;
+            float vein = fabs(sin((uv.x * 0.9 + uv.y * 1.6 + warp)
+                                  * 3.14159));
+            float v1 = 1.0 - smoothstep(0.02, 0.15, vein);
+            float3 col = base * (0.96 + 0.07 * fFine) * wear;
+            col = mix(col, float3(0.45, 0.47, 0.52), v1 * 0.55);
+            if (quality > 0.5) { // veine fine dorée, paliers 1 et 2
+                float vein2 = fabs(sin((uv.x * 2.3 - uv.y * 1.1
+                                        + warp * 1.7) * 3.14159));
+                float v2 = 1.0 - smoothstep(0.01, 0.07, vein2);
+                col = mix(col, float3(0.72, 0.58, 0.35), v2 * 0.28);
+            }
+            float2 tile = float2(fract1(uv.x / 6.0),
+                                 fract1(uv.y / 6.0));
+            float2 td = min(tile, 1.0 - tile);
+            float joint = 1.0 - smoothstep(0.008, 0.025,
+                                           min(td.x, td.y));
+            return col * (1.0 - 0.22 * joint * jointAmt);
+        }
+        case 11u: { // gold : facettes, brossé, éclats
+            float facet = cellHash(uv * 1.5, 11.0);
+            float3 col = base * (0.82 + 0.36 * facet);
+            col *= 0.96 + 0.08 * mix(0.5,
+                0.5 + 0.5 * sin(uv.y * 28.0), microFade);
+            col = mix(col, base * 1.55,
+                      step(0.93, micro) * microFade * 0.7);
+            return col;
+        }
+        case 12u: { // metal : tôles de coque/conteneur, rivets, rouille
+            float rib = 0.93 + 0.12
+                * (0.5 + 0.5 * sin(uv.x * 5.24));
+            float seamX = fract1(uv.x / 12.0);
+            float seamY = fract1(uv.y / 8.0);
+            float seam = max(1.0 - smoothstep(0.006, 0.02,
+                                              min(seamX, 1.0 - seamX)),
+                             1.0 - smoothstep(0.008, 0.025,
+                                              min(seamY, 1.0 - seamY)));
+            float2 rp = float2(fract1(uv.x * 0.5) - 0.5,
+                               fract1((uv.y + 0.4) * 0.125) - 0.5);
+            float rivet = 1.0 - smoothstep(0.05, 0.11,
+                                           length(rp * float2(1.0, 4.0)));
+            float3 col = base * mix(1.0, rib, patFade)
+                       * (0.92 + 0.16 * fMicro) * wear;
+            float rust = smoothstep(0.66, 0.92, stain)
+                       * (0.35 + 0.65 * fFine);
+            col = mix(col, float3(0.46, 0.27, 0.16), rust * 0.55);
+            col *= 1.0 - 0.38 * seam * jointAmt;
+            col = mix(col, base * 1.35, rivet * 0.45 * microFade);
+            if (quality > 1.5) { // rayures claires, palier haut seul
+                float scratch = fabs(fract1(uv.x * 0.31 + uv.y * 0.83
+                                            + stain) - 0.5);
+                col += float3(0.10) * smoothstep(0.488, 0.5, scratch)
+                     * microFade * step(0.6, stain);
+            }
+            return col;
+        }
+        case 13u: { // leaves : masses de feuillage, pointes au soleil
+            float clump = hash01(int3(floor(p * 0.5)));
+            float leaf = mix(0.5, fineNoise, microFade);
+            float3 col = mix(base * 0.52, base * 1.38,
+                             clump * 0.65 + leaf * 0.35);
+            col = mix(col, float3(0.48, 0.68, 0.24),
+                      step(0.86, clump) * 0.38);
+            col = mix(col, base * 0.40, step(clump, 0.16) * 0.55);
+            col = mix(col, float3(0.62, 0.24, 0.20),
+                      step(0.992, micro) * microFade * 0.6);
+            return col * vShade;
+        }
+        case 14u: { // water : bassin/piscine, caustiques, reflets animés
+            float3 col = mix(base * 0.72,
+                             float3(0.16, 0.58, 0.78), stain);
+            float caustic;
+            if (quality > 0.5) {
+                float v = sin(uv.x * 2.4 + time * 1.3)
+                        + sin(uv.y * 2.9 - time * 1.1)
+                        + sin((uv.x + uv.y) * 1.7 + time * 0.7);
+                float c = clamp(v / 3.0 * 0.5 + 0.5, 0.0, 1.0);
+                caustic = c * c * c;
+            } else {
+                caustic = 0.5 + 0.5 * sin((uv.x * 2.0 + uv.y * 3.0
+                                           + time * 0.8) * 3.14159);
+                caustic *= caustic;
+            }
+            col += float3(0.30, 0.42, 0.44) * caustic
+                 * (0.35 + 0.65 * patFade);
+            col = mix(col, float3(0.85, 0.95, 0.97),
+                      step(0.97, micro) * microFade * 0.35);
+            return col;
+        }
+        case 15u: { // carpet : losanges, médaillon, usure au passage
+            float2 cell = float2(fract1(uv.x), fract1(uv.y));
+            float diamond = fabs(cell.x - 0.5) + fabs(cell.y - 0.5);
+            float3 col = base * (0.88 + 0.24 * fMicro);
+            col = mix(col, base * 1.45,
+                      (1.0 - smoothstep(0.18, 0.26, diamond)) * 0.8);
+            col = mix(col, float3(0.85, 0.72, 0.45),
+                      (1.0 - smoothstep(0.03, 0.08, diamond)) * 0.7);
+            col = mix(col, base * 1.18,
+                      smoothstep(0.62, 0.92, stain) * 0.30);
+            return col * vShade;
+        }
+        case 16u: { // asphalt : granulats, rustines, taches d'huile
+            float3 col = base * (0.82 + 0.36 * fFine) * wear;
+            col = mix(col, float3(0.42, 0.42, 0.44),
+                      step(0.88, micro) * microFade * 0.55);
+            col = mix(col, base * 0.55,
+                      smoothstep(0.64, 0.92, stain) * 0.50);
+            col = mix(col, base * 1.35,
+                      (1.0 - smoothstep(0.05, 0.30, stain)) * 0.35);
+            if (quality > 1.5) { // fissures goudronnées, palier haut
+                float crack = fabs(fract1(uv.x * 0.17 + uv.y * 0.41
+                                          + stain * 1.3) - 0.5);
+                col *= 1.0 - 0.35 * smoothstep(0.482, 0.5, crack)
+                       * microFade;
+            }
+            return col;
+        }
+        case 17u: { // sand : rides, grains, sable humide, coquillages
+            float ripple = 0.5 + 0.5 * sin((uv.x * 1.8 + uv.y * 0.6
+                                            + stain * 3.0) * 3.14159);
+            float3 col = base * (0.90 + 0.20 * fMicro)
+                       * (0.94 + 0.12 * mix(0.5, ripple, microFade));
+            col = mix(col, float3(0.62, 0.50, 0.34),
+                      smoothstep(0.66, 0.94, stain) * 0.42);
+            col = mix(col, float3(0.96, 0.92, 0.84),
+                      step(0.965, micro) * microFade * 0.6);
+            return col * vShade;
+        }
+        case 18u: { // terracotta : carreaux cuits, joints, chaux usée
+            float2 cell = float2(uv.x / 3.0, uv.y / 3.0);
+            float th = cellHash(cell, 18.0);
+            float2 cf = float2(fract1(cell.x), fract1(cell.y));
+            float2 cd = min(cf, 1.0 - cf);
+            float grout = 1.0 - smoothstep(0.015, 0.04,
+                                           min(cd.x, cd.y));
+            float3 col = mix(base * 0.80, base * 1.18, th)
+                       * (0.92 + 0.16 * fFine);
+            col = mix(col, float3(0.88, 0.82, 0.72),
+                      smoothstep(0.74, 0.95, stain) * 0.28);
+            return mix(col, float3(0.74, 0.68, 0.60),
+                       grout * jointAmt) * vShade;
+        }
+        case 19u: { // emerald : facettes taillées, éclats
+            float facet = cellHash(uv * 2.0, 19.0);
+            float3 col = base * (0.68 + 0.64 * facet);
+            col = mix(col, base * 1.60,
+                      step(0.94, micro) * microFade * 0.65);
+            return col;
+        }
+        case 20u: { // alarm : boîtier rayé, bande sombre
+            float band = fract1(uv.y * 2.0);
+            float3 col = band < 0.30 ? base * 0.55 : base;
+            col *= 0.92 + 0.16 * fFine;
+            return col;
+        }
+        case 21u: { // cameraDark : boîtier, joint de capot
+            float seam = 1.0 - smoothstep(0.02, 0.05,
+                                          fract1(uv.y / 3.0));
+            float3 col = base * (0.85 + 0.35 * fFine) * wear;
+            return col * (1.0 - 0.30 * seam * jointAmt);
+        }
+        case 22u: { // fabric : tissage, rayures, plis doux
             float weave = fract1(uv.x * 6.0) < 0.5 ? 1.08 : 0.92;
             weave *= fract1(uv.y * 6.0) < 0.5 ? 1.05 : 0.95;
-            return base * weave;
+            float stripe = fract1(uv.x / 4.0) < 0.5 ? 1.0 : 0.88;
+            float fold = 0.94 + 0.12
+                * (0.5 + 0.5 * sin(uv.x * 0.8 + stain * 4.0));
+            float3 col = base * mix(1.0, weave, microFade)
+                       * stripe * fold;
+            col = mix(col, base * 1.25,
+                      smoothstep(0.70, 0.95, stain) * 0.25);
+            return col * vShade;
         }
-        case 24u: // pavement : dalles
-            if (fract1(uv.x / 2.0) < 0.05 || fract1(uv.y / 2.0) < 0.05)
-                return base * 0.70;
-            return base * (0.90 + 0.18 * fineNoise);
-        case 25u: { // poolTile : carreaux bleus variés + joints
-            if (fract1(uv.x * 2.0) < 0.08 || fract1(uv.y * 2.0) < 0.08)
-                return float3(0.90, 0.95, 0.97);
-            float tile = hash01(int3(int(floor(uv.x * 2.0)),
-                                     int(floor(uv.y * 2.0)), 3));
-            return base * (0.82 + 0.36 * tile);
+        case 24u: { // pavement : pavés en appareil, biseau, mousse
+            float ry = uv.y / 2.0;
+            float row = floor(ry);
+            float off = fract1(row * 0.5) < 0.25 ? 0.0 : 2.0;
+            float px = (uv.x + off) / 4.0;
+            float ph = cellHash(float2(px, row), 24.0);
+            float2 cf = float2(fract1(px), fract1(ry));
+            float2 cd = min(cf, 1.0 - cf);
+            float joint = 1.0 - smoothstep(0.02, 0.055,
+                                           min(cd.x * 2.0, cd.y));
+            float bevel = smoothstep(0.055, 0.10,
+                                     min(cd.x * 2.0, cd.y))
+                        * (1.0 - smoothstep(0.10, 0.18,
+                                            min(cd.x * 2.0, cd.y)));
+            float3 col = mix(base * 0.80, base * 1.14, ph);
+            col = mix(col, float3(0.72, 0.66, 0.58),
+                      step(0.82, ph) * 0.40);
+            col *= 0.90 + 0.20 * fFine;
+            col *= 1.0 + 0.10 * bevel * patFade;
+            float3 jointCol = mix(float3(0.34, 0.33, 0.31),
+                                  float3(0.32, 0.42, 0.26),
+                                  smoothstep(0.60, 0.92, stain));
+            if (quality > 1.5) { // pavé fissuré, palier haut seul
+                float crack = fabs(fract1(px * 1.7 + ry * 2.3
+                                          + ph) - 0.5);
+                col *= 1.0 - 0.30 * smoothstep(0.48, 0.5, crack)
+                       * microFade * step(0.88, ph);
+            }
+            return mix(col, jointCol, joint * jointAmt) * wear;
         }
-        case 26u: { // books : dos verticaux colorés
-            float spine = hash01(int3(int(floor(uv.x * 3.0)), 5, 9));
+        case 25u: { // poolTile : mosaïque aqua, joints, reflets d'eau
+            float2 cell = float2(uv.x * 2.0, uv.y * 2.0);
+            float th = cellHash(cell, 25.0);
+            float2 cf = float2(fract1(cell.x), fract1(cell.y));
+            float2 cd = min(cf, 1.0 - cf);
+            float grout = 1.0 - smoothstep(0.05, 0.11,
+                                           min(cd.x, cd.y));
+            float3 col = mix(base * 0.78,
+                             float3(0.30, 0.78, 0.86), th);
+            if (quality > 0.5) { // caustiques sur le fond, paliers 1-2
+                float v = sin(uv.x * 2.1 + time * 1.2)
+                        + sin(uv.y * 2.6 - time * 0.9);
+                float c = clamp(v * 0.25 + 0.5, 0.0, 1.0);
+                col += float3(0.16, 0.20, 0.20) * c * c * patFade;
+            }
+            return mix(col, float3(0.90, 0.95, 0.97),
+                       grout * jointAmt) * vShade;
+        }
+        case 26u: { // books : dos colorés, titres dorés, tranche sombre
+            float spineCell = uv.x * 2.5;
+            float spine = cellHash(float2(spineCell, 0.0), 26.0);
             float3 palette = mix(float3(0.65, 0.25, 0.22),
                                  float3(0.25, 0.40, 0.70), spine);
             palette = mix(palette, float3(0.30, 0.55, 0.35),
-                          step(0.66, spine));
-            if (fract1(uv.x * 3.0) < 0.10) return palette * 0.55;
-            return palette * (0.85 + 0.25 * fineNoise);
+                          step(0.58, spine));
+            palette = mix(palette, float3(0.78, 0.58, 0.28),
+                          step(0.78, spine));
+            palette = mix(palette, float3(0.45, 0.30, 0.55),
+                          step(0.90, spine));
+            float gap = 1.0 - smoothstep(0.05, 0.12,
+                                         fract1(spineCell));
+            float title = (1.0 - smoothstep(0.03, 0.07,
+                fabs(fract1(uv.y * 0.5 + spine) - 0.5)))
+                * step(0.35, spine);
+            float3 col = palette * (0.85 + 0.25 * fFine);
+            col = mix(col, float3(0.88, 0.74, 0.42), title * 0.65);
+            col *= 1.0 - 0.45 * gap * jointAmt;
+            return col * vShade;
         }
-        case 28u: { // trunk : écorce verticale
-            float bark = 0.5 + 0.5 * sin((uv.x * 7.0 + fineNoise * 2.0) * 3.14159);
-            return base * (0.70 + 0.50 * bark);
+        case 28u: { // trunk : écorce en crêtes, fissures, mousse
+            float ridge = 0.5 + 0.5 * sin((uv.x * 7.0
+                                           + fFine * 2.0) * 3.14159);
+            float3 col = base * (0.62 + 0.58 * mix(0.5, ridge,
+                                                    microFade));
+            col = mix(col, base * 0.42,
+                      smoothstep(0.82, 0.96, ridge) * 0.45
+                      * microFade);
+            col = mix(col, float3(0.32, 0.44, 0.26),
+                      smoothstep(0.70, 0.95, stain) * 0.35);
+            return col * vShade;
         }
-        case 34u: { // stone : blocs décalés
-            float row = floor(uv.y);
-            float offset = fract1(row * 0.5) < 0.25 ? 0.0 : 0.5;
-            if (fract1(uv.y) < 0.07 || fract1(uv.x / 1.5 + offset) < 0.05)
-                return base * 0.68;
-            return base * (0.88 + 0.22 * fineNoise);
+        case 29u: // white : coque/carrosserie claire, joints de tôle
+        case 30u: // black : pneus, garnitures, poussière
+        case 31u: // red : peinture carrosserie/coque
+        case 32u: // blue : peinture carrosserie/coque
+        case 33u: { // yellow : peinture carrosserie/coque
+            float seamX = fract1(uv.x / 9.0);
+            float seamY = fract1(uv.y / 9.0);
+            float seam = max(1.0 - smoothstep(0.008, 0.025,
+                                              min(seamX, 1.0 - seamX)),
+                             1.0 - smoothstep(0.008, 0.025,
+                                              min(seamY, 1.0 - seamY)));
+            float3 col = base * (0.96 + 0.08 * fFine);
+            if (m == 30u) {
+                col = mix(col, float3(0.30, 0.28, 0.26),
+                          smoothstep(0.62, 0.92, stain) * 0.40);
+            } else if (m == 29u) {
+                col = mix(col, float3(0.88, 0.84, 0.76),
+                          smoothstep(0.70, 0.95, stain) * 0.30);
+            } else {
+                col *= 0.94 + 0.12 * stain;
+            }
+            return col * (1.0 - 0.16 * seam * jointAmt);
         }
-        case 35u: // hedge
-            return base * (0.62 + 0.75 * hash01(int3(floor(p * 2.0))));
-        case 36u: // rubble générique : éclats mélangés
-            return fineNoise > 0.80 ? base * 1.40 : base * (0.75 + 0.45 * fineNoise);
-        case 37u: // ash : cendre mouchetée
-            return fineNoise > 0.82 ? base * 1.55 : base * (0.78 + 0.38 * fineNoise);
+        case 34u: { // stone : rocher en strates, blocs, lichen, usure
+            float strataCell = uv.y * 0.8;
+            float strata = cellHash(float2(0.0, strataCell), 34.0);
+            float strataLine = 1.0 - smoothstep(0.04, 0.12,
+                                                fract1(strataCell));
+            float row = floor(uv.y / 1.2);
+            float off = fract1(row * 0.5) < 0.25 ? 0.0 : 1.25;
+            float bx = (uv.x + off) / 2.5;
+            float bh = cellHash(float2(bx, row), 35.0);
+            float blockJoint = max(
+                1.0 - smoothstep(0.05, 0.11, fract1(uv.y / 1.2)),
+                1.0 - smoothstep(0.03, 0.07, fract1(bx)));
+            float3 col = mix(base * 0.74, base * 1.16,
+                             strata * 0.6 + bh * 0.4);
+            col = mix(col, float3(0.58, 0.52, 0.44),
+                      step(0.80, strata) * 0.35);
+            col *= 0.86 + 0.28 * fFine;
+            col = mix(col, float3(0.42, 0.52, 0.34),
+                      smoothstep(0.72, 0.95, stain) * 0.30);
+            col *= 1.0 - 0.26 * strataLine * jointAmt
+                   - 0.30 * blockJoint * jointAmt;
+            if (quality > 1.5) { // fissure de rocher, palier haut
+                float crack = fabs(fract1(uv.x * 0.37 - uv.y * 0.53
+                                          + stain * 0.9) - 0.5);
+                col *= 1.0 - 0.32 * smoothstep(0.484, 0.5, crack)
+                       * microFade * step(0.5, stain);
+            }
+            return col * wear;
+        }
+        case 35u: { // hedge : haie taillée dense, jeunes pousses
+            float clump = hash01(int3(floor(p * 0.7)));
+            float leaf = mix(0.5, fineNoise, microFade);
+            float3 col = mix(base * 0.58, base * 1.30,
+                             clump * 0.60 + leaf * 0.40);
+            col = mix(col, float3(0.40, 0.62, 0.26),
+                      step(0.88, clump) * 0.35);
+            col = mix(col, float3(0.92, 0.88, 0.80),
+                      step(0.994, micro) * microFade * 0.55);
+            return col * vShade;
+        }
+        case 36u: { // rubble générique : éclats mélangés
+            float frag = hash01(int3(floor(p * 2.0)));
+            float3 col = mix(base * 0.72, base * 1.30, frag);
+            col = mix(col, float3(0.62, 0.42, 0.32),
+                      step(0.82, frag) * 0.45);
+            col *= 0.84 + 0.32 * fFine;
+            return col * vShade;
+        }
+        case 37u: { // ash : cendre mouchetée, charbons
+            float3 col = base * (0.76 + 0.44 * fFine);
+            col = mix(col, float3(0.62, 0.60, 0.57),
+                      step(0.84, micro) * microFade * 0.55);
+            col = mix(col, float3(0.10, 0.09, 0.09),
+                      step(0.90, voxelNoise) * 0.45);
+            return col;
+        }
         default:
-            return base * shade;
+            return base * vShade * wear;
     }
 }
 
 // ---------------------------------------------------------------------------
-// Éclairage partagé
+// Éclairage partagé — ambiance « Plan de casse »
 // ---------------------------------------------------------------------------
-// Direction artistique « Plan de casse » : papier blanc, encre,
-// gris bleutés sobres ; l'orange est réservé au gameplay (alarme,
-// feu, sélection côté contrôleur). Aucun dégradé tape-à-l'œil.
-float3 sunLightColor(constant Uniforms &u) {
-    float daylight = u.camForwardDaylight.w;
-    float3 day   = float3(1.00, 0.97, 0.92) * 1.10;
-    float3 night = float3(0.30, 0.38, 0.55) * 0.32; // lune faible
-    return mix(night, day, daylight);
+// `daylight` n'est pas un simple fondu jour/nuit : c'est l'heure du
+// plan. 1 = plein jour (menu, mission 1, sandbox), ~0,55 = fin
+// d'après-midi (mission 2, soleil bas, ombres longues), ~0,15 = nuit
+// de gala (mission 3, lune acier, feu et alarme portent la scène).
+// Trois courbes dérivées pilotent tout le reste du shader, sans
+// aucun uniform supplémentaire :
+//   sunAmount   : force du soleil direct
+//   duskAmount  : cloche autour de 0,5 (papier chaud, ciel acier)
+//   nightAmount : lune, étoiles, fog bas, feu plus présent
+// L'orange reste réservé au gameplay (feu, alarme, sélection).
+float sunAmount(float daylight) {
+    return smoothstep(0.08, 0.70, daylight);
+}
+float duskAmount(float daylight) {
+    return smoothstep(0.22, 0.50, daylight)
+         * (1.0 - smoothstep(0.52, 0.88, daylight));
+}
+float nightAmount(float daylight) {
+    return 1.0 - smoothstep(0.05, 0.45, daylight);
+}
+float dayAmount(float daylight) {
+    return smoothstep(0.05, 0.90, daylight);
 }
 
+// Couleur de la lumière directe : soleil papier le jour, papier
+// chaud en fin d'après-midi, lune acier-bleu la nuit (la direction
+// envoyée par le contrôleur devient celle de la lune).
+float3 sunLightColor(constant Uniforms &u) {
+    float daylight = u.camForwardDaylight.w;
+    // Soleil doré de jour (référence chaude), crépuscule ambré :
+    // la nuit (lune acier ci-dessous) n'est pas touchée.
+    float3 sun = float3(1.08, 0.96, 0.79) * 1.22 * sunAmount(daylight);
+    sun = mix(sun, sun * float3(1.10, 0.76, 0.55),
+              duskAmount(daylight) * 0.80);
+    float3 moon = float3(0.52, 0.63, 0.86) * 0.42 * nightAmount(daylight);
+    return sun + moon;
+}
+
+// Ambiant hémisphérique : ciel acier/papier par le haut, rebond
+// chaud neutre du sol par le bas. Plancher nocturne volontaire :
+// la mission 3 doit être vraiment nocturne mais rester lisible
+// (entrées, caméras, butin), donc jamais un noir bouché.
 float3 ambientLight(float3 n, constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
     float hemi = n.y * 0.5 + 0.5;
-    float3 skyAmb    = float3(0.38, 0.42, 0.48);
-    float3 groundAmb = float3(0.28, 0.26, 0.23);
+    float3 skyDay   = float3(0.37, 0.45, 0.56);
+    float3 skyDusk  = float3(0.42, 0.42, 0.46);
+    float3 skyNight = float3(0.17, 0.21, 0.31);
+    float3 skyAmb = mix(skyNight, skyDay, dayAmount(daylight));
+    skyAmb = mix(skyAmb, skyDusk, duskAmount(daylight) * 0.6);
+    // Rebond du sol chaud (terre, pavés, bois de quai au soleil) :
+    // c'est lui qui dore les dessous et les faces à l'ombre le jour.
+    float3 groundAmb = mix(float3(0.10, 0.10, 0.11),
+                           float3(0.37, 0.30, 0.21),
+                           dayAmount(daylight));
     float3 amb = mix(groundAmb, skyAmb, hemi);
-    return amb * mix(0.15, 1.0, daylight);
+    float level = mix(0.42, 1.0, smoothstep(0.0, 0.85, daylight));
+    // Plancher de lisibilité nocturne : un intérieur sans feu reste
+    // déchiffrable (formes, entrées) sans cesser d'être la nuit.
+    amb += float3(0.030, 0.034, 0.042) * nightAmount(daylight);
+    return amb * level;
 }
 
+// Couleur d'horizon : papier le jour, papier chaud au crépuscule,
+// encre bleutée la nuit. Le fog s'y referme exactement.
 float3 horizonColor(constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
-    // Papier le jour, encre la nuit : le fog s'y referme.
-    return mix(float3(0.07, 0.08, 0.11), float3(0.93, 0.93, 0.90), daylight);
+    float3 col = mix(float3(0.055, 0.065, 0.095),
+                     float3(0.96, 0.92, 0.83),
+                     smoothstep(0.05, 0.95, daylight));
+    col = mix(col, float3(0.86, 0.75, 0.64),
+              duskAmount(daylight) * 0.55);
+    return col;
 }
 
+// Couleur du fog dans une direction : horizon + diffusion avant
+// vers le soleil (halo papier) ou la lune (halo acier faible).
+// Partagée par le fog des surfaces et le bas du ciel, pour que le
+// bord du monde fonde dans le ciel sans couture.
+float3 fogColor(float3 rd, constant Uniforms &u) {
+    float daylight = u.camForwardDaylight.w;
+    float3 sunDir = normalize(u.sunDirAlarm.xyz);
+    float toward = max(dot(rd, sunDir), 0.0);
+    float3 glow = float3(1.0, 0.89, 0.72)
+        * (pow(toward, 6.0) * 0.20 * sunAmount(daylight)
+           + pow(toward, 3.0) * 0.13 * duskAmount(daylight));
+    glow += float3(0.55, 0.65, 0.85)
+        * pow(toward, 8.0) * 0.06 * nightAmount(daylight);
+    return horizonColor(u) + glow;
+}
+
+// Facteur de fog : exponentiel en distance (atteint 1 avant la
+// distance de vue du palier, donc aucun bord de monde visible,
+// même quand la qualité adaptative la réduit), plus une nappe
+// basse qui épaissit près du sol, surtout la nuit et au
+// crépuscule — le domaine semble posé dans sa brume de plan.
+float fogFactor(float distMeters, float hitHeightMeters,
+                constant Uniforms &u) {
+    float viewDistance = min(u.viewportNearFar.w, u.misc.y);
+    float ratio = clamp(distMeters / max(viewDistance, 1.0), 0.0, 1.0);
+    float fog = 1.0 - exp(-pow(ratio, 2.8) * 2.0);
+    fog = clamp(fog * 1.16, 0.0, 1.0);
+    float daylight = u.camForwardDaylight.w;
+    float lowMist = exp(-max(hitHeightMeters, 0.0) * 0.30)
+        * (0.10 + 0.16 * nightAmount(daylight)
+           + 0.10 * duskAmount(daylight))
+        * smoothstep(5.0, 22.0, distMeters);
+    return clamp(fog + (1.0 - fog) * lowMist, 0.0, 1.0);
+}
+
+// Grade final « Plan de casse » : épaule douce sur les hautes
+// lumières (feu, alarme, reflets ne crament pas en blanc plat),
+// contraste en S doux, saturation et chaleur relevées le jour
+// (étalonnage doré de la référence), encre acier la nuit. Appliqué aux voxels, aux boîtes et aux particules pour
+// que toutes les surfaces vivent dans le même plan. Le drawable
+// est en bgra8Unorm : les couleurs sont déjà en espace écran,
+// aucun gamma supplémentaire.
+float3 gradeColor(float3 col, constant Uniforms &u) {
+    col = col / (1.0 + max(col - 0.85, float3(0.0)) * 0.55);
+    float daylight = u.camForwardDaylight.w;
+    float day = dayAmount(daylight);
+    float3 clamped = clamp(col, 0.0, 1.0);
+    float3 sCurve = clamped * clamped * (3.0 - 2.0 * clamped);
+    col = mix(col, sCurve, mix(0.16, 0.20, day));
+    float lum = dot(col, float3(0.299, 0.587, 0.114));
+    // Saturation monde relevée le jour (verts, brique, carrosseries),
+    // contenue la nuit : la mission 3 reste encre acier, l'orange
+    // gameplay n'est pas délavé.
+    col = mix(float3(lum), col, mix(0.96, 1.13, day));
+    float night = nightAmount(daylight);
+    // Teinte chaude de jour, pointe acier la nuit, en un seul mix.
+    float3 tint = mix(float3(0.93, 0.98, 1.07),
+                      float3(1.05, 1.0, 0.92), day);
+    col *= mix(float3(1.0), tint, max(night * 0.7, day * 0.85));
+    return col;
+}
+
+// Spéculaire par matériau (force, brillance) : le métal, l'or, le
+// marbre et les carreaux de piscine accrochent le soleil/la lune,
+// le végétal et les tissus restent mats comme sur un plan.
+float2 materialSpec(uint mRaw) {
+    switch (baseMaterial(mRaw)) {
+        case 11u: return float2(0.65, 64.0); // gold
+        case 29u: case 30u: case 31u: case 32u: case 33u:
+            return float2(0.55, 56.0); // peintures carrosserie/coque
+        case 19u: return float2(0.50, 48.0); // emerald
+        case 12u: return float2(0.55, 52.0); // metal (coque, conteneur)
+        case 25u: return float2(0.45, 44.0); // poolTile
+        case 10u: return float2(0.38, 44.0); // marble
+        case 21u: return float2(0.30, 32.0); // cameraDark
+        case 18u: return float2(0.16, 24.0); // terracotta émaillée
+        case 24u: return float2(0.16, 28.0); // pavement (pavés polis)
+        case 16u: return float2(0.14, 24.0); // asphalt (sheen rasant)
+        case 9u:  return float2(0.14, 22.0); // roof
+        case 6u:  return float2(0.18, 22.0); // wood (quai/pont)
+        case 7u:  return float2(0.14, 20.0); // woodDark
+        case 34u: return float2(0.10, 18.0); // stone (rocher/quai)
+        case 3u:  return float2(0.08, 16.0); // concrete
+        case 4u:  return float2(0.08, 16.0); // wallWhite
+        case 23u: return float2(0.08, 16.0); // plaster
+        case 1u: case 2u: case 13u: case 15u: case 17u:
+        case 22u: case 26u: case 28u: case 35u:
+            return float2(0.0, 8.0); // mats : végétal, terre, sable, tissus
+        default:  return float2(0.04, 12.0);
+    }
+}
+
+// Bruit de valeur 2D déterministe (nuages de plan, étoiles).
+float hash21(float2 p) {
+    int2 ip = int2(floor(p));
+    uint h = uint(ip.x) * 374761393u + uint(ip.y) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h = h ^ (h >> 16);
+    return float(h & 1023u) / 1023.0;
+}
+
+float valueNoise(float2 p) {
+    float2 ip = floor(p);
+    float2 fp = p - ip;
+    float2 w = fp * fp * (3.0 - 2.0 * fp);
+    float a = hash21(ip);
+    float b = hash21(ip + float2(1.0, 0.0));
+    float c = hash21(ip + float2(0.0, 1.0));
+    float d = hash21(ip + float2(1.0, 1.0));
+    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+}
+
+// Ciel de plan : dégradé papier/acier, nuages plats à contour
+// encre qui dérivent lentement, étoiles et lune la nuit, disque
+// et halo du soleil le jour. Le bas du ciel vaut exactement la
+// couleur du fog dans cette direction : le domaine s'y dissout.
 float3 skyColor(float3 rd, constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
-    float3 zenith = mix(float3(0.02, 0.03, 0.05), float3(0.72, 0.80, 0.88), daylight);
-    float3 horizon = horizonColor(u);
-    float t = smoothstep(-0.10, 0.50, rd.y);
-    float3 col = mix(horizon, zenith, t);
+    float time = u.cameraPosTime.w;
+    float3 zenith = mix(float3(0.015, 0.025, 0.050),
+                        float3(0.44, 0.64, 0.88),
+                        dayAmount(daylight));
+    zenith = mix(zenith, float3(0.43, 0.51, 0.64),
+                 duskAmount(daylight) * 0.7);
+    float t = pow(smoothstep(-0.08, 0.55, rd.y), 0.85);
+    float3 col = mix(fogColor(rd, u), zenith, t);
 
     float3 sunDir = normalize(u.sunDirAlarm.xyz);
-    float sunAmount = max(dot(rd, sunDir), 0.0);
-    float3 sunCol = mix(float3(0.60, 0.70, 1.00), float3(1.00, 0.95, 0.85), daylight);
-    float disc = smoothstep(0.9993, 0.9997, sunAmount);
-    float glow = pow(sunAmount, 350.0) * 0.12 + pow(sunAmount, 8.0) * 0.03;
-    col += sunCol * (disc * mix(0.25, 1.20, daylight) + glow * mix(0.30, 1.0, daylight));
+    float sunDot = max(dot(rd, sunDir), 0.0);
+
+    // Nuages de plan : formes plates projetées sur un plafond,
+    // seuil franc, liseré encre sur le contour, ombre acier dans
+    // les creux. Octaves selon le palier qualité (misc.w) : le
+    // ciel ne doit jamais coûter plus que le monde qu'il coiffe.
+    float cloudCover = 0.0;
+    if (rd.y > 0.012) {
+        float2 cuv = rd.xz / (rd.y + 0.14) * 0.85
+                   + float2(time * 0.006, time * 0.0022);
+        float fbm = valueNoise(cuv) * 0.55
+                  + valueNoise(cuv * 2.13 + 7.3) * 0.30;
+        if (u.misc.w > 0.5) {
+            fbm += valueNoise(cuv * 4.41 + 13.7) * 0.15;
+        } else {
+            fbm /= 0.85;
+        }
+        float horizonFade = smoothstep(0.012, 0.16, rd.y);
+        cloudCover = smoothstep(0.54, 0.62, fbm) * horizonFade;
+        float3 cloudPaper = mix(float3(0.10, 0.12, 0.17),
+                                float3(1.0, 0.97, 0.91),
+                                dayAmount(daylight));
+        cloudPaper = mix(cloudPaper, float3(0.90, 0.83, 0.75),
+                         duskAmount(daylight) * 0.6);
+        float3 cloudShade = mix(float3(0.05, 0.06, 0.09),
+                                float3(0.54, 0.61, 0.73),
+                                dayAmount(daylight));
+        float3 cloudCol = mix(cloudShade, cloudPaper,
+                              smoothstep(0.56, 0.88, fbm));
+        // Liseré encre : bande étroite juste sous le seuil.
+        float contour = (smoothstep(0.505, 0.54, fbm)
+                         - smoothstep(0.54, 0.575, fbm))
+                      * horizonFade;
+        float inkStrength = mix(0.35, 0.55, dayAmount(daylight));
+        col = mix(col, cloudCol, cloudCover * 0.92);
+        col = mix(col, float3(0.043, 0.051, 0.055),
+                  contour * inkStrength);
+    }
+
+    // Étoiles : points papier sur grille de direction, scintillement
+    // discret, masquées par les nuages et près de l'horizon.
+    float night = nightAmount(daylight);
+    if (night > 0.01 && rd.y > 0.03) {
+        float2 suv = rd.xz / (rd.y + 0.45) * 26.0;
+        float2 cell = floor(suv);
+        float starHash = hash21(cell + 31.7);
+        float2 starPos = float2(hash21(cell + 3.1),
+                                hash21(cell + 17.9)) * 0.7 + 0.15;
+        float starDist = length(fract(suv) - starPos);
+        float star = step(0.985, starHash)
+            * smoothstep(0.10, 0.015, starDist);
+        float twinkle = 0.75 + 0.25 * sin(time * 2.0 + starHash * 80.0);
+        col += float3(0.92, 0.94, 0.97) * star * twinkle * night
+             * (1.0 - cloudCover) * smoothstep(0.03, 0.20, rd.y);
+    }
+
+    // Disque du soleil le jour / de la lune la nuit, halo papier
+    // ou acier. La lune porte un fin anneau encre, comme dessinée
+    // au compas sur le plan.
+    float disc = smoothstep(0.99930, 0.99965, sunDot);
+    float3 discCol = mix(float3(0.90, 0.93, 0.97),
+                         float3(1.0, 0.92, 0.78),
+                         sunAmount(daylight));
+    float discStrength = mix(0.85 * night, 1.25, sunAmount(daylight));
+    col += discCol * disc * discStrength * (1.0 - cloudCover * 0.85);
+    float ring = (smoothstep(0.99905, 0.99930, sunDot)
+                  - smoothstep(0.99930, 0.99955, sunDot)) * night;
+    col = mix(col, float3(0.043, 0.051, 0.055),
+              ring * 0.6 * (1.0 - cloudCover));
+    float halo = pow(sunDot, 320.0) * 0.14 * sunAmount(daylight)
+               + pow(sunDot, 10.0) * 0.035 * sunAmount(daylight)
+               + pow(sunDot, 240.0) * 0.10 * night
+               + pow(sunDot, 6.0) * 0.05 * duskAmount(daylight);
+    col += discCol * halo * (1.0 - cloudCover * 0.7);
     return col;
+}
+
+// Occlusion ambiante voxel : les voisins de la couche juste devant
+// la face touchée assombrissent les bords et les coins (plinthes,
+// angles de pièce, dessous de toit, tas de gravats). 4 lectures au
+// palier bas (arêtes), 8 aux paliers supérieurs (+ coins). Le
+// verre, l'eau et le feu n'occluent pas.
+bool aoOccupied(texture3d<uint, access::read> tex, int3 voxel,
+                int3 dims) {
+    if (voxel.x < 0 || voxel.x >= dims.x
+        || voxel.y < 0 || voxel.y >= dims.y
+        || voxel.z < 0 || voxel.z >= dims.z) {
+        return false;
+    }
+    uint m = tex.read(uint3(uint(voxel.x), uint(voxel.z),
+                            uint(voxel.y))).x;
+    if (m == 0u || m == 27u || m == 14u) return false;
+    return baseMaterial(m) != 8u;
+}
+
+float voxelAO(texture3d<uint, access::read> tex, int3 voxel,
+              float3 normal, float3 hitPosVox, constant Uniforms &u) {
+    int3 dims = int3(int(u.gridDims.x), int(u.gridDims.y),
+                     int(u.gridDims.z));
+    int3 front = voxel + int3(int(normal.x), int(normal.y),
+                              int(normal.z));
+    int3 axisU;
+    int3 axisV;
+    float fu;
+    float fv;
+    float3 a = fabs(normal);
+    if (a.y >= a.x && a.y >= a.z) {
+        axisU = int3(1, 0, 0); axisV = int3(0, 0, 1);
+        fu = fract1(hitPosVox.x); fv = fract1(hitPosVox.z);
+    } else if (a.x >= a.z) {
+        axisU = int3(0, 0, 1); axisV = int3(0, 1, 0);
+        fu = fract1(hitPosVox.z); fv = fract1(hitPosVox.y);
+    } else {
+        axisU = int3(1, 0, 0); axisV = int3(0, 1, 0);
+        fu = fract1(hitPosVox.x); fv = fract1(hitPosVox.y);
+    }
+    float occU = (aoOccupied(tex, front - axisU, dims) ? (1.0 - fu) : 0.0)
+               + (aoOccupied(tex, front + axisU, dims) ? fu : 0.0);
+    float occV = (aoOccupied(tex, front - axisV, dims) ? (1.0 - fv) : 0.0)
+               + (aoOccupied(tex, front + axisV, dims) ? fv : 0.0);
+    float occ = occU * 0.42 + occV * 0.42;
+    if (u.misc.w > 0.5) {
+        float occC = (aoOccupied(tex, front - axisU - axisV, dims)
+                          ? (1.0 - fu) * (1.0 - fv) : 0.0)
+                   + (aoOccupied(tex, front + axisU - axisV, dims)
+                          ? fu * (1.0 - fv) : 0.0)
+                   + (aoOccupied(tex, front - axisU + axisV, dims)
+                          ? (1.0 - fu) * fv : 0.0)
+                   + (aoOccupied(tex, front + axisU + axisV, dims)
+                          ? fu * fv : 0.0);
+        occ += occC * 0.34;
+    }
+    return clamp(1.0 - occ * 0.58, 0.42, 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -558,11 +1288,46 @@ TraceResult traceVoxels(texture3d<uint, access::read> tex,
                         float alpha = materialAlpha(m);
                         float3 hitP = ro + rd * t;
                         float3 base = texturedMaterialColor(
-                            m, faceUV(hitP, normal), hitP);
-                        float diffuse = max(dot(normal, sunDir), 0.0);
-                        float3 shaded = base * (ambientLight(normal, u)
+                            m, faceUV(hitP, normal), hitP,
+                            t * u.gridDims.w, u.misc.w,
+                            u.cameraPosTime.w);
+                        // Eau : la normale de surface ondule, le
+                        // reflet bouge comme sur la piscine du plan.
+                        float3 shadeNormal = normal;
+                        if (m == 14u && normal.y > 0.5) {
+                            float wtime = u.cameraPosTime.w;
+                            shadeNormal = normalize(float3(
+                                sin(hitP.x * 2.1 + wtime * 1.7) * 0.09,
+                                1.0,
+                                cos(hitP.z * 1.9 + wtime * 1.3) * 0.09));
+                        }
+                        float diffuse = max(dot(shadeNormal, sunDir), 0.0);
+                        float3 shaded = base * (ambientLight(shadeNormal, u)
                             + sunLightColor(u) * diffuse * 0.6)
                             + base * 0.15;
+                        // Fresnel + reflet du soleil/de la lune :
+                        // le verre et l'eau accrochent le ciel en
+                        // incidence rasante au lieu d'être un voile
+                        // plat. Plus fort la nuit (lune sur la
+                        // piscine, vitres de la villa éclairées par
+                        // le feu derrière).
+                        float fresnel = pow(clamp(1.0 - fabs(dot(rd, shadeNormal)),
+                                                  0.0, 1.0), 3.0);
+                        float3 skyTint = mix(float3(0.20, 0.26, 0.38),
+                                             float3(0.60, 0.76, 0.92),
+                                             dayAmount(u.camForwardDaylight.w));
+                        shaded += skyTint * fresnel
+                            * (baseMaterial(m) == 8u ? 0.62 : 0.48);
+                        // Reflet soleil/lune : point dur + chemin
+                        // large sur l'eau du bassin (et la piscine),
+                        // reflet franc sur les vitres.
+                        float refl = max(dot(reflect(rd, shadeNormal),
+                                             sunDir), 0.0);
+                        float glint = pow(refl, m == 14u ? 90.0 : 70.0);
+                        float path = (m == 14u)
+                            ? pow(refl, 8.0) * 0.14 : 0.0;
+                        shaded += sunLightColor(u) * (glint
+                            * (m == 14u ? 1.1 : 0.75) + path);
                         res.transColor += res.transmittance * alpha * shaded;
                         res.transmittance *= (1.0 - alpha);
                     }
@@ -654,51 +1419,118 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
         // Texture d'origine, intact ou gravat posé : même fonction.
         float3 base = texturedMaterialColor(hit.mat,
                                             faceUV(hitPosVox, n),
-                                            hitPosVox);
+                                            hitPosVox, distMeters,
+                                            u.misc.w, time);
         float3 sunDir = normalize(u.sunDirAlarm.xyz);
         float3 col;
 
         if (hit.mat == 27u) {
-            // Feu : émissif orange scintillant (hash voxel + temps).
-            int tick = int(time * 8.0);
+            // Feu : émissif orange, cœur clair en bas de voxel,
+            // pointe rouge en haut, scintillement qui remonte
+            // (hash voxel + temps). C'est la seule source chaude
+            // du plan avec l'alarme.
+            int tick = int(time * 9.0);
             float flicker = hash01(hit.voxel + int3(tick, tick * 3, 0));
-            float3 fireCol = mix(float3(1.0, 0.35, 0.05),
-                                 float3(1.0, 0.75, 0.20), flicker);
-            col = fireCol * (1.30 + 0.70 * flicker);
+            float rise = fract1(hitPosVox.y);
+            float3 fireCol = mix(float3(1.0, 0.72, 0.22),
+                                 float3(1.0, 0.30, 0.04), rise);
+            fireCol = mix(fireCol, float3(1.0, 0.55, 0.12), flicker);
+            col = fireCol * (1.35 + 0.75 * flicker);
         } else {
-            // Ombre portée : second DDA hiérarchique vers le soleil,
-            // distance bornée par le palier qualité (10/13/16 m).
+            // Occlusion ambiante voxel (angles, plinthes, dessous
+            // de toit) : elle creuse le plan sans texture.
+            float ao = voxelAO(grid, hit.voxel, n, hitPosVox, u);
+
+            // Diffuse enveloppée : le terminateur soleil/ombre
+            // n'est pas un trait de scie, mais le contraste du
+            // plan reste franc (exposant > 1).
+            float ndotl = dot(n, sunDir);
+            float diffuse = pow(clamp((ndotl + 0.22) / 1.22, 0.0, 1.0),
+                                1.15);
+            float directAmount = max(sunAmount(daylight),
+                                     nightAmount(daylight) * 0.8);
+
+            // Ombre portée : second DDA hiérarchique vers le
+            // soleil/la lune, distance bornée par le palier
+            // qualité (10/13/16 m). Douceur sans second rayon :
+            // un occluseur proche assombrit fort (contact), un
+            // occluseur loin assombrit peu (pénombre), et
+            // l'assombrissement s'éteint avant la limite de
+            // distance pour ne jamais montrer de coupure.
             float shadow = 1.0;
-            float diffuse = max(dot(n, sunDir), 0.0);
-            if (diffuse > 0.0) {
+            if (ndotl > 0.0 && directAmount > 0.02) {
                 float3 shadowRo = hitPosVox + n * 0.6 + sunDir * 0.1;
                 TraceResult occ = traceVoxels(grid, brickOcc, superOcc,
                                               shadowRo, sunDir,
                                               u.misc.z / voxelSize, 360,
                                               true, u);
-                if (occ.hit) shadow = 0.20;
+                if (occ.hit) {
+                    float occMeters = occ.dist * voxelSize;
+                    float darkness = mix(0.84, 0.42,
+                        clamp(occMeters / max(u.misc.z, 1.0), 0.0, 1.0));
+                    darkness *= 1.0 - smoothstep(u.misc.z * 0.78,
+                                                 u.misc.z, occMeters);
+                    darkness *= 0.45 + 0.55 * directAmount;
+                    shadow = 1.0 - darkness;
+                }
             }
-            col = base * (ambientLight(n, u)
-                        + sunLightColor(u) * diffuse * shadow);
+            col = base * (ambientLight(n, u) * ao
+                        + sunLightColor(u) * diffuse * shadow
+                          * mix(1.0, ao, 0.35));
 
-            // Lumières de feu (max 8, xyz mètres, w intensité).
-            float3 hitPosMeters = (ro + rd * hit.dist) * voxelSize;
+            // Spéculaire soleil/lune selon le matériau.
+            float2 spec = materialSpec(hit.mat);
+            if (spec.x > 0.0 && directAmount > 0.02) {
+                float3 halfVec = normalize(sunDir - rd);
+                float specTerm = pow(max(dot(n, halfVec), 0.0), spec.y);
+                // Vernis carrosserie/coque et métal : le reflet
+                // monte en incidence rasante (fresnel), comme sur
+                // la référence ; les matériaux peu brillants ne
+                // paient pas ce calcul.
+                float specGain = spec.x;
+                if (spec.x > 0.30) {
+                    float fres = pow(clamp(1.0 - max(dot(-rd, n), 0.0),
+                                           0.0, 1.0), 3.0);
+                    specGain *= 0.55 + 0.95 * fres;
+                }
+                col += sunLightColor(u) * specTerm * specGain * shadow;
+            }
+
+            // Lumières de feu (max 8, xyz mètres, w intensité) :
+            // le feu éclaire vraiment la pièce, plus loin et plus
+            // fort la nuit, avec un scintillement lisse par
+            // source (pas le bruit blanc frame à frame) et un
+            // diffuse enveloppé pour le rebond sur les murs
+            // dos au foyer. L'albédo module : un mur papier
+            // rougeoie, une haie reste sombre.
+            float3 hitPosMeters = hitPosVox * voxelSize;
+            float fireRadius = 6.0 + 3.0 * nightAmount(daylight)
+                             + 1.0 * duskAmount(daylight);
+            float fireGain = mix(1.35, 2.1, nightAmount(daylight));
             int lightCount = int(u.misc.x + 0.5);
             for (int i = 0; i < 8; i++) {
                 if (i >= lightCount) break;
                 float4 light = fireLights[i];
                 float3 toLight = light.xyz - hitPosMeters;
                 float d = length(toLight);
-                if (d > 0.0001 && d < 6.0) {
-                    float atten = clamp(1.0 - d / 6.0, 0.0, 1.0);
-                    atten = atten * atten * light.w;
-                    float diff = max(dot(n, toLight / d), 0.0);
-                    col += float3(1.0, 0.45, 0.12) * atten * diff * 1.5;
+                if (d > 0.0001 && d < fireRadius) {
+                    float flicker = 0.84
+                        + 0.16 * sin(time * 11.0 + float(i) * 2.7)
+                        + 0.09 * sin(time * 23.0 + float(i) * 5.1);
+                    float atten = pow(clamp(1.0 - d / fireRadius,
+                                            0.0, 1.0), 1.6)
+                        * light.w * flicker;
+                    float diff = clamp(dot(n, toLight / d) * 0.6 + 0.4,
+                                       0.0, 1.0);
+                    col += float3(1.0, 0.42, 0.10) * atten * diff
+                        * fireGain * (0.35 + 0.65 * base)
+                        * mix(1.0, ao, 0.5);
                 }
             }
 
             // Émissifs légers (or/émeraude aussi en gravats, alarme
-            // seulement intacte : un tas ne pulse pas).
+            // seulement intacte : un tas ne pulse pas). L'alarme
+            // pulse en orange franc, plus visible la nuit.
             if (baseMaterial(hit.mat) == 11u) {          // gold
                 col += base * 0.25;
             } else if (baseMaterial(hit.mat) == 19u) {   // emerald
@@ -706,34 +1538,38 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
             } else if (hit.mat == 20u) {   // alarm : orange gameplay
                 if (u.sunDirAlarm.w > 0.5) {
                     float pulse = 0.5 + 0.5 * sin(time * 6.0);
-                    col += float3(1.0, 0.45, 0.08) * (0.40 + 1.20 * pulse);
+                    pulse = pulse * pulse;
+                    col += float3(1.0, 0.40, 0.06)
+                        * (0.45 + 1.70 * pulse)
+                        * (0.8 + 0.5 * nightAmount(daylight));
                 } else {
-                    col += base * 0.10;
+                    col += base * (0.10 + 0.05 * sin(time * 2.0));
                 }
             }
         }
 
         // Liseré encre « plan » sur les arêtes de voxel, uniquement à
-        // courte distance (au-delà, il ne ferait que scintiller).
+        // courte distance (au-delà, il ne ferait que scintiller) et
+        // plus discret la nuit.
         if (hit.mat != 27u) {
             float2 euv = faceUV(hitPosVox, n);
             float ex = fract1(euv.x);
             float ey = fract1(euv.y);
             float edgeDist = min(min(ex, 1.0 - ex), min(ey, 1.0 - ey));
-            float lineFade = 1.0 - smoothstep(6.0, 16.0, distMeters);
+            float lineFade = (1.0 - smoothstep(5.0, 14.0, distMeters))
+                * mix(0.55, 1.0, smoothstep(0.0, 0.6, daylight));
             float ink = mix(1.0,
                             mix(0.86, 1.0, smoothstep(0.0, 0.07, edgeDist)),
                             lineFade);
             col *= ink;
         }
 
-        // Fog papier/encre qui se referme exactement à la distance de
-        // vue du palier qualité : la baisse de distance ne montre
-        // jamais un bord de monde, seulement du brouillard de plan.
-        float fog = smoothstep(viewDistance * 0.45, viewDistance,
-                               distMeters) * 0.92;
-        fog *= mix(0.70, 1.0, daylight);
-        behind = mix(col, horizonColor(u), clamp(fog, 0.0, 1.0));
+        // Fog papier/encre : se referme à 1 avant la distance de
+        // vue du palier qualité, nappe basse la nuit — la baisse
+        // de distance ne montre jamais un bord de monde, seulement
+        // la brume du plan, éclairée vers le soleil.
+        float fog = fogFactor(distMeters, hitPosVox.y * voxelSize, u);
+        behind = mix(col, fogColor(rd, u), fog);
         depthDistMeters = distMeters;
     } else {
         behind = skyColor(rd, u);
@@ -741,6 +1577,22 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
     }
 
     float3 finalColor = hit.transColor + hit.transmittance * behind;
+
+    // Cadre du plan : vignette encre très légère, et quand
+    // l'alarme sonne, un voile orange pulse depuis les bords de
+    // l'écran — la pièce entière semble baignée par les gyrophares
+    // du domaine, sans toucher au HUD. Plus présent la nuit.
+    float2 centered = float2(ndcX * aspect, ndcY);
+    float frameDist = length(centered);
+    finalColor *= 1.0 - smoothstep(0.75, 1.55, frameDist) * 0.10;
+    if (u.sunDirAlarm.w > 0.5) {
+        float pulse = 0.5 + 0.5 * sin(time * 6.0);
+        float wash = smoothstep(0.45, 1.45, frameDist)
+            * pulse * pulse
+            * (0.07 + 0.06 * nightAmount(daylight));
+        finalColor += float3(1.0, 0.35, 0.05) * wash;
+    }
+    finalColor = gradeColor(finalColor, u);
 
     // Profondeur NDC Metal (z 0..1) depuis la distance vue.
     // Ciel pur : z = 1 exactement, sinon aux coins de l'écran
@@ -807,8 +1659,10 @@ struct BoxVarying {
     float emissive;
     float viewmodelFlag;
     float3 localPos;
+    float3 localNormal;
     float textureMaterial;
     float textureSeed;
+    float3 worldPos;
 };
 
 vertex BoxVarying boxVertex(uint vid [[vertex_id]],
@@ -828,20 +1682,44 @@ vertex BoxVarying boxVertex(uint vid [[vertex_id]],
     out.emissive = inst.params.x;
     out.viewmodelFlag = inst.params.y;
     out.localPos = kCubePositions[vid];
+    out.localNormal = kCubeNormals[vid];
     out.textureMaterial = inst.params.z;
     out.textureSeed = inst.params.w;
+    out.worldPos = world.xyz;
     return out;
 }
 
 fragment float4 boxFragment(BoxVarying in [[stage_in]],
-                            constant Uniforms &u [[buffer(0)]]) {
+                            constant Uniforms &u [[buffer(0)]],
+                            constant float4 *fireLights [[buffer(1)]]) {
     float3 n = normalize(in.normal);
     float3 sunDir = normalize(u.sunDirAlarm.xyz);
-    float diffuse = max(dot(n, sunDir), 0.0);
+    float ndotl = dot(n, sunDir);
+    float diffuse = pow(clamp((ndotl + 0.22) / 1.22, 0.0, 1.0), 1.15);
     float3 lighting;
+    float inkEdge = 1.0;
     if (in.viewmodelFlag > 0.5) {
-        // Outil en main : toujours lisible, même la nuit.
-        lighting = float3(0.85, 0.85, 0.85) + float3(0.30, 0.30, 0.30) * diffuse;
+        // Outil en main : ombrage par face locale, stable quelle
+        // que soit l'orientation de la caméra — dessus clair,
+        // face caméra nette, côtés en retrait, dessous sombre.
+        // Les volumes se lisent d'un coup d'œil, même la nuit.
+        float3 ln = in.localNormal;
+        float faceShade = 0.62;
+        if (ln.y > 0.5) faceShade = 1.08;
+        else if (ln.y < -0.5) faceShade = 0.52;
+        else if (ln.z < -0.5) faceShade = 0.94;  // face caméra
+        else if (ln.x < -0.5) faceShade = 0.78;  // côté centre écran
+        else if (ln.x > 0.5) faceShade = 0.68;
+        lighting = float3(faceShade) + float3(0.12) * diffuse;
+        // Liseré encre « plan » sur les arêtes de chaque pièce :
+        // le trait qui sépare les volumes, comme sur la feuille.
+        float3 a = fabs(ln);
+        float2 euv;
+        if (a.z >= a.x && a.z >= a.y) euv = in.localPos.xy;
+        else if (a.x >= a.y) euv = in.localPos.zy;
+        else euv = in.localPos.xz;
+        float edgeDist = min(0.5 - fabs(euv.x), 0.5 - fabs(euv.y));
+        inkEdge = mix(0.45, 1.0, smoothstep(0.015, 0.05, edgeDist));
     } else {
         lighting = ambientLight(n, u) + sunLightColor(u) * diffuse;
     }
@@ -857,12 +1735,51 @@ fragment float4 boxFragment(BoxVarying in [[stage_in]],
         else if (a.x >= a.y) uv = lp.zy;
         else uv = lp.xz;
         float2 texUV = (uv + 0.5) * 3.0 + in.textureSeed;
+        float boxDist = length(in.worldPos - u.cameraPosTime.xyz);
         baseColor = texturedMaterialColor(
             uint(in.textureMaterial + 0.5), texUV,
-            float3(texUV, in.textureSeed));
+            float3(texUV, in.textureSeed), boxDist, u.misc.w,
+            u.cameraPosTime.w);
     }
-    float3 col = baseColor * lighting + baseColor * in.emissive;
-    return float4(col, in.color.a);
+    float3 col = (baseColor * lighting + baseColor * in.emissive) * inkEdge;
+
+    if (in.viewmodelFlag < 0.5) {
+        // Le feu éclaire aussi les objets du monde (butin, caméras,
+        // débris en chute) : même modèle que les voxels.
+        float daylight = u.camForwardDaylight.w;
+        float time = u.cameraPosTime.w;
+        float fireRadius = 6.0 + 3.0 * nightAmount(daylight)
+                         + 1.0 * duskAmount(daylight);
+        float fireGain = mix(1.35, 2.1, nightAmount(daylight));
+        int lightCount = int(u.misc.x + 0.5);
+        for (int i = 0; i < 8; i++) {
+            if (i >= lightCount) break;
+            float4 light = fireLights[i];
+            float3 toLight = light.xyz - in.worldPos;
+            float d = length(toLight);
+            if (d > 0.0001 && d < fireRadius) {
+                float flicker = 0.84
+                    + 0.16 * sin(time * 11.0 + float(i) * 2.7)
+                    + 0.09 * sin(time * 23.0 + float(i) * 5.1);
+                float atten = pow(clamp(1.0 - d / fireRadius,
+                                        0.0, 1.0), 1.6)
+                    * light.w * flicker;
+                float diff = clamp(dot(n, toLight / d) * 0.6 + 0.4,
+                                   0.0, 1.0);
+                col += float3(1.0, 0.42, 0.10) * atten * diff
+                    * fireGain * (0.35 + 0.65 * baseColor);
+            }
+        }
+        // Même fog que les voxels : un objet lointain fond dans la
+        // brume du plan au lieu de flotter net devant le fond.
+        float3 toCam = in.worldPos - u.cameraPosTime.xyz;
+        float dist = length(toCam);
+        float3 rd = dist > 0.0001 ? toCam / dist
+                                  : float3(0.0, 0.0, -1.0);
+        col = mix(col, fogColor(rd, u),
+                  fogFactor(dist, in.worldPos.y, u));
+    }
+    return float4(gradeColor(col, u), in.color.a);
 }
 
 // ---------------------------------------------------------------------------
@@ -872,6 +1789,7 @@ struct ParticleVarying {
     float4 position [[position]];
     float4 color;
     float2 local;
+    float3 worldPos;
 };
 
 constant float2 kParticleCorners[6] = {
@@ -894,13 +1812,24 @@ vertex ParticleVarying particleVertex(uint vid [[vertex_id]],
     out.position = u.viewProj * float4(world, 1.0);
     out.color = p.color;
     out.local = corner;
+    out.worldPos = p.posSize.xyz;
     return out;
 }
 
-fragment float4 particleFragment(ParticleVarying in [[stage_in]]) {
+fragment float4 particleFragment(ParticleVarying in [[stage_in]],
+                                 constant Uniforms &u [[buffer(0)]]) {
+    // Bord doux mais silhouette encore carrée : la poussière et la
+    // fumée gonflent comme des nuages de plan, les éclats restent
+    // des éclats. Même fog et même grade que le reste de la scène.
     float m = max(fabs(in.local.x), fabs(in.local.y));
-    float edge = 1.0 - smoothstep(0.85, 1.0, m);
-    return float4(in.color.rgb, in.color.a * edge);
+    float edge = 1.0 - smoothstep(0.45, 1.0, m);
+    edge = edge * edge * (3.0 - 2.0 * edge);
+    float3 col = in.color.rgb;
+    float3 toCam = in.worldPos - u.cameraPosTime.xyz;
+    float dist = length(toCam);
+    float3 rd = dist > 0.0001 ? toCam / dist : float3(0.0, 0.0, -1.0);
+    col = mix(col, fogColor(rd, u), fogFactor(dist, in.worldPos.y, u));
+    return float4(gradeColor(col, u), in.color.a * edge);
 }
 
 // ---------------------------------------------------------------------------

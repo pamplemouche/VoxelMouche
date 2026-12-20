@@ -4,7 +4,7 @@ import simd
 /// Monde voxel de VoxelMouche : grille dense 704 x 128 x 544 (voxels de
 /// 0,1 m, soit 70,4 x 12,8 x 54,4 m), domaine complet destructible
 /// (villa principale, aile est, pool house, orangeraie, tennis, jardins,
-/// rue et deux maisons voisines), feu, effondrement structurel localisé
+/// collines et port, aucune ville), feu, effondrement structurel localisé
 /// et sauvegarde RLE. Aucune dépendance au renderer : le contrôleur lit
 /// `grid`, `dirtyBox`, `loot` et `cameras`.
 ///
@@ -42,6 +42,13 @@ final class World {
     private(set) var grid: [UInt8]
     var loot: [LootItem] = []
     var cameras: [CameraUnit] = []
+    /// Panneaux d'alarme objets (maps joueur). Le domaine historique
+    /// n'en a pas : ses panneaux sont des voxels décoratifs Mat.alarm.
+    var alarmPanels: [AlarmPanel] = []
+    /// Portes interactives (définitions + état, voir Doors.swift).
+    /// L'état est reconstruit depuis la grille au chargement :
+    /// aucun format de sauvegarde ne change.
+    var doors: [Door] = []
     private(set) var spawn: SIMD3<Float> = SIMD3(22.2, 0.5, 29.9)
     private(set) var escapeCenter: SIMD3<Float> = SIMD3(34.5, 0.5, 29.4)
 
@@ -176,14 +183,28 @@ final class World {
         markDirty(x, y, z)
     }
 
+    /// Écriture battant de porte : occupation et zones sales
+    /// maintenues, mais aucune graine d'effondrement ni minuteur de
+    /// feu — ouvrir/fermer/poser un battant ne doit ni faire tomber
+    /// le mur voisin ni enflammer quoi que ce soit.
+    func setVoxelForDoor(_ x: Int, _ y: Int, _ z: Int, _ m: UInt8) {
+        if !inBounds(x, y, z) { return }
+        let i = index(x, y, z)
+        if grid[i] == Mat.fire && m != Mat.fire {
+            fireTimers.removeValue(forKey: i)
+        }
+        writeVoxel(x, y, z, m)
+        markDirty(x, y, z)
+    }
+
     /// Écriture de construction, dans les coordonnées locales du
     /// builder courant (échelle/décalage appliqués par `fill`).
-    private func putRaw(_ x: Int, _ y: Int, _ z: Int, _ m: UInt8) {
+    func putRaw(_ x: Int, _ y: Int, _ z: Int, _ m: UInt8) {
         fill(x, x, y, y, z, z, m)
     }
 
     /// Lecture de construction en coordonnées locales.
-    private func buildVoxel(_ x: Int, _ y: Int, _ z: Int) -> UInt8 {
+    func buildVoxel(_ x: Int, _ y: Int, _ z: Int) -> UInt8 {
         return voxel(mapBuildX(x), y, mapBuildZ(z))
     }
 
@@ -508,10 +529,15 @@ final class World {
         let perChunk = max(1, depositTotal / wantedChunks)
         var chunks: [RubbleChunk] = []
         chunks.reserveCapacity(wantedChunks)
-        // Poussière d'impact aux couleurs du matériau, sobre et courte.
-        let wantedDust = min(180, destroyed / 3 + 12)
+        // Matière d'impact en deux couches : éclats aux couleurs du
+        // matériau (balistiques, rebondissent) et nuages de
+        // poussière désaturés vers le papier du plan (freinés,
+        // gonflent, dérivent) — la casse laisse un nuage qui
+        // retombe lentement au lieu d'un simple flash de points.
+        let wantedDust = min(150, destroyed / 3 + 10)
+        let wantedPuffs = min(56, destroyed / 10 + 5)
         var particles: [Particle] = []
-        particles.reserveCapacity(wantedDust)
+        particles.reserveCapacity(wantedDust + wantedPuffs)
         let strideF = Float(destroyed) / Float(max(wantedChunks, wantedDust))
         var cursor = Float.random(in: 0...max(0.0, strideF - 1.0))
         var produced = 0
@@ -551,17 +577,36 @@ final class World {
             }
             if produced < wantedDust {
                 var dustColor = Mat.color(m)
-                dustColor.w = 0.55
-                let life = Float.random(in: 0.35...0.9)
+                dustColor.w = 0.85
+                let life = Float.random(in: 0.3...0.8)
                 particles.append(Particle(
                     pos: center * World.voxelSize,
-                    vel: radial * (power * Float.random(in: 0.25...0.7))
-                        + SIMD3(0, Float.random(in: 0.2...0.9), 0),
+                    vel: radial * (power * Float.random(in: 0.3...0.85))
+                        + SIMD3(0, Float.random(in: 0.3...1.1), 0),
                     life: life,
                     maxLife: life,
-                    size: Float.random(in: 0.04...0.10),
+                    size: Float.random(in: 0.035...0.085),
                     color: dustColor,
-                    gravity: 5))
+                    gravity: 7))
+            }
+            if produced < wantedPuffs {
+                // Nuage : couleur du matériau tirée vers le papier,
+                // alpha bas, vie longue, gonflement.
+                let mat = Mat.color(m)
+                let paper = SIMD4<Float>(0.78, 0.77, 0.74, 0.30)
+                let puffColor = mat * 0.45 + paper * 0.55
+                let life = Float.random(in: 1.1...2.2)
+                particles.append(Particle(
+                    pos: center * World.voxelSize,
+                    vel: radial * (power * Float.random(in: 0.12...0.35))
+                        + SIMD3(0, Float.random(in: 0.15...0.55), 0),
+                    life: life,
+                    maxLife: life,
+                    size: Float.random(in: 0.16...0.34),
+                    color: SIMD4(puffColor.x, puffColor.y, puffColor.z, 0.30),
+                    gravity: -0.35,
+                    drag: 1.6,
+                    growth: 0.38))
             }
             cursor += strideF
             produced += 1
@@ -634,6 +679,180 @@ final class World {
             markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
         }
         return placed
+    }
+
+    // MARK: - Créateur de map
+
+    func setSpawn(_ p: SIMD3<Float>) { spawn = p }
+    func setEscapeCenter(_ p: SIMD3<Float>) { escapeCenter = p }
+
+    /// Avant un test de map joueur : les graines d'effondrement de
+    /// l'édition ne doivent pas faire tomber les constructions du
+    /// joueur dès la première casse. Le feu éventuel est éteint.
+    func prepareForPlay() {
+        finalizeDoorAnimations()
+        disturbanceSeeds.removeAll()
+        fireTimers.removeAll()
+        fireAccumulator = 0
+    }
+
+    /// Terrain vide du créateur : parcelle délimitée au centre de la
+    /// grille fixe 704 x 128 x 544 (aucune refonte du renderer/DDA).
+    /// Sol propre quadrillé façon plan (dallage tous les 2 m, axes
+    /// centraux rouges), haie périmétrale qui contient le joueur,
+    /// poteaux d'angle repères. Hors parcelle : le vide.
+    func buildEmptyPlot(bounds: MapBounds) {
+        alarmPanels = []
+        doors = []
+        loot = []
+        cameras = []
+        grid = [UInt8](repeating: Mat.air, count: grid.count)
+        fireTimers.removeAll()
+        fireAccumulator = 0
+        disturbanceSeeds.removeAll()
+        rngState = 0x2545F491
+        occupancyDeferred = true
+        buildScale = 1
+        buildOffsetX = 0
+        buildOffsetZ = 0
+
+        fill(bounds.minX, bounds.maxX, 0, 3, bounds.minZ, bounds.maxZ,
+             Mat.dirt)
+        fill(bounds.minX, bounds.maxX, 4, 4, bounds.minZ, bounds.maxZ,
+             Mat.grass)
+        // Quadrillage de plan : dallage tous les 20 voxels (2 m).
+        var gx = bounds.minX
+        while gx <= bounds.maxX {
+            fill(gx, gx, 4, 4, bounds.minZ, bounds.maxZ, Mat.pavement)
+            gx += 20
+        }
+        var gz = bounds.minZ
+        while gz <= bounds.maxZ {
+            fill(bounds.minX, bounds.maxX, 4, 4, gz, gz, Mat.pavement)
+            gz += 20
+        }
+        // Axes centraux rouges (repère d'origine du plan).
+        let cx = (bounds.minX + bounds.maxX) / 2
+        let cz = (bounds.minZ + bounds.maxZ) / 2
+        fill(cx, cx, 4, 4, bounds.minZ, bounds.maxZ, Mat.red)
+        fill(bounds.minX, bounds.maxX, 4, 4, cz, cz, Mat.red)
+        // Haie périmétrale (0,7 m) : contient le joueur en test, se
+        // détruit/peint comme le reste si le joueur veut ouvrir.
+        perimeterWalls(bounds.minX, bounds.maxX, bounds.minZ, bounds.maxZ,
+                       5, 11, Mat.hedge)
+        perimeterWalls(bounds.minX + 1, bounds.maxX - 1,
+                       bounds.minZ + 1, bounds.maxZ - 1, 5, 8, Mat.hedge)
+        // Poteaux d'angle métal : repères visibles de loin.
+        for (px, pz) in [(bounds.minX, bounds.minZ), (bounds.maxX, bounds.minZ),
+                         (bounds.minX, bounds.maxZ), (bounds.maxX, bounds.maxZ)] {
+            fill(px, px, 5, 24, pz, pz, Mat.metal)
+            fill(px, px, 25, 25, pz, pz, Mat.red)
+        }
+
+        spawn = SIMD3(Float(cx) * World.voxelSize + 0.05, 0.5,
+                      Float(bounds.maxZ - 24) * World.voxelSize)
+        escapeCenter = SIMD3(Float(cx) * World.voxelSize + 0.05, 0.5,
+                             Float(bounds.minZ + 24) * World.voxelSize)
+        occupancyDeferred = false
+        rebuildOccupancy()
+        clearDirty()
+        markDirtyBox(0, 0, 0, World.width - 1, World.height - 1,
+                     World.depth - 1)
+    }
+
+    /// Coup de pinceau de l'éditeur : sphère de rayon `radius` voxels
+    /// autour de `center`, bornée à l'emprise de la map. Retourne les
+    /// voxels réellement modifiés (annulation). Aucun effondrement,
+    /// aucun débris : en édition, ce qui flotte reste en l'air.
+    /// Construire remplit l'air/l'eau, peindre recolore les solides
+    /// (sol y=4 compris), détruire retire tout sauf le sol de base.
+    func editorBrush(center: (Int, Int, Int), radius: Int,
+                     material: UInt8, mode: EditorBrushMode,
+                     bounds: MapBounds) -> [EditorVoxelChange] {
+        let r = max(0, min(radius, 12))
+        let yMin = mode == .paint ? 4 : 5
+        let x0 = max(bounds.minX, center.0 - r)
+        let x1 = min(bounds.maxX, center.0 + r)
+        let y0 = max(yMin, center.1 - r)
+        let y1 = min(World.height - 6, center.1 + r)
+        let z0 = max(bounds.minZ, center.2 - r)
+        let z1 = min(bounds.maxZ, center.2 + r)
+        if x0 > x1 || y0 > y1 || z0 > z1 { return [] }
+        let r2 = r * r
+        var changes: [EditorVoxelChange] = []
+        var loX = x1, loY = y1, loZ = z1
+        var hiX = x0, hiY = y0, hiZ = z0
+        for y in y0...y1 {
+            for z in z0...z1 {
+                for x in x0...x1 {
+                    let dx = x - center.0
+                    let dy = y - center.1
+                    let dz = z - center.2
+                    if dx * dx + dy * dy + dz * dz > r2 { continue }
+                    let i = index(x, y, z)
+                    let old = grid[i]
+                    let new: UInt8
+                    switch mode {
+                    case .build:
+                        if old != Mat.air && old != Mat.water { continue }
+                        new = material
+                    case .paint:
+                        if !Mat.isSolid(old) { continue }
+                        new = material
+                    case .erase:
+                        if old == Mat.air { continue }
+                        new = Mat.air
+                    }
+                    if new == old { continue }
+                    if old == Mat.fire {
+                        fireTimers.removeValue(forKey: i)
+                    }
+                    writeVoxel(x, y, z, new)
+                    changes.append(EditorVoxelChange(index: i, old: old,
+                                                     new: new))
+                    if x < loX { loX = x }
+                    if y < loY { loY = y }
+                    if z < loZ { loZ = z }
+                    if x > hiX { hiX = x }
+                    if y > hiY { hiY = y }
+                    if z > hiZ { hiZ = z }
+                }
+            }
+        }
+        if !changes.isEmpty {
+            markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
+        }
+        return changes
+    }
+
+    /// Réapplique un coup de pinceau (annuler : anciennes valeurs,
+    /// rétablir : nouvelles), occupation et zones sales maintenues.
+    func applyEditorChanges(_ changes: [EditorVoxelChange],
+                            useNewValues: Bool) {
+        var loX = World.width, loY = World.height, loZ = World.depth
+        var hiX = -1, hiY = -1, hiZ = -1
+        for change in changes {
+            let i = change.index
+            guard i >= 0 && i < grid.count else { continue }
+            let x = i % World.width
+            let tmp = i / World.width
+            let z = tmp % World.depth
+            let y = tmp / World.depth
+            let value = useNewValues ? change.new : change.old
+            if grid[i] == Mat.fire && value != Mat.fire {
+                fireTimers.removeValue(forKey: i)
+            }
+            writeVoxel(x, y, z, value)
+            if x < loX { loX = x }
+            if y < loY { loY = y }
+            if z < loZ { loZ = z }
+            if x > hiX { hiX = x }
+            if y > hiY { hiY = y }
+            if z > hiZ { hiZ = z }
+        }
+        if hiX >= 0 {
+            markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
+        }
     }
 
     // MARK: - Feu
@@ -1107,10 +1326,12 @@ final class World {
             chunkCursor += chunkStride
         }
 
-        // Poussière d'effondrement, plafonnée et courte.
-        let wantedDust = min(320, removed / 40 + 20)
+        // Poussière d'effondrement, plafonnée : éclats courts plus
+        // nuages lents qui restent suspendus sur les gravats.
+        let wantedDust = min(280, removed / 40 + 20)
+        let wantedPuffs = min(90, removed / 60 + 12)
         var particles: [Particle] = []
-        particles.reserveCapacity(wantedDust)
+        particles.reserveCapacity(wantedDust + wantedPuffs)
         let dustStride = Float(removed) / Float(max(1, wantedDust))
         var dustCursor: Float = 0
         for _ in 0..<wantedDust {
@@ -1137,6 +1358,36 @@ final class World {
                 color: dustColor,
                 gravity: 3.5))
             dustCursor += dustStride
+        }
+        var puffCursor: Float = 0
+        let puffStride = Float(removed) / Float(max(1, wantedPuffs))
+        for _ in 0..<wantedPuffs {
+            var pick = Int(puffCursor)
+            if pick >= removed { pick = removed - 1 }
+            let i = removedIdx[pick]
+            let vx = i % w
+            let tmp = i / w
+            let vz = tmp % d
+            let vy = tmp / d
+            let mat = Mat.color(removedMat[pick])
+            let paper = SIMD4<Float>(0.78, 0.77, 0.74, 0.26)
+            let puffColor = mat * 0.45 + paper * 0.55
+            let life = Float.random(in: 1.6...3.0)
+            particles.append(Particle(
+                pos: SIMD3((Float(vx) + 0.5) * World.voxelSize,
+                           (Float(vy) + 0.5) * World.voxelSize,
+                           (Float(vz) + 0.5) * World.voxelSize),
+                vel: SIMD3(Float.random(in: -0.35...0.35),
+                           Float.random(in: 0.05...0.45),
+                           Float.random(in: -0.35...0.35)),
+                life: life,
+                maxLife: life,
+                size: Float.random(in: 0.30...0.60),
+                color: SIMD4(puffColor.x, puffColor.y, puffColor.z, 0.26),
+                gravity: -0.25,
+                drag: 1.2,
+                growth: 0.30))
+            puffCursor += puffStride
         }
         return (removed: removed, particles: particles, chunks: chunks)
     }
@@ -1311,6 +1562,9 @@ final class World {
     /// Balayage en pointeur brut : 49 M d'octets restent sous la
     /// centaine de ms, contre plusieurs centaines en accès indexé.
     func encodeSave() -> Data {
+        // Un battant en plein pivotement se repose d'abord dans sa
+        // position de destination : jamais perdu entre deux états.
+        finalizeDoorAnimations()
         var bytes: [UInt8] = []
         bytes.reserveCapacity(1 << 20)
         bytes.append(contentsOf: [0x56, 0x4D, 0x57, 0x31])  // "VMW1"
@@ -1349,7 +1603,7 @@ final class World {
     ///   domaine neuf est reconstruit, puis l'ancienne grille est
     ///   recollée à l'échelle 1,6 à l'emplacement de la villa (la
     ///   destruction du joueur est conservée, agrandie comme la
-    ///   villa ; l'aile est, les jardins et les voisins sont neufs).
+    ///   villa ; l'aile est, les jardins, les collines et le port sont neufs).
     ///   Butin et caméras courants sont préservés pendant la migration
     ///   pour ne pas réveiller les caméras en sandbox.
     @discardableResult
@@ -1412,12 +1666,16 @@ final class World {
             loot = savedLoot
             cameras = savedCameras
         }
+        // Portes : état reconstruit depuis la grille chargée
+        // (fermée/ouverte/détruite). Les portes placées d'une map
+        // joueur sont réinjectées ensuite par applyMetaToWorld.
+        reconstructDoorsFromGrid(includeEstate: true, custom: [])
         return true
     }
 
     // MARK: - Outils de construction (coordonnées voxel, bornes incluses)
 
-    private func nextRandom() -> Float {
+    func nextRandom() -> Float {
         // LCG déterministe, graine réinitialisée à chaque buildVilla.
         rngState = rngState &* 1664525 &+ 1013904223
         return Float(rngState >> 8) / Float(1 << 24)
@@ -1433,7 +1691,7 @@ final class World {
     /// portes de 8 deviennent 13, etc. Hauteurs inchangées.
     /// Écriture directe dans la grille : l'occupation est différée
     /// pendant toute la construction (rebuildOccupancy à la fin).
-    private func fill(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
+    func fill(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
                       _ z0: Int, _ z1: Int, _ m: UInt8) {
         let xa = max(0, mapBuildX(min(x0, x1)))
         let xb = min(World.width - 1, mapBuildX(max(x0, x1) + 1) - 1)
@@ -1467,7 +1725,7 @@ final class World {
         fill(x1, x1, y0, y1, z0, z1, m)
     }
 
-    private func sphere(_ cx: Int, _ cy: Int, _ cz: Int, _ r: Int, _ m: UInt8) {
+    func sphere(_ cx: Int, _ cy: Int, _ cz: Int, _ r: Int, _ m: UInt8) {
         let r2 = r * r
         for y in (cy - r)...(cy + r) {
             for z in (cz - r)...(cz + r) {
@@ -1696,9 +1954,9 @@ final class World {
     //   aile est x332-404, z96-178, reliée à la villa par une galerie
     //   jardins sud x30-408, z318-483 : tennis, pool house,
     //     orangeraie, étang, verger, carport
-    //   rue latérale x416-445, maisons voisines x452-703 (deux
-    //     maisons destructibles et meublées, parc au sud-est)
-    //   rue principale sud z484-543 : trottoir, voitures, arrêt de bus
+    //   est x406-703 : aucune ville — collines/petites montagnes au
+    //     nord-est, prairie et chemins, port et quai au sud-est
+    //     (buildReliefAndPort), prairie au sud
     // Le sol du jardin est en y4 (surface 0,5 m) partout ; les dalles
     // des bâtiments sont en y5-6 (pieds 0,7 m), rez-de-chaussée
     // y7-36, étage y39-66, comme avant.
@@ -1710,6 +1968,7 @@ final class World {
     }
 
     private func buildWorld(variant: Int, legacyGrid: [UInt8]?) {
+        alarmPanels = []
         grid = [UInt8](repeating: Mat.air, count: grid.count)
         fireTimers.removeAll()
         fireAccumulator = 0
@@ -1732,18 +1991,28 @@ final class World {
             pasteLegacyEstate(legacy)
         }
 
-        // Aile est, jardins sud, voisins, rues latérale et sud.
+        // Aile est, jardins sud, puis relief et port à l'est.
         buildScale = 1
         buildOffsetX = 0
         buildOffsetZ = 0
         buildEstateAdditions(variant: variant)
+
+        // Passe visuelle monde (props détaillés, densité) : jamais sur
+        // une migration d'ancienne sauvegarde, pour ne pas recouvrir
+        // la destruction du joueur recollée par pasteLegacyEstate.
+        if legacyGrid == nil {
+            buildReliefAndPort()
+            buildVisualExterior()
+            buildVisualInterior()
+        }
+        buildDoors(placeLeaves: legacyGrid == nil)
 
         spawn = SIMD3(22.2, 0.5, 29.9)
         escapeCenter = SIMD3(34.5, 0.5, 29.4)
 
         // Butin : les 6 objets historiques (positions transformées
         // x' = 3 + 1,6x, z' = 3 + 1,6z) puis 4 nouveaux répartis
-        // dans l'aile est, le pool house et les deux maisons voisines.
+        // dans l'aile est, le pool house, le port et l'orangeraie.
         // Les missions demandent 3/4/5 objets : les 6 historiques
         // suffisent toujours, les nouveaux sont des choix plus
         // lointains et mieux payés.
@@ -1756,14 +2025,14 @@ final class World {
             LootItem(pos: SIMD3(10.75, 1.55, 18.0), name: "Montre du garage", value: 1200),
             LootItem(pos: SIMD3(37.1, 1.35, 10.9), name: "Statue de l'aile est", value: 1800),
             LootItem(pos: SIMD3(24.6, 1.5, 37.1), name: "Caisse du pool house", value: 1000),
-            LootItem(pos: SIMD3(54.0, 1.35, 12.9), name: "Argenterie du voisin", value: 1600),
-            LootItem(pos: SIMD3(61.2, 1.35, 30.4), name: "Console du voisin moderne", value: 1400),
+            LootItem(pos: SIMD3(58.0, 1.35, 45.0), name: "Argenterie du port", value: 1600),
+            LootItem(pos: SIMD3(34.6, 1.5, 39.1), name: "Console de l'orangeraie", value: 1400),
         ]
 
         // Caméras : les 5 historiques d'abord (mêmes indices qu'avant,
         // donc les cameraCount actuels du contrôleur gardent leur
         // sens), puis 5 nouvelles sur l'aile est, le pool house, les
-        // deux voisins et l'avenue. yaw 0 = -Z.
+        // le port, le chemin des collines et l'avenue. yaw 0 = -Z.
         cameras = [
             CameraUnit(pos: SIMD3(22.28, 3.4, 22.52), baseYaw: Float.pi, phase: 0.0),
             CameraUnit(pos: SIMD3(6.52, 3.0, 16.76), baseYaw: 2.36, phase: 1.3),
@@ -1772,8 +2041,8 @@ final class World {
             CameraUnit(pos: SIMD3(19.32, 2.9, 22.52), baseYaw: -2.5, phase: 5.2),
             CameraUnit(pos: SIMD3(33.7, 3.3, 9.9), baseYaw: 2.36, phase: 0.7),
             CameraUnit(pos: SIMD3(20.2, 3.0, 34.3), baseYaw: Float.pi, phase: 2.0),
-            CameraUnit(pos: SIMD3(45.9, 3.1, 9.9), baseYaw: 1.57, phase: 3.3),
-            CameraUnit(pos: SIMD3(49.3, 3.2, 23.9), baseYaw: Float.pi, phase: 4.6),
+            CameraUnit(pos: SIMD3(52.0, 3.2, 43.0), baseYaw: Float.pi, phase: 3.3),
+            CameraUnit(pos: SIMD3(44.0, 3.4, 14.0), baseYaw: 2.36, phase: 4.6),
             CameraUnit(pos: SIMD3(41.0, 3.4, 27.7), baseYaw: -1.57, phase: 5.9),
         ]
 
@@ -1801,8 +2070,8 @@ final class World {
         }
     }
 
-    /// Base du quartier hors emprise du domaine : sol, fond de
-    /// parcelle nord, bande ouest, rue principale sud.
+    /// Base naturelle hors emprise du domaine : sol, fond de
+    /// parcelle nord, bande ouest, prairie sud. Aucune ville.
     private func buildDistrictBase() {
         fill(0, 703, 0, 3, 0, 543, Mat.dirt)
         fill(0, 703, 4, 4, 0, 543, Mat.grass)
@@ -1819,8 +2088,6 @@ final class World {
         sphere(130, 9, 16, 5, Mat.hedge)
         sphere(400, 9, 16, 6, Mat.hedge)
         sphere(530, 9, 16, 5, Mat.hedge)
-        lampPost(150, 22, 5)
-        lampPost(450, 22, 5)
 
         // Bande ouest : haie de limite, arbres, buissons.
         fill(0, 1, 5, 11, 28, 483, Mat.hedge)
@@ -1831,33 +2098,15 @@ final class World {
         sphere(16, 9, 300, 5, Mat.hedge)
         sphere(16, 9, 440, 6, Mat.hedge)
 
-        // Rue principale sud : trottoir, bordure, asphalte, marquages.
-        fill(0, 703, 4, 4, 484, 491, Mat.pavement)
-        fill(0, 703, 4, 4, 492, 543, Mat.asphalt)
-        fill(0, 210, 5, 5, 491, 491, Mat.pavement)
-        fill(242, 410, 5, 5, 491, 491, Mat.pavement)
-        fill(452, 703, 5, 5, 491, 491, Mat.pavement)
-        var dashX = 6
-        while dashX < 690 {
-            fill(dashX, dashX + 12, 4, 4, 516, 517, Mat.white)
-            dashX += 30
-        }
-        var zebraZ = 494
-        while zebraZ <= 532 {
-            fill(218, 233, 4, 4, zebraZ, zebraZ + 3, Mat.white)
-            zebraZ += 8
-        }
-        fill(120, 125, 4, 4, 500, 505, Mat.metal)
-        fill(600, 605, 4, 4, 526, 531, Mat.metal)
-        fill(252, 254, 5, 9, 487, 489, Mat.red)
-        putRaw(253, 10, 488, Mat.red)
-        lampPost(80, 487, 5)
-        lampPost(330, 487, 5)
-        lampPost(540, 487, 5)
-        lampPost(680, 487, 5)
-        // Arbres d'alignement sur le trottoir sud.
-        tree(180, 487)
-        tree(460, 487)
+        // Bande sud : prairie et arbres, la villa est isolée dans la
+        // nature. Le secteur sud-est (x>406) devient le port
+        // (buildReliefAndPort) ; ici seulement l'ouest en prairie.
+        tree(90, 512)
+        tree(210, 520)
+        tree(330, 510)
+        sphere(150, 9, 500, 6, Mat.hedge)
+        sphere(280, 9, 528, 5, Mat.hedge)
+        sphere(380, 9, 500, 6, Mat.hedge)
     }
 
     // MARK: - Domaine principal historique (coordonnées locales 240 x 180,
@@ -1867,33 +2116,24 @@ final class World {
         let vaultClosed = variant >= 1
         let extraProps = variant >= 2
 
-        // ---------- Sol, rue, trottoir ----------
+        // ---------- Sol et allée privée ----------
         fill(0, 239, 0, 3, 0, 179, Mat.dirt)
         fill(0, 239, 4, 4, 0, 179, Mat.grass)
 
-        fill(0, 239, 4, 4, 152, 179, Mat.asphalt)          // rue
-        fill(0, 239, 4, 4, 146, 151, Mat.pavement)         // trottoir
-        // Bordure de trottoir (coupée aux entrées voiture et piéton).
-        fill(0, 18, 5, 5, 151, 151, Mat.pavement)
-        fill(50, 111, 5, 5, 151, 151, Mat.pavement)
-        fill(130, 239, 5, 5, 151, 151, Mat.pavement)
-        // Marquage central en pointillés.
-        var dashX = 4
-        while dashX < 232 {
-            fill(dashX, dashX + 9, 4, 4, 165, 166, Mat.white)
-            dashX += 24
+        // Allée privée en gravier clair devant le portail : arrivée et
+        // fuite, pas une rue de ville (ni marquages, ni trottoir).
+        fill(0, 239, 4, 4, 152, 179, Mat.sand)
+        fill(0, 239, 4, 4, 146, 151, Mat.pavement)
+        // Bordures de pierre de l'allée, coupées aux entrées.
+        fill(0, 18, 5, 5, 151, 151, Mat.stone)
+        fill(50, 111, 5, 5, 151, 151, Mat.stone)
+        fill(130, 239, 5, 5, 151, 151, Mat.stone)
+        // Dalles de pas face au portail piéton.
+        var slabZ = 152
+        while slabZ <= 172 {
+            fill(116, 124, 4, 4, slabZ, slabZ + 3, Mat.pavement)
+            slabZ += 7
         }
-        // Passage piéton face à l'allée.
-        var zebraX = 112
-        while zebraX <= 124 {
-            fill(zebraX, zebraX + 2, 4, 4, 152, 162, Mat.white)
-            zebraX += 5
-        }
-        // Plaques d'égout et bouche d'incendie.
-        fill(80, 84, 4, 4, 158, 162, Mat.metal)
-        fill(205, 207, 4, 4, 172, 175, Mat.metal)
-        fill(138, 140, 5, 9, 148, 150, Mat.red)
-        putRaw(139, 10, 149, Mat.red)
 
         // ---------- Allées ----------
         fill(116, 124, 4, 4, 121, 151, Mat.pavement)       // allée piétonne
@@ -1957,8 +2197,6 @@ final class World {
                 putRaw(fx, 5, fz, Mat.white)
             }
         }
-        lampPost(100, 148, 5)
-        lampPost(168, 148, 5)
         lampPost(110, 128, 5)
 
         // ---------- Piscine sud-ouest ----------
@@ -2050,7 +2288,7 @@ final class World {
 
     // MARK: - Ajouts au domaine (échelle 1, coordonnées absolues)
     //
-    // Aile est, jardins sud, rue latérale, maisons voisines, parc et
+    // Aile est et jardins sud ; l'est est nature, collines et port,
     // mobilier de rue. Tout est destructible et meublé ; chaque
     // bâtiment est enterrable à pied depuis le spawn (portes, galerie,
     // portails), ce que la simulation de reachability vérifie.
@@ -2061,18 +2299,25 @@ final class World {
         fill(335, 402, 5, 62, 88, 140, Mat.air)
         fill(330, 360, 5, 20, 140, 170, Mat.air)
         fill(348, 402, 5, 62, 172, 224, Mat.air)
-        buildSideStreet()
+        // Limite est du domaine : haie et portails vers le terrain
+        // (collines et port, buildReliefAndPort). Aucune ville :
+        // ni rue latérale, ni maisons voisines, ni mobilier de rue.
+        hedgeRun(406, 408, 28, 483)
+        fill(406, 408, 5, 11, 280, 310, Mat.air)
+        fill(406, 408, 5, 11, 438, 456, Mat.air)
+        fill(405, 409, 5, 17, 276, 279, Mat.brick)
+        fill(405, 409, 5, 17, 311, 314, Mat.brick)
+        fill(405, 409, 18, 19, 276, 279, Mat.yellow)
+        fill(405, 409, 18, 19, 311, 314, Mat.yellow)
+        fill(405, 409, 5, 15, 434, 437, Mat.brick)
+        fill(405, 409, 5, 15, 457, 460, Mat.brick)
         buildEastWing()
         buildSouthGardens()
-        buildNeighbourA()
-        buildNeighbourB()
-        buildSouthEastPark()
-        buildStreetFurniture()
         if variant >= 2 {
             crate(340, 7, 156, 7)
             crate(206, 7, 386, 6)
-            crate(640, 7, 140, 6)
-            crate(630, 7, 256, 6)
+            crate(560, 7, 420, 6)
+            crate(330, 7, 400, 6)
         }
     }
 
@@ -2187,47 +2432,6 @@ final class World {
         }
     }
 
-    // MARK: Rue latérale et limites est du domaine
-
-    private func buildSideStreet() {
-        fill(416, 445, 4, 4, 28, 491, Mat.asphalt)
-        fill(410, 415, 4, 4, 28, 483, Mat.pavement)
-        fill(446, 451, 4, 4, 28, 483, Mat.pavement)
-        // Carrefour avec l'avenue privée du domaine.
-        fill(408, 445, 4, 4, 273, 317, Mat.asphalt)
-        var dashZ = 40
-        while dashZ < 480 {
-            if dashZ < 260 || dashZ > 330 {
-                fill(429, 430, 4, 4, dashZ, dashZ + 12, Mat.white)
-            }
-            dashZ += 30
-        }
-        // Bordures (coupées au carrefour et aux entrées des voisins).
-        fill(415, 415, 5, 5, 28, 268, Mat.pavement)
-        fill(415, 415, 5, 5, 322, 483, Mat.pavement)
-        fill(446, 446, 5, 5, 28, 146, Mat.pavement)
-        fill(446, 446, 5, 5, 178, 296, Mat.pavement)
-        fill(446, 446, 5, 5, 328, 483, Mat.pavement)
-        // Haie est du domaine, portails avenue et jardins sud.
-        hedgeRun(406, 408, 28, 483)
-        fill(406, 408, 5, 11, 280, 310, Mat.air)
-        fill(406, 408, 5, 11, 438, 456, Mat.air)
-        fill(405, 409, 5, 17, 276, 279, Mat.brick)
-        fill(405, 409, 5, 17, 311, 314, Mat.brick)
-        fill(405, 409, 18, 19, 276, 279, Mat.yellow)
-        fill(405, 409, 18, 19, 311, 314, Mat.yellow)
-        fill(405, 409, 5, 15, 434, 437, Mat.brick)
-        fill(405, 409, 5, 15, 457, 460, Mat.brick)
-        lampPost(412, 120, 5)
-        lampPost(448, 210, 5)
-        lampPost(412, 370, 5)
-        tree(448, 90)
-        tree(448, 390)
-        // Limite est de la carte et haie ouest des voisins (portails
-        // percés dans les builders des voisins et du parc).
-        hedgeRun(700, 703, 28, 483)
-        hedgeRun(452, 454, 28, 483)
-    }
 
     // MARK: Aile est de la villa (x332-398, z96-178)
 
@@ -2553,308 +2757,9 @@ final class World {
         fill(373, 374, 7, 16, 351, 352, Mat.trunk)
     }
 
-    // MARK: Maison voisine A, brique (x500-660, z56-166) + garage
 
-    private func buildNeighbourA() {
-        // Portails dans la haie ouest, allée et descente de garage.
-        fill(452, 454, 5, 11, 100, 110, Mat.air)
-        fill(452, 454, 5, 11, 148, 178, Mat.air)
-        fill(451, 455, 5, 15, 96, 99, Mat.brick)
-        fill(451, 455, 5, 15, 111, 114, Mat.brick)
-        fill(451, 455, 16, 17, 96, 99, Mat.yellow)
-        fill(451, 455, 16, 17, 111, 114, Mat.yellow)
-        fill(455, 500, 4, 4, 102, 110, Mat.pavement)
-        fill(455, 502, 4, 4, 150, 176, Mat.pavement)
-        lampPost(470, 130, 5)
-        tree(680, 80)
-        tree(680, 150)
-        sphere(480, 9, 70, 6, Mat.hedge)
-        sphere(480, 9, 200, 6, Mat.hedge)
-        // Poteau caméra du portail.
-        fill(456, 457, 5, 29, 98, 99, Mat.black)
-        fill(456, 458, 30, 32, 98, 100, Mat.cameraDark)
 
-        // Maison : brique, deux niveaux, toit en pente.
-        fill(500, 660, 5, 6, 56, 166, Mat.concrete)
-        fill(502, 658, 6, 6, 58, 164, Mat.wood)
-        fill(500, 660, 7, 36, 56, 57, Mat.brick)
-        fill(500, 660, 7, 36, 165, 166, Mat.brick)
-        fill(500, 501, 7, 36, 56, 166, Mat.brick)
-        fill(659, 660, 7, 36, 56, 166, Mat.brick)
-        fill(500, 660, 37, 38, 56, 166, Mat.concrete)
-        fill(502, 658, 38, 38, 58, 164, Mat.wood)
-        fill(588, 636, 37, 38, 148, 161, Mat.air)
-        fill(500, 660, 39, 64, 56, 57, Mat.brick)
-        fill(500, 660, 39, 64, 165, 166, Mat.brick)
-        fill(500, 501, 39, 64, 56, 166, Mat.brick)
-        fill(659, 660, 39, 64, 56, 166, Mat.brick)
-        fill(502, 658, 65, 65, 58, 164, Mat.plaster)
-        gableX(500, 56, 166, 65, 84, Mat.brick)
-        gableX(659, 56, 166, 65, 84, Mat.brick)
-        pitchedRoofX(494, 666, 50, 172, 66, 84, Mat.terracotta)
-        fill(610, 616, 78, 92, 104, 110, Mat.brick)
-        fill(609, 617, 93, 93, 103, 111, Mat.concrete)
-        fill(612, 614, 93, 93, 106, 108, Mat.black)
-        // Cloisons et escalier.
-        fill(580, 581, 7, 36, 58, 164, Mat.plaster)
-        fill(580, 581, 7, 28, 104, 112, Mat.air)
-        fill(502, 578, 7, 36, 110, 111, Mat.plaster)
-        fill(536, 544, 7, 28, 110, 111, Mat.air)
-        fill(580, 581, 39, 64, 58, 164, Mat.plaster)
-        fill(580, 581, 39, 60, 104, 112, Mat.air)
-        stairsX(590, 150, 7)
-        fill(588, 640, 39, 47, 162, 163, Mat.woodDark)
-        // Porte ouest et porche. La porte est décalée au nord de la
-        // cloison intérieure (z110-111) : centrée dessus, il ne
-        // restait qu'un slot de 0,6 m pile, infranchissable.
-        fill(500, 501, 7, 28, 100, 108, Mat.air)
-        fill(500, 501, 7, 29, 99, 99, Mat.woodDark)
-        fill(500, 501, 7, 29, 109, 109, Mat.woodDark)
-        fill(500, 501, 29, 29, 99, 109, Mat.woodDark)
-        fill(492, 499, 5, 6, 100, 116, Mat.pavement)
-        fill(492, 493, 7, 28, 96, 97, Mat.woodDark)
-        fill(492, 493, 7, 28, 114, 115, Mat.woodDark)
-        fill(490, 502, 29, 30, 98, 118, Mat.roof)
-        alarmPanelX(502, 16, 94)
-        // Fenêtres.
-        windowX(70, 86, 15, 29, 500, 501)
-        windowX(126, 142, 15, 29, 500, 501)
-        windowX(70, 86, 47, 61, 500, 501)
-        windowX(126, 142, 47, 61, 500, 501)
-        windowZ(520, 545, 15, 29, 165, 166)
-        windowZ(585, 615, 15, 29, 165, 166)
-        windowZ(520, 545, 47, 61, 165, 166)
-        windowZ(520, 545, 15, 29, 56, 57)
-        windowZ(585, 615, 47, 61, 56, 57)
-        windowX(90, 110, 15, 29, 659, 660)
-        windowX(90, 110, 47, 61, 659, 660)
-        // Rez-de-chaussée : salon, salle à manger (argenterie), cuisine.
-        sofaX(512, 540, 66, 74, 7, true, Mat.fabric)
-        table(518, 532, 82, 88, 7, 11, Mat.wood)
-        fill(502, 503, 14, 27, 68, 86, Mat.black)
-        table(528, 552, 124, 134, 7, 13, Mat.wood)
-        chair(534, 118, 7, 0, Mat.wood)
-        chair(547, 118, 7, 0, Mat.wood)
-        chair(534, 138, 7, 1, Mat.wood)
-        chair(547, 138, 7, 1, Mat.wood)
-        bookshelfZ(512, 536, 7, 158)
-        plant(566, 152, 7)
-        fill(600, 656, 7, 13, 58, 64, Mat.wood)
-        fill(599, 657, 14, 14, 57, 65, Mat.marble)
-        fill(646, 654, 7, 27, 66, 74, Mat.metal)
-        table(606, 626, 84, 92, 7, 12, Mat.wood)
-        chair(612, 96, 7, 1, Mat.wood)
-        paintingZ(520, 540, 16, 27, 58, Mat.blue)
-        chandelier(540, 128, 36)
-        // Étage : deux chambres, salle de bain, bureau.
-        bed(512, 64, 39, Mat.red)
-        wardrobeZ(540, 556, 39, 58, 4, 22)
-        bed(600, 64, 39, Mat.blue)
-        table(632, 646, 92, 98, 39, 45, Mat.wood)
-        chair(636, 102, 39, 1, Mat.wood)
-        fill(512, 528, 39, 45, 140, 158, Mat.white)
-        fill(514, 526, 44, 45, 142, 156, Mat.water)
-        bookshelfZ(600, 624, 39, 158)
-        plant(566, 152, 39)
 
-        // Garage détaché au sud, voiture dedans.
-        fill(500, 584, 5, 6, 182, 232, Mat.concrete)
-        fill(500, 584, 7, 32, 182, 183, Mat.wallWhite)
-        fill(500, 584, 7, 32, 231, 232, Mat.wallWhite)
-        fill(500, 501, 7, 32, 182, 232, Mat.wallWhite)
-        fill(583, 584, 7, 32, 182, 232, Mat.wallWhite)
-        flatRoof(496, 588, 178, 236, 33, Mat.concrete, Mat.brick)
-        fill(500, 501, 7, 28, 196, 220, Mat.air)
-        fill(494, 499, 5, 6, 194, 222, Mat.pavement)   // seuil
-        fill(500, 501, 29, 30, 196, 220, Mat.woodDark)
-        windowZ(520, 545, 18, 28, 231, 232)
-        // Voiture le long de x : en long (z), elle coupait le garage
-        // en deux moitiés sans passage aux extrémités.
-        carX(518, 198, Mat.red)
-        fill(556, 580, 7, 20, 184, 186, Mat.woodDark)
-        crate(566, 7, 214, 7)
-        fill(504, 509, 7, 9, 222, 227, Mat.black)
-        fill(504, 509, 10, 12, 222, 227, Mat.black)
-    }
-
-    // MARK: Maison voisine B, moderne (x496-656, z236-346) + piscine
-
-    private func buildNeighbourB() {
-        fill(452, 454, 5, 11, 240, 250, Mat.air)
-        fill(452, 454, 5, 11, 298, 328, Mat.air)
-        fill(451, 455, 5, 15, 236, 239, Mat.concrete)
-        fill(451, 455, 5, 15, 251, 254, Mat.concrete)
-        fill(455, 496, 4, 4, 242, 250, Mat.pavement)
-        fill(455, 498, 4, 4, 300, 326, Mat.pavement)
-        tree(475, 270)
-        tree(680, 260)
-        sphere(480, 9, 350, 6, Mat.hedge)
-        lampPost(470, 285, 5)
-
-        // Maison moderne : béton, grandes baies, toit plat.
-        fill(496, 656, 5, 6, 236, 346, Mat.concrete)
-        fill(498, 654, 6, 6, 238, 344, Mat.marble)
-        fill(496, 656, 7, 36, 236, 237, Mat.concrete)
-        fill(496, 656, 7, 36, 345, 346, Mat.concrete)
-        fill(496, 497, 7, 36, 236, 346, Mat.concrete)
-        fill(655, 656, 7, 36, 236, 346, Mat.concrete)
-        fill(496, 656, 37, 38, 236, 346, Mat.concrete)
-        fill(498, 654, 38, 38, 238, 344, Mat.wood)
-        fill(588, 636, 37, 38, 318, 331, Mat.air)
-        fill(496, 656, 39, 64, 236, 237, Mat.wallWhite)
-        fill(496, 656, 39, 64, 345, 346, Mat.wallWhite)
-        fill(496, 497, 39, 64, 236, 346, Mat.wallWhite)
-        fill(655, 656, 39, 64, 236, 346, Mat.wallWhite)
-        fill(498, 654, 65, 65, 238, 344, Mat.plaster)
-        flatRoof(490, 662, 230, 352, 66, Mat.concrete, Mat.concrete)
-        fill(520, 580, 68, 68, 260, 300, Mat.blue)
-        fill(576, 577, 7, 36, 238, 344, Mat.plaster)
-        fill(576, 577, 7, 28, 284, 292, Mat.air)
-        fill(576, 577, 39, 64, 238, 344, Mat.plaster)
-        fill(576, 577, 39, 60, 284, 292, Mat.air)
-        stairsX(590, 320, 7)
-        // Baies vitrées et portes.
-        windowZ(510, 560, 9, 32, 345, 346)
-        windowZ(580, 640, 9, 32, 345, 346)
-        windowX(255, 290, 9, 32, 496, 497)
-        windowZ(510, 545, 44, 61, 345, 346)
-        windowZ(585, 630, 44, 61, 345, 346)
-        windowZ(520, 560, 44, 61, 236, 237)
-        windowX(260, 295, 44, 61, 496, 497)
-        fill(496, 497, 7, 28, 242, 250, Mat.air)
-        fill(496, 497, 7, 28, 300, 308, Mat.air)
-        fill(490, 495, 5, 6, 240, 252, Mat.pavement)   // seuils
-        fill(490, 495, 5, 6, 298, 310, Mat.pavement)
-        alarmPanelX(498, 16, 254)
-        fill(494, 496, 32, 34, 238, 239, Mat.cameraDark)
-        // Séjour, cuisine, bureau (console du butin sur le bureau).
-        sofaX(512, 548, 262, 272, 7, true, Mat.fabric)
-        table(520, 544, 284, 292, 7, 12, Mat.wood)
-        fill(498, 499, 14, 27, 262, 282, Mat.black)
-        fill(510, 570, 7, 13, 238, 244, Mat.wood)
-        fill(509, 571, 14, 14, 237, 245, Mat.marble)
-        fill(560, 568, 7, 27, 246, 254, Mat.metal)
-        table(600, 624, 300, 308, 7, 12, Mat.woodDark)
-        fill(608, 616, 13, 15, 302, 306, Mat.black)
-        chair(608, 312, 7, 1, Mat.black)
-        bookshelfX(250, 280, 7, 652)
-        plant(586, 246, 7)
-        paintingZ(590, 614, 16, 27, 238, Mat.emerald)
-        chandelier(532, 276, 36)
-        // Étage.
-        bed(512, 246, 39, Mat.fabric)
-        wardrobeZ(540, 556, 39, 238, 4, 22)
-        fill(512, 528, 39, 45, 316, 334, Mat.white)
-        fill(514, 526, 44, 45, 318, 332, Mat.water)
-        sofaX(596, 628, 256, 264, 39, true, Mat.fabric)
-        table(604, 620, 274, 280, 39, 44, Mat.wood)
-        bookshelfZ(600, 624, 39, 338)
-        plant(586, 330, 39)
-
-        // Carport est et piscine sud.
-        fill(662, 700, 4, 4, 290, 340, Mat.pavement)
-        fill(666, 668, 5, 29, 294, 296, Mat.woodDark)
-        fill(694, 696, 5, 29, 294, 296, Mat.woodDark)
-        fill(666, 668, 5, 29, 332, 334, Mat.woodDark)
-        fill(694, 696, 5, 29, 332, 334, Mat.woodDark)
-        fill(662, 700, 30, 32, 290, 340, Mat.roof)
-        carZ(674, 296, Mat.white)
-        fill(504, 602, 4, 4, 356, 400, Mat.pavement)
-        fill(510, 596, 2, 3, 362, 394, Mat.poolTile)
-        perimeterWalls(510, 596, 362, 394, 4, 5, Mat.poolTile)
-        fill(511, 595, 5, 5, 363, 393, Mat.water)
-        fill(511, 595, 4, 4, 363, 393, Mat.poolTile)
-        perimeterWalls(509, 597, 361, 395, 5, 6, Mat.white)
-        fill(511, 516, 4, 5, 363, 365, Mat.poolTile)
-        fill(598, 601, 5, 6, 366, 374, Mat.wood)
-        fill(598, 601, 7, 10, 366, 367, Mat.fabric)
-        fill(598, 601, 5, 6, 380, 388, Mat.wood)
-        fill(603, 603, 5, 24, 360, 360, Mat.woodDark)
-        fill(598, 608, 25, 25, 356, 364, Mat.red)
-        fill(600, 606, 26, 26, 358, 362, Mat.white)
-    }
-
-    // MARK: Parc sud-est (x452-703, z404-483)
-
-    private func buildSouthEastPark() {
-        fill(452, 454, 5, 11, 430, 442, Mat.air)
-        fill(455, 700, 4, 4, 438, 446, Mat.pavement)
-        fill(560, 568, 4, 4, 404, 483, Mat.pavement)
-        tree(500, 425)
-        tree(620, 425)
-        tree(500, 465)
-        tree(660, 465)
-        sphere(540, 9, 420, 5, Mat.hedge)
-        sphere(600, 9, 460, 6, Mat.hedge)
-        bench(520, 432)
-        bench(600, 452)
-        lampPost(470, 440, 5)
-        lampPost(690, 440, 5)
-        // Pergola pique-nique.
-        fill(474, 476, 5, 28, 412, 414, Mat.woodDark)
-        fill(524, 526, 5, 28, 412, 414, Mat.woodDark)
-        fill(474, 476, 5, 28, 432, 434, Mat.woodDark)
-        fill(524, 526, 5, 28, 432, 434, Mat.woodDark)
-        var beamX = 472
-        while beamX <= 528 {
-            fill(beamX, beamX + 1, 29, 30, 410, 436, Mat.woodDark)
-            beamX += 8
-        }
-        fill(472, 528, 29, 30, 412, 414, Mat.woodDark)
-        fill(472, 528, 29, 30, 432, 434, Mat.woodDark)
-        table(492, 512, 418, 424, 5, 11, Mat.wood)
-        bench(492, 426)
-        // Aire de jeux : toboggan, balançoires, bac à sable.
-        fill(590, 606, 5, 20, 410, 426, Mat.wood)
-        fill(578, 589, 5, 8, 414, 422, Mat.wood)
-        fill(584, 589, 9, 14, 414, 422, Mat.wood)
-        fill(607, 618, 14, 16, 414, 422, Mat.blue)
-        fill(619, 630, 8, 10, 414, 422, Mat.blue)
-        fill(631, 642, 5, 6, 414, 422, Mat.blue)
-        fill(580, 582, 5, 26, 452, 454, Mat.metal)
-        fill(580, 582, 5, 26, 478, 480, Mat.metal)
-        fill(580, 582, 27, 28, 452, 480, Mat.metal)
-        fill(581, 581, 14, 26, 460, 460, Mat.black)
-        fill(581, 581, 14, 26, 466, 466, Mat.black)
-        fill(578, 584, 12, 13, 458, 468, Mat.wood)
-        fill(581, 581, 14, 26, 472, 472, Mat.black)
-        fill(578, 584, 12, 13, 470, 474, Mat.wood)
-        fill(500, 540, 4, 5, 455, 475, Mat.sand)
-        perimeterWalls(499, 541, 454, 476, 5, 6, Mat.wood)
-        // Remise en bois au fond du parc.
-        fill(636, 696, 5, 6, 448, 478, Mat.concrete)
-        fill(636, 696, 7, 26, 448, 449, Mat.wood)
-        fill(636, 696, 7, 26, 477, 478, Mat.wood)
-        fill(636, 637, 7, 26, 448, 478, Mat.wood)
-        fill(695, 696, 7, 26, 448, 478, Mat.wood)
-        flatRoof(632, 700, 444, 482, 27, Mat.roof, Mat.roof)
-        fill(636, 637, 7, 28, 460, 468, Mat.air)
-        fill(630, 635, 5, 6, 458, 470, Mat.concrete)   // seuil
-        windowZ(656, 676, 14, 22, 477, 478)
-        crate(646, 7, 456, 7)
-        crate(660, 7, 456, 6)
-        fill(680, 692, 7, 14, 452, 460, Mat.woodDark)
-    }
-
-    // MARK: Mobilier de rue
-
-    private func buildStreetFurniture() {
-        carX(96, 500, Mat.blue)
-        carX(560, 524, Mat.red)
-        carZ(420, 190, Mat.white)
-        // Arrêt de bus sur le trottoir sud.
-        fill(302, 303, 5, 28, 490, 491, Mat.black)
-        fill(332, 333, 5, 28, 490, 491, Mat.black)
-        fill(298, 340, 29, 31, 483, 493, Mat.black)
-        bench(308, 486)
-        fill(344, 344, 5, 24, 488, 488, Mat.black)
-        fill(342, 346, 25, 30, 488, 488, Mat.white)
-        // Poubelles et poteau caméra de l'avenue.
-        fill(150, 153, 5, 12, 486, 489, Mat.metal)
-        fill(650, 653, 5, 12, 486, 489, Mat.metal)
-        fill(410, 411, 5, 32, 276, 277, Mat.black)
-        fill(409, 411, 33, 35, 276, 278, Mat.cameraDark)
-    }
 
     // MARK: - Garage attenant (x18-54, z82-120)
 

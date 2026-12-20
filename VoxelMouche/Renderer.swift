@@ -254,6 +254,18 @@ final class Renderer {
         self.coneBuffer = coneBuffer
     }
 
+    /// Plafond de particules du palier qualité courant. Le
+    /// contrôleur s'en sert pour dimensionner ses émissions
+    /// (fumée, braises, poussière, motes) et son plafond CPU :
+    /// la qualité adaptative mesurée pilote donc aussi la matière,
+    /// pas seulement la distance de vue.
+    var particleCap: Int {
+        qualityLock.lock()
+        let tier = qualityTier
+        qualityLock.unlock()
+        return Renderer.particleCaps[tier]
+    }
+
     // MARK: - Rendu d'une frame
 
     func render(in view: MTKView, params: RenderParams, particles: [Particle],
@@ -397,6 +409,14 @@ final class Renderer {
             encoder.setFragmentBytes(&uniforms,
                                      length: MemoryLayout<VMUniforms>.stride, index: 0)
             encoder.setVertexBuffer(boxBuffer, offset: boxOffset, index: 1)
+            lights.withUnsafeBufferPointer { buffer in
+                if let base = buffer.baseAddress {
+                    encoder.setFragmentBytes(base,
+                                             length: lights.count
+                                                 * MemoryLayout<SIMD4<Float>>.stride,
+                                             index: 1)
+                }
+            }
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36,
                                    instanceCount: boxCount)
         }
@@ -407,6 +427,8 @@ final class Renderer {
             encoder.setDepthStencilState(depthLessEqualNoWrite)
             encoder.setVertexBytes(&uniforms,
                                    length: MemoryLayout<VMUniforms>.stride, index: 0)
+            encoder.setFragmentBytes(&uniforms,
+                                     length: MemoryLayout<VMUniforms>.stride, index: 0)
             encoder.setVertexBuffer(particleBuffer, offset: particleOffset, index: 1)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6,
                                    instanceCount: particleCount)
@@ -421,6 +443,14 @@ final class Renderer {
             encoder.setFragmentBytes(&uniforms,
                                      length: MemoryLayout<VMUniforms>.stride, index: 0)
             encoder.setVertexBuffer(viewmodelBuffer, offset: viewmodelOffset, index: 1)
+            lights.withUnsafeBufferPointer { buffer in
+                if let base = buffer.baseAddress {
+                    encoder.setFragmentBytes(base,
+                                             length: lights.count
+                                                 * MemoryLayout<SIMD4<Float>>.stride,
+                                             index: 1)
+                }
+            }
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 36,
                                    instanceCount: viewmodelCount)
         }
@@ -816,17 +846,32 @@ final class Renderer {
                                maxCount: Int) -> Int {
         let pointer = particleBuffer.contents().advanced(by: offset)
             .bindMemory(to: VMParticleGPU.self, capacity: Renderer.maxParticles)
+        // Au-delà du plafond du palier, échantillonner régulièrement
+        // dans tout le tableau plutôt que prendre les premières :
+        // les particules récentes (le feu qu'on regarde) restent
+        // représentées au lieu d'être évincées par les anciennes.
+        let stride = particles.count > maxCount
+            ? Double(particles.count) / Double(maxCount) : 1.0
         var count = 0
-        for particle in particles {
-            if count >= maxCount { break }
+        var cursor = 0.0
+        while count < maxCount && Int(cursor) < particles.count {
+            let particle = particles[Int(cursor)]
+            cursor += stride
             guard particle.life > 0, particle.size > 0 else { continue }
             let lifeRatio = particle.maxLife > 0
                 ? clampf(particle.life / particle.maxLife, 0, 1) : 0
+            // Courbe matière : apparition douce (pas de pop), plateau,
+            // extinction sur le dernier tiers de vie. La fumée et la
+            // poussière naissent et meurent en fondu, les éclats
+            // restent francs presque jusqu'au bout.
+            let fadeIn = clampf((1 - lifeRatio) * 6, 0, 1)
+            let fadeOut = clampf(lifeRatio * 2.8, 0, 1)
             var gpu = VMParticleGPU()
             gpu.posSize = SIMD4(particle.pos.x, particle.pos.y, particle.pos.z,
                                 particle.size)
             gpu.color = SIMD4(particle.color.x, particle.color.y,
-                              particle.color.z, particle.color.w * lifeRatio)
+                              particle.color.z,
+                              particle.color.w * min(fadeIn, fadeOut))
             pointer[count] = gpu
             count += 1
         }

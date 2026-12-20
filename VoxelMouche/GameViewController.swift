@@ -6,11 +6,14 @@ import simd
 
 enum Screen {
     case menu, missions, help, playing, paused, ended
+    case mapList, editor
 }
 
-enum GameMode {
+enum GameMode: Equatable {
     case story(mission: Int)   // 1...3
     case sandbox
+    case customMission         // test mission d'une map joueur
+    case customSandbox         // test sandbox d'une map joueur
 }
 
 enum ToolKind: Int {
@@ -31,13 +34,15 @@ enum ToolKind: Int {
     }
 
 
-    /// Libellé court sous l'icône de la barre d'outils.
+    /// Libellé sous l'icône de la barre d'outils : nom entier,
+    /// jamais tronqué. « Lance-roquettes » passe sur deux lignes
+    /// plutôt que d'être raccourci ou de déborder de sa case 50 pt.
     var shortName: String {
         switch self {
         case .sledge: return "Masse"
         case .torch: return "Chalumeau"
         case .charge: return "Explosif"
-        case .rocket: return "Roquette"
+        case .rocket: return "Lance-\nroquettes"
         case .matConcrete: return "Béton"
         case .matWood: return "Bois"
         case .matBrick: return "Brique"
@@ -81,6 +86,9 @@ struct ChargeState {
     var pos: SIMD3<Float>
     var timer: Float
     var beepTimer: Float
+    /// Normale de la surface de pose : oriente le modèle détaillé
+    /// (écran vers l'extérieur) sur mur, sol ou plafond.
+    var normal: SIMD3<Float> = SIMD3(0, 1, 0)
 }
 
 struct RocketState {
@@ -271,6 +279,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var alarmBeepTimer: Float = 0
     private var hintTimer: Float = 0
     private var daylight: Float = 1
+    // Ambiance : intérieur/extérieur lissé (audio feutré sous un
+    // toit), niveau de feu de proximité, motes en suspension, pas.
+    private var interiorFactor: Float = 0
+    private var interiorTarget: Float = 0
+    private var interiorTimer: Float = 0
+    private var fireLevel: Float = 0
+    private var moteTimer: Float = 0
+    private var stepDistance: Float = 0
 
     // Outils
     private var slots: [ToolKind] = [.sledge, .torch]
@@ -278,9 +294,20 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var chargeAmmo = 0
     private var rocketAmmo = 0
     private var actionHeld = false
+    /// Porte visée à portée d'interaction (rafraîchie avec le
+    /// viseur) : le bouton d'action devient OUVRIR/FERMER.
+    private var aimedDoorIndex: Int? = nil
+    /// L'appui courant a actionné une porte : l'outil ne doit pas
+    /// partir en plus tant que le doigt reste posé.
+    private var doorActionConsumedHold = false
     private var actionCooldown: Float = 0
     private var swingTimer: Float = 0
+    /// Durée totale du geste en cours : la phase d'animation se
+    /// calcule en proportion, chaque outil a son propre tempo
+    /// (masse ample, pose de cube vive) sans désynchroniser le groupe.
+    private var swingDuration: Float = 0.25
     private var torchSoundTimer: Float = 0
+    private var torchHapticTimer: Float = 0
     private var charges: [ChargeState] = []
     private var rockets: [RocketState] = []
     private var particles: [Particle] = []
@@ -321,7 +348,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                    requiredLoot: 4, timeLimit: 80, cameraCount: 6, variant: 1,
                    daylight: 0.55, rewardText: "Débloque : lance-roquettes"),
         MissionDef(title: "Mission 3 — Nuit de gala",
-                   subtitle: "Vole 5 objets de nuit, domaine et voisins. 10 caméras. 75 s chrono.",
+                   subtitle: "Vole 5 objets de nuit, domaine, port et collines. 10 caméras. 75 s chrono.",
                    requiredLoot: 5, timeLimit: 75, cameraCount: 10, variant: 2,
                    daylight: 0.15, rewardText: "La villa n'aura plus de secret pour toi")
     ]
@@ -337,6 +364,54 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var endBodyLabel: UILabel!
     private var nextMissionButton: UIButton!
     private var pauseSandboxStack: UIStackView!
+    private var pauseEditorButton: UIButton!
+    private var endEditorButton: UIButton!
+
+    // Créateur de map
+    private var mapListView: UIView!
+    private var mapListStack: UIStackView!
+    private var mapCountLabel: UILabel!
+    private var editorElements: [UIView] = []
+    private var editorTopBar: UIView!
+    private var editorBottomBar: UIView!
+    private var editorObjectsBar: UIView!
+    private var editorMenuView: UIView!
+    private var editorStatusLabel: UILabel!
+    private var editorToolButtons: [UIButton] = []
+    private var editorMaterialButtons: [UIButton] = []
+    private var editorBrushButtons: [UIButton] = []
+    private var editorObjectTypeButtons: [UIButton] = []
+    private var editorSelectedLabel: UILabel!
+    private var editorValidationLabel: UILabel!
+    private var editorSettingsLabel: UILabel!
+    private var editorTestMissionButton: UIButton!
+    private var editorTestSandboxButton: UIButton!
+    private var editorUndoButton: UIButton!
+    private var editorRedoButton: UIButton!
+    private var editorActionButton: UIButton!
+    private var currentMapMeta: CustomMapMeta?
+    private var editorTool: EditorTool = .build
+    private var editorMaterial: UInt8 = Mat.brick
+    private var editorBrushIndex = 2
+    private var editorObjectType: EditorObjectType = .loot
+    private var editorSelection: EditorSelection?
+    private var editorCamPos = SIMD3<Float>(35.2, 6, 43)
+    private var editorSavedCamPos = SIMD3<Float>(35.2, 6, 43)
+    private var editorSavedYaw: Float = 0
+    private var editorSavedPitch: Float = 0
+    private var editorDirty = false
+    private var editorAutosaveTimer: Float = 0
+    private var editorStatusTimer: Float = 0
+    private var editorActionHeld = false
+    private var editorBrushCooldown: Float = 0
+    private var editorStroke: [Int: EditorVoxelChange] = [:]
+    private var editorUndoStack: [EditorUndoEntry] = []
+    private var editorRedoStack: [EditorUndoEntry] = []
+    private var editorVerticalInput: Float = 0
+    private var editorMenuOpen = false
+    /// Instantané VMM1 de la map avant test : le test détruit une
+    /// copie, le retour édition recharge cet instantané intact.
+    private var editorSnapshotData: Data?
 
     private var hudElements: [UIView] = []
     private var objectiveLabel: UILabel!
@@ -422,6 +497,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         buildHelp()
         buildPause()
         buildEnd()
+        buildMapList()
+        buildEditor()
         showScreen(.menu)
 
         let link = CADisplayLink(target: self, selector: #selector(frameTick(_:)))
@@ -444,8 +521,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private var joystickHome: CGPoint {
-        CGPoint(x: view.safeAreaInsets.left + 18 + joystickSize / 2,
-                y: view.bounds.height - view.safeAreaInsets.bottom - 18 - joystickSize / 2)
+        // En édition, le joystick remonte au-dessus de la palette.
+        let bottomLift: CGFloat = screen == .editor ? 118 * hudScale : 18
+        return CGPoint(x: view.safeAreaInsets.left + 18 + joystickSize / 2,
+                y: view.bounds.height - view.safeAreaInsets.bottom
+                    - bottomLift - joystickSize / 2)
     }
 
     @objc private func frameTick(_ link: CADisplayLink) {
@@ -514,7 +594,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                             primary: Bool = false,
                             align: NSTextAlignment = .center,
                             marker: Bool = true,
-                            scale: CGFloat? = nil) -> PlanButton {
+                            scale: CGFloat? = nil,
+                            minHeight: CGFloat = 44) -> PlanButton {
         let b = PlanButton(type: .custom)
         b.isPrimary = primary
         b.setTitle(planText(title), for: .normal)
@@ -524,7 +605,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         b.contentHorizontalAlignment = align == .left ? .left : .center
         b.contentEdgeInsets = UIEdgeInsets(top: 8, left: marker ? 30 : 12,
                                            bottom: 8, right: 14)
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44 * (scale ?? uiScale)).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: minHeight * (scale ?? uiScale)).isActive = true
         if marker {
             let square = UIView()
             square.backgroundColor = primary ? PlanPalette.ink : PlanPalette.orange
@@ -682,23 +763,26 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             "Casse la villa, vole tout, fuis avant la police.\nChaque voxel peut brûler, s'effondrer… ou te servir.",
             size: 13, weight: .medium,
             color: PlanPalette.paper.withAlphaComponent(0.88)))
-        let story = makeButton("01 / Histoire", size: 19, primary: true, align: .left)
+        let story = makeButton("01 / Histoire", size: 18, primary: true, align: .left)
         story.addTarget(self, action: #selector(menuStory), for: .touchUpInside)
         stack.addArrangedSubview(story)
+        let creator = makeButton("02 / Créateur de map", size: 17, align: .left)
+        creator.addTarget(self, action: #selector(menuCreator), for: .touchUpInside)
+        stack.addArrangedSubview(creator)
         let row = UIStackView()
         row.axis = .horizontal
         row.spacing = 9
         row.distribution = .fillEqually
-        let sandbox = makeButton("02 / Sandbox", size: 16, align: .left)
+        let sandbox = makeButton("03 / Sandbox", size: 16, align: .left)
         sandbox.addTarget(self, action: #selector(menuSandbox), for: .touchUpInside)
-        let help = makeButton("03 / Aide", size: 16, align: .left)
+        let help = makeButton("04 / Aide", size: 16, align: .left)
         help.addTarget(self, action: #selector(menuHelp), for: .touchUpInside)
         row.addArrangedSubview(sandbox)
         row.addArrangedSubview(help)
         stack.addArrangedSubview(row)
         stack.addArrangedSubview(makeRule())
         stack.addArrangedSubview(makeLabel(
-            "Réf. VM-0.1.0  |  3 missions  |  Destruction totale",
+            "Réf. VM-0.1.0  |  3 missions  |  Créateur de map",
             size: 10.5, weight: .medium, color: PlanPalette.steel))
     }
 
@@ -777,7 +861,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         left.addArrangedSubview(makeHelpItem("01", "Déplacement",
             "Joystick à gauche, poussé à fond = course. Glisser à droite pour viser, viseur au centre."))
         left.addArrangedSubview(makeHelpItem("02", "Action",
-            "Bouton orange : casser, couper, poser, tirer. En sandbox, un matériau sélectionné = construire. Saut à côté."))
+            "Bouton orange : casser, couper, poser, tirer. En sandbox, un matériau sélectionné = construire. Saut à côté. Viser une porte de près : le bouton devient OUVRIR/FERMER."))
         left.addArrangedSubview(makeHelpItem("03", "Viseur",
             "Blanc : rien. Orange : action possible. Rouge : trop dur, ou munitions vides."))
         left.addArrangedSubview(makeHelpItem("04", "Histoire",
@@ -788,8 +872,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             "Le bois brûle, le feu se propage, sans soutien ça s'effondre. Les gravats restent au sol : les dégager à la masse."))
         right.addArrangedSubview(makeHelpItem("07", "Matériaux",
             "Métal et or résistent à presque tout. Explosifs et roquettes se débloquent en finissant les missions."))
-        right.addArrangedSubview(makeHelpItem("08", "Sandbox",
-            "Tout est débloqué : construire, détruire, 3 sauvegardes via le menu pause."))
+        right.addArrangedSubview(makeHelpItem("08", "Sandbox et créateur",
+            "Sandbox : tout débloqué, 3 sauvegardes via la pause. Créateur de map : terrain vide ou copie du domaine, voler pour construire, placer butins/caméras/alarmes/fuite, puis tester en mission ou sandbox."))
         columns.addArrangedSubview(left)
         columns.addArrangedSubview(right)
         stack.addArrangedSubview(columns)
@@ -821,9 +905,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         restart.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
         let menu = makeButton("03 / Menu principal", size: 15, align: .left)
         menu.addTarget(self, action: #selector(backToMenu), for: .touchUpInside)
+        pauseEditorButton = makeButton("04 / Retour à l'édition", size: 15,
+                                       align: .left)
+        pauseEditorButton.addTarget(self, action: #selector(returnToEditorTapped),
+                                    for: .touchUpInside)
+        pauseEditorButton.isHidden = true
         commands.addArrangedSubview(resume)
         commands.addArrangedSubview(restart)
         commands.addArrangedSubview(menu)
+        commands.addArrangedSubview(pauseEditorButton)
         columns.addArrangedSubview(commands)
 
         pauseSandboxStack = UIStackView()
@@ -878,8 +968,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         retry.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
         let menu = makeButton("Menu principal", size: 16, align: .left)
         menu.addTarget(self, action: #selector(backToMenu), for: .touchUpInside)
+        endEditorButton = makeButton("Retour à l'édition", size: 16,
+                                     primary: true, align: .left)
+        endEditorButton.addTarget(self, action: #selector(returnToEditorTapped),
+                                  for: .touchUpInside)
+        endEditorButton.isHidden = true
         stack.addArrangedSubview(nextMissionButton)
         stack.addArrangedSubview(retry)
+        stack.addArrangedSubview(endEditorButton)
         stack.addArrangedSubview(menu)
     }
 
@@ -1231,9 +1327,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             iconView.isUserInteractionEnabled = false
             iconView.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(iconView)
-            let nameLabel = makeLabel(kind.shortName, size: 8, weight: .bold,
+            let nameLabel = makeLabel(kind.shortName, size: 7.5, weight: .bold,
                                       color: PlanPalette.paper, scale: hudScale)
-            nameLabel.numberOfLines = 1
+            // Nom entier sur une ou deux lignes (« Lance- /
+            // roquettes »), jamais tronqué ni réduit en silence :
+            // 9 caractères monospace 7,5 pt ≈ 43 pt < case de 50 pt.
+            nameLabel.numberOfLines = 2
+            nameLabel.lineBreakMode = .byWordWrapping
             nameLabel.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(nameLabel)
             // Compteur de munitions : pastille carrée, jamais un rond.
@@ -1257,11 +1357,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             b.addSubview(lock)
             NSLayoutConstraint.activate([
                 iconView.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-                iconView.topAnchor.constraint(equalTo: b.topAnchor, constant: 3 * hudScale),
-                iconView.widthAnchor.constraint(equalToConstant: 24 * hudScale),
-                iconView.heightAnchor.constraint(equalToConstant: 24 * hudScale),
+                iconView.topAnchor.constraint(equalTo: b.topAnchor, constant: 2 * hudScale),
+                iconView.widthAnchor.constraint(equalToConstant: 23 * hudScale),
+                iconView.heightAnchor.constraint(equalToConstant: 23 * hudScale),
                 nameLabel.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-                nameLabel.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -3 * hudScale),
+                nameLabel.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -2 * hudScale),
+                nameLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 48 * hudScale),
                 badge.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -2 * hudScale),
                 badge.topAnchor.constraint(equalTo: b.topAnchor, constant: 2 * hudScale),
                 badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 16 * hudScale),
@@ -1319,8 +1420,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
             if i < hotbarBadges.count {
                 let badge = hotbarBadges[i]
-                let ammo: Int? = (isStory && kind == .charge) ? chargeAmmo
-                               : (isStory && kind == .rocket) ? rocketAmmo : nil
+                let ammo: Int? = (isMission && kind == .charge) ? chargeAmmo
+                               : (isMission && kind == .rocket) ? rocketAmmo : nil
                 if let ammo = ammo {
                     badge.text = "\(max(0, ammo))"
                     badge.isHidden = locked
@@ -1334,11 +1435,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 }
             }
         }
-        if selectedSlot < slots.count {
-            let kind = slots[selectedSlot]
-            actionButton.setTitle(planText(kind.actionLabel), for: .normal)
-            actionButton.accessibilityLabel = kind.actionLabel
-        }
+        refreshActionButtonLabel()
     }
 
     /// Icônes d'outils en trait géométrique fin, comme des symboles de
@@ -1391,37 +1488,61 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 path.fill()
             }
 
+            // Silhouettes pleines, mêmes pièces que les modèles en
+            // main : on reconnaît l'outil à sa forme, pas à un symbole.
             switch kind {
             case .sledge:
-                // Manche diagonal + tête rectangulaire à bande orange.
-                line([(14, 52), (38, 27)], fg, width: 5)
-                strokeRect(27, 8, 27, 16, fg)
-                fillRect(37.5, 8, 6, 16, accent)
-                line([(27, 8), (27, 24)], steel)
-                line([(54, 8), (54, 24)], steel)
+                // Manche diagonal à anneaux, tête massive, faces
+                // d'impact claires, bande orange centrale.
+                line([(13, 54), (36, 28)], fg, width: 6)
+                line([(18, 48), (23, 43)], accent, width: 3)
+                line([(24, 41), (29, 36)], accent, width: 3)
+                fillRect(24, 6, 32, 19, steel)
+                fillRect(24, 6, 6, 19, fg)
+                fillRect(50, 6, 6, 19, fg)
+                fillRect(37, 6, 6, 19, accent)
+                strokeRect(24, 6, 32, 19, fg)
+                fillRect(9, 50, 9, 6, accent)
             case .torch:
-                // Bouteille, col, lance, flamme triangulaire orange.
-                strokeRect(10, 20, 16, 32, fg)
-                fillRect(15, 12, 6, 8, steel)
-                line([(10, 32), (26, 32)], steel, width: 2.4)
-                line([(24, 16), (42, 28)], fg, width: 4)
-                fillPoly([(42, 21), (57, 31), (42, 39)], accent)
-                fillPoly([(45, 26), (52, 31), (45, 35)], fg)
+                // Bouteille à bandes et manomètre, robinet en croix,
+                // poignée, lance, flamme en deux couches.
+                fillRect(8, 22, 17, 33, steel)
+                strokeRect(8, 22, 17, 33, fg)
+                fillRect(8, 38, 17, 5, accent)
+                fillRect(12, 27, 9, 8, fg)
+                fillRect(15, 29, 2, 4, accent)
+                fillRect(13, 14, 7, 8, steel)
+                line([(7, 12), (26, 12)], accent, width: 4)
+                line([(16.5, 5), (16.5, 17)], accent, width: 4)
+                line([(27, 20), (40, 30)], fg, width: 6)
+                line([(25, 34), (34, 24)], steel, width: 3)
+                fillPoly([(40, 23), (58, 31), (40, 40)], accent)
+                fillPoly([(44, 27), (53, 31.5), (44, 36)], fg)
             case .charge:
-                // Trois pains sanglés + minuteur orange.
-                strokeRect(13, 19, 10, 33, fg)
-                strokeRect(25, 15, 10, 37, fg)
-                strokeRect(37, 19, 10, 33, fg)
-                line([(11, 35), (49, 35)], accent, width: 4.5)
-                fillRect(24, 4, 12, 8, accent)
+                // Pain sanglé, poignée, écran minuteur, LED.
+                fillRect(11, 18, 38, 36, steel)
+                strokeRect(11, 18, 38, 36, fg)
+                line([(23, 18), (23, 54)], fg, width: 2.4)
+                line([(37, 18), (37, 54)], fg, width: 2.4)
+                fillRect(11, 40, 38, 6, accent)
+                fillRect(19, 23, 22, 12, fg)
+                fillRect(22, 26, 4, 6, accent)
+                fillRect(28, 26, 4, 6, accent)
+                fillRect(34, 26, 4, 6, accent)
+                line([(18, 18), (18, 10), (42, 10), (42, 18)], fg, width: 4)
+                fillRect(47, 12, 5, 5, accent)
             case .rocket:
-                // Tube diagonal en contour, ogive orange, ailettes.
-                line([(10, 43), (38, 15), (48, 25), (20, 53), (10, 43)], fg, width: 3.6)
-                fillPoly([(38, 15), (53, 7), (48, 25)], accent)
-                line([(17, 36), (27, 46)], steel, width: 2.6)
-                line([(26, 27), (36, 37)], steel, width: 2.6)
-                line([(12, 52), (5, 55)], fg, width: 3)
-                line([(19, 45), (12, 57)], fg, width: 3)
+                // Tube diagonal plein : bouche, anneaux, ogive
+                // orange, viseur, deux poignées, évent arrière.
+                fillPoly([(12, 40), (38, 14), (49, 25), (23, 51)], steel)
+                line([(12, 40), (38, 14), (49, 25), (23, 51), (12, 40)], fg, width: 3.2)
+                fillPoly([(38, 14), (55, 6), (49, 25)], accent)
+                line([(20, 33), (30, 43)], accent, width: 4)
+                line([(28, 25), (38, 35)], fg, width: 3)
+                line([(14, 48), (6, 54)], fg, width: 5)
+                line([(24, 42), (18, 55)], fg, width: 5)
+                fillRect(24, 12, 13, 6, fg)
+                fillRect(34, 9, 4, 4, accent)
             case .matConcrete, .matWood, .matBrick, .matGlass:
                 // Cube en fil de fer de plan : face avant hachurée,
                 // face arrière décalée, arêtes de liaison.
@@ -1429,9 +1550,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 line([(12, 17), (22, 7)], steel, width: 2.2)
                 line([(42, 17), (52, 7)], steel, width: 2.2)
                 line([(42, 47), (52, 37)], steel, width: 2.2)
-                fillRect(12, 17, 30, 30,
-                         selected ? PlanPalette.paper.withAlphaComponent(0.18)
-                                  : PlanPalette.ink.withAlphaComponent(0.45))
+                fillRect(12, 17, 30, 30, steel)
+                fillRect(12, 47, 30, 5, accent)
                 strokeRect(12, 17, 30, 30, fg)
                 switch kind {
                 case .matConcrete:
@@ -1463,6 +1583,22 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         return false
     }
 
+    /// Mission avec alarme/chrono/fuite : histoire ou test d'une map
+    /// joueur. Tout le gameplay mission passe par ce prédicat.
+    private var isMission: Bool {
+        switch mode {
+        case .story, .customMission: return true
+        case .sandbox, .customSandbox: return false
+        }
+    }
+
+    private var isCustom: Bool {
+        switch mode {
+        case .customMission, .customSandbox: return true
+        case .story, .sandbox: return false
+        }
+    }
+
     private func showScreen(_ s: Screen) {
         screen = s
         menuView.isHidden = s != .menu
@@ -1470,26 +1606,61 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         helpView.isHidden = s != .help
         pauseView.isHidden = s != .paused
         endView.isHidden = s != .ended
-        let hudVisible = (s == .playing || s == .paused)
+        mapListView.isHidden = s != .mapList
+        editorMenuView.isHidden = !(s == .editor && editorMenuOpen)
+        editorElements.forEach { $0.isHidden = s != .editor }
+        if s == .editor { refreshEditorBars() }
+        let hudVisible = (s == .playing || s == .paused || s == .editor)
         hudElements.forEach { $0.isHidden = !hudVisible }
+        toastLabel.isHidden = false   // alpha 0 au repos, visible partout
         if hudVisible {
             // Étiquettes conditionnelles : ne pas les rallumer à vide
             // (chrono hors alarme, détection hors repérage).
-            timerLabel.isHidden = !(alarmTriggered && isStory)
-            objectiveLabel.isHidden = !isStory
-            moneyLabel.isHidden = !(isStory && money > 0)
+            timerLabel.isHidden = !(alarmTriggered && isMission)
+            objectiveLabel.isHidden = !isMission
+            moneyLabel.isHidden = !(isMission && money > 0)
             healthViews.forEach { $0.isHidden = health >= 100 }
-            let showDetection = isStory && !alarmTriggered && detection > 0.02
+            let showDetection = isMission && !alarmTriggered && detection > 0.02
             detectionBar.isHidden = !showDetection
             detectionFill.isHidden = !showDetection
         }
+        if s == .editor {
+            // Édition : joystick + viseur + toast seulement ; les
+            // barres de l'éditeur remplacent hotbar/action/saut.
+            hotbarStack.isHidden = true
+            actionButton.isHidden = true
+            jumpButton.isHidden = true
+            pauseButton.isHidden = true
+            objectiveLabel.isHidden = true
+            timerLabel.isHidden = true
+            moneyLabel.isHidden = true
+            healthViews.forEach { $0.isHidden = true }
+            detectionBar.isHidden = true
+            detectionFill.isHidden = true
+            alarmBorder.isHidden = true
+        } else {
+            alarmBorder.isHidden = false
+        }
         if s == .missions { refreshMissionButtons() }
+        if s == .mapList { refreshMapList() }
         if s == .paused {
-            pauseSandboxStack.isHidden = isStory
+            pauseSandboxStack.isHidden = isStory || isCustom
+            pauseEditorButton.isHidden = !isCustom
+        }
+        if s == .ended {
+            endEditorButton.isHidden = !isCustom
+        }
+        // Joystick replacé pour l'écran courant (l'éditeur a une
+        // barre du bas, le jeu non).
+        if joystickTouch == nil, joystickBase != nil {
+            let home = joystickHome
+            moveJoystickUI(to: home, knob: home)
         }
     }
 
     private func toast(_ text: String) {
+        toastLabel.isHidden = false
+        view.bringSubviewToFront(toastLabel)
         toastLabel.layer.removeAllAnimations()
         toastLabel.text = planText("  ▸ \(text)  ")
         toastLabel.alpha = 1
@@ -1501,8 +1672,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     // MARK: - Actions menus
 
     @objc private func menuStory() {
-        sound.start(); sound.play("click", volume: 0.7)
+        sound.start(); sound.startAmbience(); sound.play("click", volume: 0.7)
         showScreen(.missions)
+    }
+
+    @objc private func menuCreator() {
+        sound.start(); sound.play("click", volume: 0.7)
+        showScreen(.mapList)
     }
 
     @objc private func menuSandbox() {
@@ -1511,15 +1687,28 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func menuHelp() {
-        sound.start(); sound.play("click", volume: 0.7)
+        sound.start(); sound.startAmbience(); sound.play("click", volume: 0.7)
         showScreen(.help)
     }
 
     @objc private func backToMenu() {
         sound.play("click", volume: 0.7)
         sound.stopMusic()
+        // Depuis l'édition : sauver avant de quitter. Depuis un test
+        // de map joueur : ne JAMAIS sauver le monde détruit du test
+        // par-dessus la map (l'instantané pré-test fait foi).
+        if screen == .editor { saveCurrentMap(showToast: false) }
+        editorSnapshotData = nil
+        currentMapMeta = nil
+        editorMenuOpen = false
+        editorUndoStack.removeAll()
+        editorRedoStack.removeAll()
+        mode = .sandbox
+        mission = nil
+        sound.startAmbience()
         world.buildVilla(variant: 0)
         daylight = 1
+        interiorFactor = 0; interiorTarget = 0; fireLevel = 0
         particles.removeAll(); charges.removeAll(); rockets.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
         showScreen(.menu)
     }
@@ -1530,6 +1719,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func pauseTapped() {
+        if screen == .editor {
+            openEditorMenu()
+            return
+        }
         guard screen == .playing else { return }
         actionHeld = false
         sound.play("click", volume: 0.6)
@@ -1613,19 +1806,30 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             selectedSlot = sender.tag
             equipTimer = 0.22
             selectionHaptic.selectionChanged()
-            sound.play("click", volume: 0.5)
+            // Chaque outil « sonne » à la prise en main : masse
+            // sourde, chalumeau qui s'amorce, charge qui bippe.
+            switch kind {
+            case .sledge: sound.play("equip", volume: 0.8)
+            case .torch: sound.play("torch", volume: 0.35)
+            case .charge: sound.play("arm", volume: 0.5)
+            case .rocket: sound.play("equip", volume: 0.65)
+            case .matConcrete, .matWood, .matBrick, .matGlass:
+                sound.play("place", volume: 0.5)
+            }
         }
         refreshHotbarSelection()
     }
 
     @objc private func actionDown() {
         actionHeld = true
+        doorActionConsumedHold = false
         impactHaptic.prepare()
-        tryAction()
+        tryAction(fromPress: true)
     }
 
     @objc private func actionUp() {
         actionHeld = false
+        doorActionConsumedHold = false
     }
 
     @objc private func jumpDown() {
@@ -1649,6 +1853,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         mode = newMode
         sound.start()
         sound.startMusic()
+        sound.startAmbience()
+        interiorFactor = 0; interiorTarget = 0; fireLevel = 0
         charges.removeAll(); rockets.removeAll(); particles.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
         alarmTriggered = false
         detection = 0
@@ -1659,6 +1865,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         collapseTimer = -1
         explosionFlash = nil
         actionHeld = false
+        doorActionConsumedHold = false
+        aimedDoorIndex = nil
         actionCooldown = 0
         equipTimer = 0.22
         recoilTimer = 0
@@ -1691,11 +1899,43 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                      .matConcrete, .matWood, .matBrick, .matGlass]
             chargeAmmo = -1   // illimité
             rocketAmmo = -1
+        case .customMission, .customSandbox:
+            // Recharger l'instantané pré-test : chaque test (et chaque
+            // recommencer) repart de la map intacte, objets compris.
+            if let snapshot = editorSnapshotData {
+                _ = decodeMapData(snapshot)
+            }
+            world.prepareForPlay()
+            let meta = currentMapMeta
+            daylight = meta?.daylight ?? 1
+            if newMode == .customMission {
+                let def = MissionDef(
+                    title: meta?.name ?? "Ma map",
+                    subtitle: "",
+                    requiredLoot: max(1, meta?.requiredLoot ?? 1),
+                    timeLimit: meta?.timeLimit ?? 90,
+                    cameraCount: world.cameras.count,
+                    variant: 0,
+                    daylight: daylight,
+                    rewardText: "")
+                mission = def
+                timeLeft = def.timeLimit
+                slots = [.sledge, .torch, .charge, .rocket]
+                chargeAmmo = 8
+                rocketAmmo = 6
+            } else {
+                mission = nil
+                timeLeft = 0
+                slots = [.sledge, .torch, .charge, .rocket,
+                         .matConcrete, .matWood, .matBrick, .matGlass]
+                chargeAmmo = -1
+                rocketAmmo = -1
+            }
         }
 
         playerPos = world.spawn
         playerVel = SIMD3(0, 0, 0)
-        yaw = 0
+        yaw = isCustom ? (currentMapMeta?.spawnYaw ?? 0) : 0
         pitch = 0
         selectedSlot = 0
         rebuildHotbar()
@@ -1735,9 +1975,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     // MARK: - Tactile (joystick + visée)
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard screen == .playing else { return }
+        guard screen == .playing || screen == .editor else { return }
+        if screen == .editor && editorMenuOpen { return }
         for touch in touches {
             let p = touch.location(in: view)
+            // En édition, un doigt sur une barre/palette ne doit ni
+            // déplacer le joystick ni faire tourner la caméra.
+            if screen == .editor && editorPointInBars(p) { continue }
             if p.x < view.bounds.width * 0.42 && joystickTouch == nil {
                 joystickTouch = touch
                 joystickOrigin = p
@@ -1751,7 +1995,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard screen == .playing else { return }
+        guard screen == .playing || screen == .editor else { return }
         for touch in touches {
             let p = touch.location(in: view)
             if touch === joystickTouch {
@@ -1828,13 +2072,28 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     private func update(dt: Float) {
         switch screen {
-        case .menu, .missions, .help:
+        case .menu, .missions, .help, .mapList:
             menuOrbit += dt * 0.07
             elapsed += dt
+            updateMotes(dt: dt, center: SIMD3(24, 1.2, 17))
             updateParticles(dt: dt)
             updateRubble(dt: dt)
+            sound.updateAmbience(dt: dt, daylight: daylight, interior: 0,
+                                 alarmLevel: 0, urgency: 0,
+                                 fireLevel: 0, master: 0.8)
         case .paused, .ended:
-            break
+            sound.updateAmbience(dt: dt, daylight: daylight,
+                                 interior: interiorFactor,
+                                 alarmLevel: alarmTriggered ? 0.4 : 0,
+                                 urgency: 0, fireLevel: fireLevel * 0.4,
+                                 master: 0.22)
+        case .editor:
+            elapsed += dt
+            updateEditor(dt: dt)
+            updateParticles(dt: dt)
+            sound.updateAmbience(dt: dt, daylight: daylight, interior: 0,
+                                 alarmLevel: 0, urgency: 0,
+                                 fireLevel: 0, master: 0.5)
         case .playing:
             elapsed += dt
             actionCooldown = max(0, actionCooldown - dt)
@@ -1849,11 +2108,20 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 explosionFlash = flash.timer > 0 ? flash : nil
             }
             updatePlayer(dt: dt)
-            if actionHeld {
+            // Pivotement des portes + intégrité des battants.
+            for event in world.updateDoors(dt: dt) {
+                let dist = simd_length(event.center - playerPos)
+                if dist < 14 {
+                    lightHaptic.impactOccurred(
+                        intensity: CGFloat(clampf(0.7 - dist / 24,
+                                                  0.15, 0.7)))
+                }
+            }
+            if actionHeld && !doorActionConsumedHold {
                 if currentKind == .torch {
                     torchTick(dt: dt)
                 } else if actionCooldown <= 0 {
-                    tryAction()
+                    tryAction(fromPress: false)
                 }
             }
             updateCharges(dt: dt)
@@ -1861,6 +2129,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             updateFireAndCollapse(dt: dt)
             updateCameras(dt: dt)
             updateLootAndEscape(dt: dt)
+            updateInterior(dt: dt)
+            updateMotes(dt: dt, center: playerPos)
+            sound.updateAmbience(
+                dt: dt, daylight: daylight, interior: interiorFactor,
+                alarmLevel: alarmTriggered ? 1 : detection * 0.4,
+                urgency: alarmTriggered && isStory
+                    ? clampf(1 - timeLeft / 30, 0, 1) : 0,
+                fireLevel: fireLevel, master: 1)
             updateParticles(dt: dt)
             updateRubble(dt: dt)
             refreshHUD()
@@ -1873,7 +2149,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         healthFill.backgroundColor = health > 35
             ? PlanPalette.paper : PlanPalette.alert
         healthViews.forEach { $0.isHidden = health >= 100 }
-        let showDetection = isStory && !alarmTriggered && detection > 0.02
+        let showDetection = isMission && !alarmTriggered && detection > 0.02
         detectionBar.isHidden = !showDetection
         detectionFill.isHidden = !showDetection
         if showDetection {
@@ -1883,7 +2159,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             detectionBar.layer.borderColor = (critical ? PlanPalette.alert
                                                        : PlanPalette.faint).cgColor
         }
-        if alarmTriggered && isStory {
+        if alarmTriggered && isMission {
             let t = max(0, Int(ceil(timeLeft)))
             timerLabel.isHidden = false
             timerLabel.text = planText("  T-\(t) s  ")
@@ -1900,16 +2176,65 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
     }
 
+    /// Porte visée à portée d'interaction (~3 m), battant touché
+    /// par le rayon central, des deux faces. Nil sinon.
+    private func aimedDoor() -> Int? {
+        let dir = forwardVector(yaw: yaw, pitch: pitch)
+        guard let hit = world.raycast(origin: eyePos, direction: dir,
+                                      maxDistance: 3.0)
+        else { return nil }
+        return world.doorIndex(atVoxel: hit.voxel)
+    }
+
+    /// Libellé du bouton d'action : OUVRIR/FERMER quand une porte
+    /// est visée de près, sinon l'action de l'outil. Même bouton,
+    /// même taille, aucun élément permanent en plus dans le HUD.
+    private func refreshActionButtonLabel() {
+        guard actionButton != nil else { return }
+        if screen == .playing, let index = aimedDoorIndex,
+           world.doors.indices.contains(index) {
+            let label = world.doors[index].state == .open
+                ? "Fermer" : "Ouvrir"
+            actionButton.setTitle(planText(label), for: .normal)
+            actionButton.accessibilityLabel = label
+        } else if selectedSlot < slots.count {
+            let kind = slots[selectedSlot]
+            actionButton.setTitle(planText(kind.actionLabel),
+                                  for: .normal)
+            actionButton.accessibilityLabel = kind.actionLabel
+        }
+    }
+
     /// Viseur de plan : blanc au repos, orange si l'action est
-    /// possible (casser, couper, poser, construire), rouge fonctionnel
-    /// si trop dur ou sans munitions.
+    /// possible (casser, couper, poser, construire, ouvrir/fermer
+    /// une porte), rouge fonctionnel si trop dur ou sans munitions.
     private func refreshCrosshair(dt: Float) {
         hitmarkerLabel.alpha = hitmarkerTimer > 0
             ? CGFloat(clampf(hitmarkerTimer / 0.16, 0, 1)) : 0
         crosshairTimer -= dt
         guard crosshairTimer <= 0 else { return }
         crosshairTimer = 0.08
+        if screen == .editor {
+            let hit = editorAimHit() != nil
+                || editorObjectNearAim() != nil
+            let color = hit ? PlanPalette.orange
+                            : PlanPalette.paper.withAlphaComponent(0.80)
+            crosshairTicks.forEach { $0.backgroundColor = color }
+            crosshairDot.backgroundColor = color
+            return
+        }
         let dir = forwardVector(yaw: yaw, pitch: pitch)
+        // Porte à portée : viseur orange et bouton OUVRIR/FERMER,
+        // quel que soit l'outil en main.
+        aimedDoorIndex = aimedDoor()
+        refreshActionButtonLabel()
+        if aimedDoorIndex != nil {
+            crosshairTicks.forEach {
+                $0.backgroundColor = PlanPalette.orange
+            }
+            crosshairDot.backgroundColor = PlanPalette.orange
+            return
+        }
         var color = PlanPalette.paper.withAlphaComponent(0.80)
         switch currentKind {
         case .sledge, .torch, .charge:
@@ -2031,13 +2356,36 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             playerVel.y = 0
         }
 
-        playerPos.x = clampf(playerPos.x, 0.4, Float(World.width) * World.voxelSize - 0.4)
-        playerPos.z = clampf(playerPos.z, 0.4, Float(World.depth) * World.voxelSize - 0.4)
+        if isCustom, let bounds = currentMapMeta?.bounds {
+            // Map joueur : on reste dans l'emprise (terrain vide
+            // délimité ou domaine entier), jamais dans le vide.
+            playerPos.x = clampf(playerPos.x,
+                                 Float(bounds.minX) * World.voxelSize + 0.4,
+                                 Float(bounds.maxX + 1) * World.voxelSize - 0.4)
+            playerPos.z = clampf(playerPos.z,
+                                 Float(bounds.minZ) * World.voxelSize + 0.4,
+                                 Float(bounds.maxZ + 1) * World.voxelSize - 0.4)
+        } else {
+            playerPos.x = clampf(playerPos.x, 0.4, Float(World.width) * World.voxelSize - 0.4)
+            playerPos.z = clampf(playerPos.z, 0.4, Float(World.depth) * World.voxelSize - 0.4)
+        }
         if playerPos.y < 0.5 { playerPos.y = 0.5; playerVel.y = 0; onGround = true }
 
         let hSpeed = sqrt(playerVel.x * playerVel.x + playerVel.z * playerVel.z)
         if onGround && hSpeed > 0.5 {
             bobPhase += dt * hSpeed * 1.7
+        }
+        // Pas feutrés, cadence à la distance parcourue.
+        if onGround && hSpeed > 1.2 {
+            stepDistance += hSpeed * dt
+            if stepDistance > 2.3 {
+                stepDistance = 0
+                sound.play("step",
+                           volume: inWater ? 0.22
+                               : 0.16 + min(0.14, hSpeed * 0.018))
+            }
+        } else {
+            stepDistance = min(stepDistance, 1.8)
         }
 
         if world.materialAt(playerPos + SIMD3(0, 0.4, 0)) == Mat.fire ||
@@ -2053,10 +2401,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         health -= amount
         if health <= 0 {
             health = 0
-            if isStory {
+            if isMission {
                 defeat(reason: reason + ". La villa a gagné cette fois.")
             } else {
-                toast("Aïe ! Tu réapparais dans la rue.")
+                toast(isCustom ? "Aïe ! Tu réapparais au spawn."
+                               : "Aïe ! Tu réapparais dans la rue.")
                 health = 100
                 playerPos = world.spawn
                 playerVel = SIMD3(0, 0, 0)
@@ -2083,13 +2432,110 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if collapseTimer < 0 { collapseTimer = 0.32 }
     }
 
-    private func tryAction() {
+    /// Éclats + poussière au point d'impact, aux couleurs du
+    /// matériau touché : éclats vifs qui retombent, poussière lente
+    /// qui flotte. S'ajoute aux particules du monde (destroySphere),
+    /// ne remplace ni les gravats persistants ni leur texture.
+    private func spawnImpactBurst(at point: SIMD3<Float>,
+                                  normal: SIMD3<Float>,
+                                  material: UInt8, count: Int,
+                                  speed: Float) {
+        var dust = Mat.color(material)
+        dust.w = 0.42
+        var chip = Mat.color(material)
+        chip.w = 1
+        for i in 0..<count {
+            let scatter = SIMD3<Float>(Float.random(in: -1...1),
+                                       Float.random(in: -0.4...1),
+                                       Float.random(in: -1...1))
+            if i % 3 == 2 {
+                particles.append(Particle(
+                    pos: point + normal * 0.06,
+                    vel: normal * Float.random(in: 0.2...0.7) * speed
+                        + scatter * 0.35,
+                    life: Float.random(in: 0.5...0.9), maxLife: 0.9,
+                    size: Float.random(in: 0.10...0.18),
+                    color: dust, gravity: 1.2))
+            } else {
+                particles.append(Particle(
+                    pos: point + normal * 0.04,
+                    vel: normal * Float.random(in: 0.8...2.2) * speed
+                        + scatter * 1.1,
+                    life: Float.random(in: 0.3...0.7), maxLife: 0.7,
+                    size: Float.random(in: 0.035...0.075),
+                    color: chip, gravity: 11))
+            }
+        }
+    }
+
+    /// Appui sur une porte visée de près : elle pivote au lieu de
+    /// l'outil, quel qu'il soit. Uniquement à l'appui initial
+    /// (`fromPress`), jamais en maintien : garder le doigt posé ne
+    /// rouvre/referme pas en boucle, et l'outil ne part pas en plus
+    /// pendant cet appui. Retourne vrai si l'appui est consommé.
+    private func tryToggleAimedDoor() -> Bool {
+        guard let index = aimedDoor() else { return false }
+        aimedDoorIndex = index
+        doorActionConsumedHold = true
+        actionCooldown = 0.55
+        // Le joueur dans la trajectoire/position finale : on refuse
+        // plutôt que d'encastrer le battant dans le joueur.
+        if let bounds = world.doorDestinationBounds(index: index) {
+            let pMin = playerPos + SIMD3<Float>(-0.3, 0, -0.3)
+            let pMax = playerPos + SIMD3<Float>(0.3, 1.8, 0.3)
+            if pMin.x < bounds.max.x && pMax.x > bounds.min.x
+                && pMin.y < bounds.max.y && pMax.y > bounds.min.y
+                && pMin.z < bounds.max.z && pMax.z > bounds.min.z {
+                toast("Recule pour laisser passer la porte")
+                lightHaptic.impactOccurred(intensity: 0.5)
+                return true
+            }
+        }
+        switch world.toggleDoor(index: index) {
+        case .started:
+            let center = world.doors[index].centerMeters
+            let dist = simd_length(center - playerPos)
+            sound.play("door",
+                       volume: clampf(1.05 - dist / 18, 0.35, 1))
+            lightHaptic.impactOccurred(intensity: 0.65)
+            // Petit geste de la main vers la poignée.
+            swingDuration = 0.22
+            swingTimer = swingDuration
+            aimedDoorIndex = nil
+            refreshActionButtonLabel()
+        case .blocked:
+            toast("Porte bloquée — dégage le battant")
+            sound.play("empty", volume: 0.6)
+            lightHaptic.impactOccurred(intensity: 0.5)
+        case .destroyed:
+            toast("Cette porte est détruite")
+            aimedDoorIndex = nil
+            refreshActionButtonLabel()
+        case .animating, .invalid:
+            break
+        }
+        return true
+    }
+
+    private func tryAction(fromPress: Bool) {
         guard screen == .playing, actionCooldown <= 0 else { return }
+        if fromPress && tryToggleAimedDoor() { return }
         let dir = forwardVector(yaw: yaw, pitch: pitch)
         switch currentKind {
         case .sledge:
             actionCooldown = 0.34
-            swingTimer = 0.25
+            swingDuration = 0.32
+            swingTimer = swingDuration
+            sound.play("swing", volume: 0.55)
+            // Panneau d'alarme à portée de masse ?
+            if let panelIndex = panelNearRay(origin: eyePos, dir: dir,
+                                             maxDist: 3.6) {
+                destroyPanel(at: panelIndex)
+                sound.play("break", volume: 0.9)
+                showHitmarker()
+                impactHaptic.impactOccurred(intensity: 0.9)
+                return
+            }
             // Caméra à portée de masse ?
             if let camIndex = cameraNearRay(origin: eyePos, dir: dir, maxDist: 3.6) {
                 destroyCamera(at: camIndex)
@@ -2108,33 +2554,54 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 addRubbleChunks(result.chunks)
                 if result.destroyed > 0 {
                     sound.play("break", volume: min(1, 0.4 + Float(result.destroyed) / 220))
+                    spawnImpactBurst(at: hit.point, normal: hit.normal,
+                                     material: hit.material, count: 16,
+                                     speed: 1.15)
                     shake = min(0.35, shake + 0.10)
                     showHitmarker()
-                    impactHaptic.impactOccurred(intensity: 0.85)
+                    impactHaptic.impactOccurred(
+                        intensity: CGFloat(clampf(0.55 + Float(result.destroyed) / 300,
+                                                  0.55, 1)))
                     scheduleCollapse()
                 } else {
-                    sound.play("place", volume: 0.5)   // clang sur métal/or
+                    sound.play("clang", volume: 0.8)   // métal/or : ça sonne, ça ne casse pas
+                    spawnImpactBurst(at: hit.point, normal: hit.normal,
+                                     material: hit.material, count: 6,
+                                     speed: 0.7)
                     lightHaptic.impactOccurred(intensity: 0.6)
                     toast("Trop dur pour la masse !")
                 }
-            } else {
-                sound.play("step", volume: 0.35)
             }
+            // Dans le vide : seul le souffle du geste (swing), pas
+            // de bruit de pas parasite.
 
         case .torch:
             break   // géré en continu dans torchTick
 
         case .charge:
-            guard chargeAmmo != 0 else { toast("Plus d'explosifs !"); actionCooldown = 0.4; return }
+            guard chargeAmmo != 0 else {
+                toast("Plus d'explosifs !")
+                sound.play("empty", volume: 0.7)
+                lightHaptic.impactOccurred(intensity: 0.5)
+                actionCooldown = 0.4
+                return
+            }
             if let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 3.6) {
                 actionCooldown = 0.65
-                swingTimer = 0.25
+                swingDuration = 0.30
+                swingTimer = swingDuration
                 let pos = hit.point + hit.normal * 0.20
-                charges.append(ChargeState(pos: pos, timer: 2.6, beepTimer: 0))
+                charges.append(ChargeState(pos: pos, timer: 2.6, beepTimer: 0,
+                                           normal: hit.normal))
                 if chargeAmmo > 0 { chargeAmmo -= 1; refreshHotbarSelection() }
                 sound.play("place", volume: 0.8)
-                sound.play("beep", volume: 0.6)
-                lightHaptic.impactOccurred(intensity: 0.55)
+                sound.play("arm", volume: 0.75)
+                // Anneau de poussière à la pose : on voit où elle
+                // s'est collée, même sur un mur de même teinte.
+                spawnImpactBurst(at: hit.point, normal: hit.normal,
+                                 material: hit.material, count: 9,
+                                 speed: 0.55)
+                impactHaptic.impactOccurred(intensity: 0.6)
                 toast("Explosif posé — cours !")
             } else {
                 actionCooldown = 0.25
@@ -2142,25 +2609,47 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
 
         case .rocket:
-            guard rocketAmmo != 0 else { toast("Plus de roquettes !"); actionCooldown = 0.4; return }
+            guard rocketAmmo != 0 else {
+                toast("Plus de roquettes !")
+                sound.play("empty", volume: 0.7)
+                lightHaptic.impactOccurred(intensity: 0.5)
+                actionCooldown = 0.4
+                return
+            }
             actionCooldown = 0.95
-            swingTimer = 0.25
+            // Recul seul : pas de swing en plus, le tube part en
+            // arrière et se relève d'un bloc (groupe rigide).
+            swingTimer = 0
             recoilTimer = 0.28
             let muzzle = eyePos + dir * 0.85
             rockets.append(RocketState(pos: muzzle, vel: dir * 30, life: 4))
             if rocketAmmo > 0 { rocketAmmo -= 1; refreshHotbarSelection() }
-            // Flash de bouche + fumée de départ, sobres.
-            for _ in 0..<10 {
+            // Flash de bouche vers l'avant, souffle arrière qui
+            // contourne le joueur, étincelles : le départ se lit.
+            for _ in 0..<12 {
                 particles.append(Particle(
                     pos: muzzle,
-                    vel: dir * Float.random(in: 1.5...3.5)
-                        + SIMD3(Float.random(in: -0.5...0.5),
-                                Float.random(in: -0.2...0.6),
-                                Float.random(in: -0.5...0.5)),
-                    life: Float.random(in: 0.18...0.4), maxLife: 0.4,
-                    size: Float.random(in: 0.10...0.20),
+                    vel: dir * Float.random(in: 2...4.5)
+                        + SIMD3(Float.random(in: -0.6...0.6),
+                                Float.random(in: -0.2...0.7),
+                                Float.random(in: -0.6...0.6)),
+                    life: Float.random(in: 0.15...0.35), maxLife: 0.35,
+                    size: Float.random(in: 0.10...0.22),
                     color: SIMD4(1, 0.62, 0.15, 0.9), gravity: -1))
             }
+            let side = simd_normalize(simd_cross(dir, SIMD3<Float>(0, 1, 0)))
+            for i in 0..<10 {
+                let lateral = side * (i % 2 == 0 ? 1 : -1)
+                    * Float.random(in: 0.8...1.8)
+                particles.append(Particle(
+                    pos: eyePos + dir * 0.35 + lateral * 0.18,
+                    vel: dir * Float.random(in: -2.4...-1.2) + lateral
+                        + SIMD3(0, Float.random(in: 0.2...0.9), 0),
+                    life: Float.random(in: 0.5...1.0), maxLife: 1.0,
+                    size: Float.random(in: 0.16...0.30),
+                    color: SIMD4(0.82, 0.82, 0.84, 0.40), gravity: -0.8))
+            }
+            explosionFlash = (pos: muzzle, timer: 0.12)
             sound.play("rocket", volume: 0.9)
             shake = min(0.5, shake + 0.16)
             impactHaptic.impactOccurred(intensity: 0.95)
@@ -2169,7 +2658,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             guard let material = currentKind.material else { return }
             if let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 5.5) {
                 actionCooldown = 0.14
-                swingTimer = 0.18
+                swingDuration = 0.16
+                swingTimer = swingDuration
                 let adjacent = (hit.voxel.0 + Int(hit.normal.x),
                                 hit.voxel.1 + Int(hit.normal.y),
                                 hit.voxel.2 + Int(hit.normal.z))
@@ -2179,19 +2669,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     sound.play("place", volume: 0.55)
                     showHitmarker()
                     lightHaptic.impactOccurred(intensity: 0.4)
-                    // Petit nuage de pose aux couleurs du matériau.
-                    var poofColor = Mat.color(material)
-                    poofColor.w = 0.45
-                    for _ in 0..<6 {
-                        particles.append(Particle(
-                            pos: hit.point + hit.normal * 0.18,
-                            vel: hit.normal * Float.random(in: 0.3...0.8)
-                                + SIMD3(Float.random(in: -0.4...0.4),
-                                        Float.random(in: 0.2...0.7),
-                                        Float.random(in: -0.4...0.4)),
-                            life: 0.4, maxLife: 0.4, size: 0.09,
-                            color: poofColor, gravity: 2))
-                    }
+                    // Nuage de pose aux couleurs du matériau posé.
+                    spawnImpactBurst(at: hit.point, normal: hit.normal,
+                                     material: material, count: 8,
+                                     speed: 0.45)
                     scheduleCollapse()
                 }
             }
@@ -2200,36 +2681,56 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func torchTick(dt: Float) {
-        swingTimer = 0.12
+        if doorActionConsumedHold { return }
+        // Pas de swingTimer : la pose tenue (avancée + micro-
+        // vibration) est portée par l'animation de groupe quand
+        // le bouton est maintenu, voir makeViewmodel.
         let dir = forwardVector(yaw: yaw, pitch: pitch)
         torchSoundTimer -= dt
         if torchSoundTimer <= 0 {
             torchSoundTimer = 0.24
             sound.play("torch", volume: 0.55)
         }
+        torchHapticTimer -= dt
+        if torchHapticTimer <= 0 {
+            torchHapticTimer = 0.32
+            lightHaptic.impactOccurred(intensity: 0.22)
+        }
         guard let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 4.2) else {
             torchAccumulator = 0
             return
         }
-        // Flamme + étincelles au point de contact, chaque frame mais
+        // Étincelles qui jaillissent et retombent, cœur de flamme
+        // au contact, fumée sombre qui monte : chaque frame mais
         // petites et plafonnées par trimParticles.
-        for _ in 0..<2 {
+        for _ in 0..<3 {
             particles.append(Particle(
                 pos: hit.point + SIMD3(Float.random(in: -0.06...0.06),
                                        Float.random(in: -0.06...0.06),
                                        Float.random(in: -0.06...0.06)),
-                vel: hit.normal * Float.random(in: 0.4...1.0)
-                    + SIMD3(Float.random(in: -0.5...0.5),
-                            Float.random(in: 0.6...1.6),
-                            Float.random(in: -0.5...0.5)),
-                life: Float.random(in: 0.2...0.45), maxLife: 0.45, size: 0.055,
-                color: SIMD4(1, 0.72, 0.2, 0.95), gravity: 6))
+                vel: hit.normal * Float.random(in: 0.6...1.6)
+                    + SIMD3(Float.random(in: -0.9...0.9),
+                            Float.random(in: 0.4...1.8),
+                            Float.random(in: -0.9...0.9)),
+                life: Float.random(in: 0.25...0.6), maxLife: 0.6, size: 0.045,
+                color: SIMD4(1, 0.72, 0.2, 0.95), gravity: 9))
         }
         particles.append(Particle(
             pos: hit.point,
             vel: hit.normal * 0.35 + SIMD3(0, 0.7, 0),
-            life: 0.3, maxLife: 0.3, size: 0.16,
+            life: 0.3, maxLife: 0.3, size: 0.17,
             color: SIMD4(1, 0.5, 0.1, 0.85), gravity: -3))
+        // Filet de fumée qui s'échappe du point de découpe.
+        if Float.random(in: 0...1) < 0.30 * particleEmissionScale + 0.08 {
+            let life = Float.random(in: 1.2...2.0)
+            let grey = 0.14 + 0.20 * clampf(daylight, 0, 1)
+            particles.append(Particle(
+                pos: hit.point + hit.normal * 0.08,
+                vel: hit.normal * 0.25 + SIMD3(0, 0.55, 0),
+                life: life, maxLife: life, size: 0.09,
+                color: SIMD4(grey, grey, grey * 1.05, 0.22),
+                gravity: -0.5, drag: 0.7, growth: 0.22))
+        }
         // Destruction à cadence fixe (20 Hz) plutôt qu'à chaque frame :
         // même sensation, coût CPU borné sur A13/A15.
         torchAccumulator += dt
@@ -2282,7 +2783,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 color: Bool.random() ? SIMD4(0.15, 0.15, 0.18, 1) : SIMD4(1, 0.353, 0, 1),
                 gravity: 12))
         }
-        if isStory { toast("Caméra détruite") }
+        if isMission { toast("Caméra détruite") }
     }
 
     private func explode(at pos: SIMD3<Float>, radiusVoxels: Float, power: Float) {
@@ -2312,6 +2813,51 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 size: Float.random(in: 0.3...0.55),
                 color: SIMD4(0.25, 0.25, 0.27, 0.55), gravity: -1.2))
         }
+        // Colonne de fumée qui monte et gonfle, braises projetées,
+        // anneau de poussière qui court au sol : l'explosion laisse
+        // une matière qui retombe, pas seulement un flash.
+        let scale = particleEmissionScale
+        let smokeGrey = 0.12 + 0.20 * clampf(daylight, 0, 1)
+        for _ in 0..<(Int(16 * scale) + 6) {
+            let life = Float.random(in: 2.6...4.4)
+            particles.append(Particle(
+                pos: pos + SIMD3(Float.random(in: -0.5...0.5),
+                                 Float.random(in: 0.2...0.9),
+                                 Float.random(in: -0.5...0.5)),
+                vel: SIMD3(Float.random(in: -0.5...0.5),
+                           Float.random(in: 1.6...3.0),
+                           Float.random(in: -0.5...0.5)),
+                life: life, maxLife: life,
+                size: Float.random(in: 0.4...0.7),
+                color: SIMD4(smokeGrey, smokeGrey, smokeGrey * 1.05, 0.24),
+                gravity: -0.5, drag: 0.8, growth: 0.45))
+        }
+        for _ in 0..<(Int(24 * scale) + 8) {
+            let v = SIMD3<Float>(Float.random(in: -1...1),
+                                 Float.random(in: 0.2...1.2),
+                                 Float.random(in: -1...1))
+            let len = max(0.2, simd_length(v))
+            let life = Float.random(in: 0.6...1.3)
+            particles.append(Particle(
+                pos: pos, vel: v / len * Float.random(in: 3...8),
+                life: life, maxLife: life,
+                size: Float.random(in: 0.03...0.05),
+                color: SIMD4(1, 0.58, 0.14, 0.95),
+                gravity: 5, drag: 0.6))
+        }
+        for _ in 0..<(Int(20 * scale) + 6) {
+            let angle = Float.random(in: 0...6.283)
+            let dir = SIMD3<Float>(cos(angle), 0, sin(angle))
+            let life = Float.random(in: 1.2...2.0)
+            particles.append(Particle(
+                pos: pos + dir * 0.6 + SIMD3(0, 0.15, 0),
+                vel: dir * Float.random(in: 2.5...5)
+                    + SIMD3(0, Float.random(in: 0.2...0.7), 0),
+                life: life, maxLife: life,
+                size: Float.random(in: 0.3...0.55),
+                color: SIMD4(0.72, 0.70, 0.66, 0.26),
+                gravity: -0.2, drag: 1.8, growth: 0.6))
+        }
         let dist = simd_length(pos - playerPos)
         sound.play("explosion", volume: clampf(1.15 - dist / 26, 0.25, 1))
         shake = min(0.9, shake + clampf(0.85 - dist / 22, 0, 0.85))
@@ -2329,9 +2875,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 destroyCamera(at: i)
             }
         }
+        for i in world.alarmPanels.indices where world.alarmPanels[i].alive {
+            if simd_length(world.alarmPanels[i].pos - pos) < blastMeters + 0.6 {
+                destroyPanel(at: i)
+            }
+        }
         scheduleCollapse()
         trimParticles()
-        if isStory && !alarmTriggered {
+        if isMission && !alarmTriggered {
             triggerAlarm(reason: "Explosion entendue !")
         }
     }
@@ -2371,7 +2922,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     break
                 }
             }
-            // Traînée : flamme courte + fumée qui s'élargit.
+            // Traînée : flamme courte, fumée claire qui s'élargit
+            // et reste en arrière, étincelles occasionnelles.
             let backDir = simd_normalize(rockets[i].vel) * -1
             particles.append(Particle(
                 pos: rockets[i].pos + backDir * 0.42,
@@ -2379,14 +2931,28 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     + SIMD3(Float.random(in: -0.4...0.4),
                             Float.random(in: -0.1...0.5),
                             Float.random(in: -0.4...0.4)),
-                life: 0.22, maxLife: 0.22, size: 0.17,
+                life: 0.22, maxLife: 0.22, size: 0.18,
                 color: SIMD4(1, 0.6, 0.15, 0.9), gravity: -1))
+            let trailLife = Float.random(in: 0.9...1.5)
             particles.append(Particle(
-                pos: rockets[i].pos + backDir * 0.55,
-                vel: SIMD3(Float.random(in: -0.5...0.5), Float.random(in: 0.2...1),
-                           Float.random(in: -0.5...0.5)),
-                life: 0.7, maxLife: 0.7, size: 0.26,
-                color: SIMD4(0.8, 0.8, 0.82, 0.42), gravity: -1))
+                pos: rockets[i].pos + backDir * 0.58,
+                vel: backDir * 0.4
+                    + SIMD3(Float.random(in: -0.5...0.5),
+                            Float.random(in: 0.2...1),
+                            Float.random(in: -0.5...0.5)),
+                life: Float.random(in: 0.8...1.4), maxLife: 1.4, size: 0.30,
+                color: SIMD4(0.84, 0.84, 0.86, 0.38), gravity: -0.4,
+                    drag: 1.0, growth: 0.42))
+            if Float.random(in: 0...1) < 0.5 {
+                particles.append(Particle(
+                    pos: rockets[i].pos + backDir * 0.45,
+                    vel: backDir * Float.random(in: 2...4)
+                        + SIMD3(Float.random(in: -0.8...0.8),
+                                Float.random(in: -0.4...0.6),
+                                Float.random(in: -0.8...0.8)),
+                    life: 0.4, maxLife: 0.4, size: 0.04,
+                    color: SIMD4(1, 0.75, 0.25, 0.95), gravity: 7))
+            }
             if exploded || rockets[i].life <= 0 {
                 let pos = rockets[i].pos
                 rockets.remove(at: i)
@@ -2400,20 +2966,65 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     private func updateFireAndCollapse(dt: Float) {
         let fire = world.updateFire(dt: dt)
-        for pos in fire.flamePositions where Float.random(in: 0...1) < 0.55 {
-            particles.append(Particle(
-                pos: pos + SIMD3(Float.random(in: -0.05...0.05), 0.06,
-                                 Float.random(in: -0.05...0.05)),
-                vel: SIMD3(Float.random(in: -0.25...0.25), Float.random(in: 0.9...1.9),
-                           Float.random(in: -0.25...0.25)),
-                life: Float.random(in: 0.4...0.8), maxLife: 0.8, size: 0.15,
-                color: Bool.random() ? SIMD4(1, 0.5, 0.1, 0.9) : SIMD4(1, 0.75, 0.25, 0.9),
-                gravity: -3.5))
+        let scale = particleEmissionScale
+        var nearestFire: Float = .greatestFiniteMagnitude
+        // Teinte de fumée selon l'heure : acier clair le jour,
+        // presque encre la nuit (elle se détache sur le ciel).
+        let smokeGrey = 0.12 + 0.22 * clampf(daylight, 0, 1)
+        for pos in fire.flamePositions {
+            nearestFire = min(nearestFire, simd_length(pos - playerPos))
+            if Float.random(in: 0...1) < 0.42 {
+                particles.append(Particle(
+                    pos: pos + SIMD3(Float.random(in: -0.05...0.05), 0.06,
+                                     Float.random(in: -0.05...0.05)),
+                    vel: SIMD3(Float.random(in: -0.25...0.25),
+                               Float.random(in: 0.9...1.9),
+                               Float.random(in: -0.25...0.25)),
+                    life: Float.random(in: 0.35...0.7), maxLife: 0.7,
+                    size: 0.14,
+                    color: Bool.random() ? SIMD4(1, 0.5, 0.1, 0.9)
+                                         : SIMD4(1, 0.75, 0.25, 0.9),
+                    gravity: -3.5, drag: 1.2))
+            }
+            guard particles.count < particleCap else { continue }
+            // Fumée : monte, gonfle, dérive au vent, vie longue.
+            // Émission dimensionnée par le palier qualité.
+            if Float.random(in: 0...1) < 0.012 + 0.05 * scale {
+                let life = Float.random(in: 2.4...4.2)
+                particles.append(Particle(
+                    pos: pos + SIMD3(Float.random(in: -0.12...0.12), 0.18,
+                                     Float.random(in: -0.12...0.12)),
+                    vel: SIMD3(Float.random(in: -0.18...0.18),
+                               Float.random(in: 0.75...1.25),
+                               Float.random(in: -0.18...0.18)),
+                    life: life, maxLife: life,
+                    size: Float.random(in: 0.22...0.38),
+                    color: SIMD4(smokeGrey, smokeGrey * 1.02,
+                                 smokeGrey * 1.08, 0.20),
+                    gravity: -0.55, drag: 0.55, growth: 0.30))
+            }
+            // Braises : points orange qui montent puis retombent.
+            if Float.random(in: 0...1) < 0.07 * scale {
+                let life = Float.random(in: 0.7...1.5)
+                particles.append(Particle(
+                    pos: pos,
+                    vel: SIMD3(Float.random(in: -0.5...0.5),
+                               Float.random(in: 1.2...2.4),
+                               Float.random(in: -0.5...0.5)),
+                    life: life, maxLife: life,
+                    size: Float.random(in: 0.025...0.045),
+                    color: SIMD4(1, 0.55, 0.12, 0.95),
+                    gravity: 1.6, drag: 0.7))
+            }
         }
+        // Niveau de crépitement : proximité du foyer échantillonné
+        // le plus proche, pondérée par la taille de l'incendie.
+        let fireTarget: Float = nearestFire.isFinite
+            ? clampf(1 - nearestFire / 15, 0, 1)
+                * clampf(Float(world.burningCount) / 50, 0.3, 1)
+            : 0
+        fireLevel += (fireTarget - fireLevel) * min(1, dt * 2.5)
         if fire.burnedOut > 0 { scheduleCollapse() }
-        if world.burningCount > 30 && Float.random(in: 0...1) < dt * 2 {
-            sound.play("torch", volume: 0.30)
-        }
 
         if collapseTimer >= 0 {
             collapseTimer -= dt
@@ -2433,23 +3044,116 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
     }
 
+    /// Plafond CPU = plafond du palier qualité mesuré par le
+    /// renderer (4096/6144/8192) : la matière suit la même
+    /// adaptation que la distance de vue.
+    private var particleCap: Int { renderer?.particleCap ?? 6144 }
+    private var particleEmissionScale: Float {
+        Float(particleCap) / 8192
+    }
+
+    /// Vent lent du domaine : direction qui tourne en minutes,
+    /// rafales douces. La fumée, la poussière et les motes dérivent
+    /// avec lui.
+    private var windVector: SIMD3<Float> {
+        let angle = elapsed * 0.05
+        let strength = max(0, 0.45 + 0.30 * sin(elapsed * 0.13)
+                           + 0.15 * sin(elapsed * 0.041))
+        return SIMD3(cos(angle) * strength, 0, sin(angle) * strength)
+    }
+
+    /// Intérieur/extérieur : colonne de ciel au-dessus des yeux,
+    /// sondée 4 fois par seconde, résultat lissé. Sous les feuilles
+    /// d'un arbre, feutrage partiel seulement.
+    private func updateInterior(dt: Float) {
+        interiorTimer -= dt
+        if interiorTimer <= 0 {
+            interiorTimer = 0.25
+            let ex = min(World.width - 1, max(0, Int(eyePos.x * 10)))
+            let ez = min(World.depth - 1, max(0, Int(eyePos.z * 10)))
+            let startY = min(World.height - 1, Int(eyePos.y * 10) + 3)
+            interiorTarget = 0
+            if startY < World.height {
+                for y in startY..<World.height {
+                    let m = world.voxel(ex, y, ez)
+                    if Mat.isSolid(m) {
+                        let original = Mat.originalMaterial(for: m)
+                        interiorTarget = (original == Mat.leaves
+                                          || original == Mat.hedge)
+                            ? 0.45 : 1
+                        break
+                    }
+                }
+            }
+        }
+        interiorFactor += (interiorTarget - interiorFactor)
+            * min(1, dt * 2.2)
+    }
+
+    /// Motes : poussière en suspension dans l'air du domaine,
+    /// papier le jour, à peine visibles la nuit. Une soixantaine
+    /// en vie, coût négligeable, l'air a une matière.
+    private func updateMotes(dt: Float, center: SIMD3<Float>) {
+        moteTimer -= dt
+        guard moteTimer <= 0 else { return }
+        moteTimer = 0.14
+        guard particles.count < particleCap - 160 else { return }
+        let count = particleEmissionScale > 0.9 ? 2 : 1
+        let alpha = 0.10 + 0.20 * clampf(daylight, 0, 1)
+        for _ in 0..<count {
+            let angle = Float.random(in: 0...6.283)
+            let radius = Float.random(in: 1.5...7)
+            let life = Float.random(in: 5...8)
+            particles.append(Particle(
+                pos: center + SIMD3(cos(angle) * radius,
+                                    Float.random(in: 0.3...3.2),
+                                    sin(angle) * radius),
+                vel: windVector * 0.25
+                    + SIMD3(Float.random(in: -0.06...0.06),
+                            Float.random(in: -0.03...0.05),
+                            Float.random(in: -0.06...0.06)),
+                life: life, maxLife: life,
+                size: Float.random(in: 0.018...0.034),
+                color: SIMD4(0.96, 0.95, 0.90, alpha),
+                gravity: 0, drag: 0.25))
+        }
+    }
+
     private func trimParticles() {
-        if particles.count > 4500 {
-            particles.removeFirst(particles.count - 4500)
+        if particles.count > particleCap {
+            particles.removeFirst(particles.count - particleCap)
         }
     }
 
     private func updateParticles(dt: Float) {
+        let wind = windVector
         var i = 0
         while i < particles.count {
             particles[i].life -= dt
             if particles[i].life <= 0 {
-                particles.remove(at: i)
+                // Swap-remove : l'ordre n'a pas de sens visuel et
+                // remove(at:) coûtait O(n) par mort à 8192 particules.
+                particles[i] = particles[particles.count - 1]
+                particles.removeLast()
                 continue
+            }
+            if particles[i].drag > 0 {
+                // Freinage + dérive au vent : la fumée monte à sa
+                // vitesse terminale (gravité négative / drag) puis
+                // part avec le vent du domaine.
+                let d = min(1, particles[i].drag * dt)
+                particles[i].vel = particles[i].vel * (1 - d)
+                    + SIMD3(wind.x, 0, wind.z) * (d * 0.75)
             }
             particles[i].vel.y -= particles[i].gravity * dt
             particles[i].pos += particles[i].vel * dt
-            if particles[i].vel.y < 0 && Mat.isSolid(world.materialAt(particles[i].pos)) {
+            if particles[i].growth != 0 {
+                particles[i].size += particles[i].growth * dt
+            }
+            // Rebond seulement pour les éclats balistiques : la
+            // poussière et la fumée se posent en fondu, sans rebond.
+            if particles[i].gravity > 2 && particles[i].vel.y < 0
+                && Mat.isSolid(world.materialAt(particles[i].pos)) {
                 let top = (floor(particles[i].pos.y * 10) + 1) * 0.1
                 particles[i].pos.y = top + particles[i].size * 0.5
                 particles[i].vel.y *= -0.32
@@ -2499,8 +3203,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 && Mat.isSolid(world.materialAt(feet))
             let timedOut = chunk.age > 7
             let outOfWorld = chunk.pos.y < 0.45
-                || chunk.pos.x < 0.2 || chunk.pos.x > 23.8
-                || chunk.pos.z < 0.2 || chunk.pos.z > 17.8
+                || chunk.pos.x < 0.2
+                || chunk.pos.x > Float(World.width) * World.voxelSize - 0.2
+                || chunk.pos.z < 0.2
+                || chunk.pos.z > Float(World.depth) * World.voxelSize - 0.2
             if hittingGround && !timedOut && !outOfWorld {
                 let impactSpeed = -chunk.vel.y
                 if impactSpeed > 3.6 && chunk.bounces < 2 && !inWaterNow {
@@ -2553,7 +3259,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func updateCameras(dt: Float) {
         detectingCamera = false
         detectingCameraIndex = -1
-        guard isStory, !alarmTriggered else {
+        guard isMission, !alarmTriggered else {
             detection = max(0, detection - dt * 0.6)
             return
         }
@@ -2580,7 +3286,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func triggerAlarm(reason: String) {
-        guard isStory, !alarmTriggered else { return }
+        guard isMission, !alarmTriggered else { return }
         alarmTriggered = true
         detection = 0
         sound.play("alarm", volume: 1)
@@ -2597,7 +3303,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 money += world.loot[i].value
                 sound.play("pickup", volume: 0.9)
                 toast("\(world.loot[i].name) : +\(world.loot[i].value) €")
-                if isStory {
+                if isMission {
                     moneyLabel.text = planText("  \(money) €  ")
                     moneyLabel.isHidden = false
                     if !alarmTriggered {
@@ -2647,17 +3353,19 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func victory() {
-        guard case .story(let m) = mode, let def = mission else { return }
+        guard isMission, let def = mission else { return }
         let timeBonus = Int(max(0, timeLeft)) * 10
         let total = money + timeBonus
         var unlockLine = ""
-        if m == unlockedMission && m < missions.count {
-            unlockedMission = m + 1
-            unlockLine = "\n[Débloqué] \(def.rewardText)\n[Débloqué] \(missions[m].title)"
-        }
-        let bestKey = "vm.bestMoney\(m)"
-        if total > UserDefaults.standard.integer(forKey: bestKey) {
-            UserDefaults.standard.set(total, forKey: bestKey)
+        if case .story(let m) = mode {
+            if m == unlockedMission && m < missions.count {
+                unlockedMission = m + 1
+                unlockLine = "\n[Débloqué] \(def.rewardText)\n[Débloqué] \(missions[m].title)"
+            }
+            let bestKey = "vm.bestMoney\(m)"
+            if total > UserDefaults.standard.integer(forKey: bestKey) {
+                UserDefaults.standard.set(total, forKey: bestKey)
+            }
         }
         sound.play("success", volume: 1)
         endTitleLabel.text = planText("Casse réussi")
@@ -2667,13 +3375,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         Bonus temps .... +\(timeBonus) €
         Total .......... \(total) €\(unlockLine)
         """)
-        nextMissionButton.isHidden = m >= missions.count
+        if case .story(let m) = mode {
+            nextMissionButton.isHidden = m >= missions.count
+        } else {
+            nextMissionButton.isHidden = true
+        }
         actionHeld = false
         showScreen(.ended)
     }
 
     private func defeat(reason: String) {
-        guard isStory else { return }
+        guard isMission else { return }
         sound.play("fail", volume: 1)
         endTitleLabel.text = planText("Échec du casse")
         endTitleLabel.textColor = PlanPalette.alert
@@ -2688,6 +3400,26 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         showScreen(.ended)
     }
 
+    /// Direction de la lumière directe selon l'heure du plan :
+    /// soleil haut le jour (menu, mission 1, sandbox), soleil bas
+    /// à l'ouest en fin d'après-midi (mission 2, ombres longues),
+    /// lune haute opposée la nuit (mission 3). Le shader dérive
+    /// couleurs et intensités du même `daylight`.
+    private func sunDirection(daylight: Float) -> SIMD3<Float> {
+        let day = SIMD3<Float>(-0.45, 0.85, -0.35)
+        let dusk = SIMD3<Float>(-0.88, 0.34, -0.28)
+        let night = SIMD3<Float>(0.52, 0.82, 0.34)
+        let dir: SIMD3<Float>
+        if daylight >= 0.55 {
+            let t = clampf((daylight - 0.55) / 0.45, 0, 1)
+            dir = dusk * (1 - t) + day * t
+        } else {
+            let t = clampf((0.55 - daylight) / 0.40, 0, 1)
+            dir = dusk * (1 - t) + night * t
+        }
+        return simd_normalize(dir)
+    }
+
     // MARK: - Rendu (MTKViewDelegate)
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -2699,15 +3431,23 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let camYaw: Float
         let camPitch: Float
         switch screen {
-        case .menu, .missions, .help:
-            let center = SIMD3<Float>(24, 2.4, 17)
-            let radius: Float = 34
+        case .menu, .missions, .help, .mapList:
+            // Orbite menu : domaine, ou emprise de la map joueur si
+            // on revient de l'édition vers la liste.
+            let bounds = currentMapMeta?.bounds
+            let center = bounds?.centerMeters ?? SIMD3<Float>(24, 2.4, 17)
+            let radius: Float = bounds == nil ? 34
+                : max(bounds!.widthMeters, bounds!.depthMeters) * 0.75
             cameraPos = SIMD3(center.x + sin(menuOrbit) * radius,
-                              14,
+                              max(10, radius * 0.45),
                               center.z + cos(menuOrbit) * radius)
             let fwd = simd_normalize(center - cameraPos)
             camYaw = atan2(fwd.x, -fwd.z)
             camPitch = asin(clampf(fwd.y, -1, 1))
+        case .editor:
+            cameraPos = editorCamPos
+            camYaw = yaw
+            camPitch = pitch
         case .playing, .paused, .ended:
             let bob = sin(bobPhase) * 0.035
             var pos = eyePos + SIMD3(0, bob, 0)
@@ -2720,7 +3460,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             camPitch = pitch
         }
 
-        let sunDir = simd_normalize(SIMD3<Float>(-0.45, 0.75, -0.35))
+        let sunDir = sunDirection(daylight: daylight)
         // Aspect ~4:3 sur iPad contre ~19,5:9 sur iPhone : FOV vertical
         // élargi sur écran moins panoramique pour garder un champ
         // horizontal jouable.
@@ -2759,7 +3499,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                      size: SIMD3(0.13, 0.13, 0.13),
                                      yaw: cy, pitch: 0,
                                      color: SIMD4(1, 0.353, 0, 1), emissive: blink))
-            if isStory && screen != .menu {
+            if (isMission || mode == .customSandbox || screen == .editor)
+                && screen != .menu {
                 let hot = (i == detectingCameraIndex)
                 cones.append(ConeMesh(
                     apex: cam.pos + dir * 0.3,
@@ -2771,26 +3512,135 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
         }
 
-        // Charges posées
-        for charge in charges {
-            let blink: Float = sin(elapsed * (charge.timer < 1 ? 22 : 9)) > 0 ? 1.4 : 0.2
-            boxes.append(BoxInstance(center: charge.pos, size: SIMD3(0.30, 0.22, 0.30),
-                                     yaw: 0.4, pitch: 0,
-                                     color: SIMD4(1, 0.353, 0, 1), emissive: blink))
+        // Panneaux d'alarme (objets des maps joueur)
+        for panel in world.alarmPanels where panel.alive {
+            let blink: Float = alarmTriggered
+                ? (sin(elapsed * 9) > 0 ? 1.3 : 0.25) : 0.55
+            boxes.append(BoxInstance(
+                center: panel.pos, size: SIMD3(0.44, 0.58, 0.14),
+                yaw: panel.yaw, pitch: 0,
+                color: SIMD4(0.902, 0.180, 0.141, 1), emissive: blink))
+            boxes.append(BoxInstance(
+                center: panel.pos + SIMD3(0, 0.10, 0),
+                size: SIMD3(0.20, 0.16, 0.16),
+                yaw: panel.yaw, pitch: 0,
+                color: SIMD4(0.043, 0.051, 0.055, 1), emissive: 0))
         }
 
-        // Roquettes en vol
+        // Battants de porte en plein pivotement (voxels retirés
+        // pendant l'animation, reposés à l'arrivée).
+        boxes.append(contentsOf: world.doorAnimationBoxes())
+
+        // Repères d'édition : spawn, sélection, pinceau fantôme,
+        // quadrillage du terrain vide.
+        if screen == .editor {
+            boxes.append(contentsOf: editorMarkerBoxes())
+        }
+
+        // Charges posées
+        // Pièce orientée par une base explicite (même convention
+        // que le viewmodel : x droite, y haut, z avant, centre
+        // local (x, y, -z)). Sert aux charges posées et aux
+        // roquettes en vol, détaillées comme l'outil en main.
+        func orientedBasis(forward f: SIMD3<Float>) -> simd_float3x3 {
+            let fwd = simd_normalize(f)
+            var right = simd_cross(fwd, SIMD3<Float>(0, 1, 0))
+            if simd_length(right) < 0.01 {
+                right = SIMD3(1, 0, 0)
+            }
+            right = simd_normalize(right)
+            let up = simd_cross(right, fwd)
+            var basis = matrix_identity_float3x3
+            basis.columns.0 = right
+            basis.columns.1 = up
+            basis.columns.2 = -fwd
+            return basis
+        }
+        func orientedPart(base: SIMD3<Float>, basis: simd_float3x3,
+                          _ x: Float, _ y: Float, _ z: Float,
+                          _ sx: Float, _ sy: Float, _ sz: Float,
+                          _ color: SIMD4<Float>,
+                          emissive: Float = 0) -> BoxInstance {
+            BoxInstance(center: base + basis * SIMD3<Float>(x, y, -z),
+                        size: SIMD3(sx, sy, sz), basis: basis,
+                        color: color, emissive: emissive)
+        }
+        let inkC = SIMD4<Float>(0.043, 0.051, 0.055, 1)
+        let steelC = SIMD4<Float>(0.541, 0.573, 0.600, 1)
+        let darkSteelC = SIMD4<Float>(0.165, 0.184, 0.200, 1)
+        let paperC = SIMD4<Float>(0.957, 0.957, 0.941, 1)
+        let accentC = SIMD4<Float>(1, 0.353, 0, 1)
+
+        // Charges posées : même modèle que l'outil en main, écran
+        // minuteur tourné vers l'extérieur, clignotement qui
+        // s'accélère dans la dernière seconde.
+        for charge in charges {
+            let blink: Float = sin(elapsed * (charge.timer < 1 ? 22 : 9)) > 0 ? 1.6 : 0.25
+            let basis = orientedBasis(forward: charge.normal)
+            // Dos du boîtier à z -0,20 : plaqué contre la surface
+            // (pos = point d'impact + normale × 0,20).
+            boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                      0, 0, -0.12, 0.34, 0.26, 0.16, inkC))
+            boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                      0, -0.07, -0.12, 0.36, 0.05, 0.18, accentC))
+            boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                      -0.085, 0.02, -0.03, 0.012, 0.22, 0.01, darkSteelC))
+            boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                      0.085, 0.02, -0.03, 0.012, 0.22, 0.01, darkSteelC))
+            boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                      0, 0.055, -0.035, 0.18, 0.10, 0.02, paperC))
+            for dx in [-0.05, 0, 0.05] as [Float] {
+                boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                          dx, 0.055, -0.022, 0.028, 0.055, 0.008,
+                                          accentC, emissive: blink))
+            }
+            boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                      -0.12, -0.02, -0.03, 0.035, 0.035, 0.02,
+                                      accentC, emissive: blink))
+            boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                      0.12, 0.16, -0.12, 0.02, 0.09, 0.02, darkSteelC))
+            boxes.append(orientedPart(base: charge.pos, basis: basis,
+                                      0.12, 0.215, -0.12, 0.04, 0.04, 0.04,
+                                      accentC, emissive: blink))
+        }
+
+        // Roquettes en vol : corps acier, ogive orange en escalier,
+        // anneau, quatre ailettes, flamme émissive à l'arrière.
         for rocket in rockets {
-            let len = max(0.1, simd_length(rocket.vel))
-            boxes.append(BoxInstance(
-                center: rocket.pos, size: SIMD3(0.16, 0.16, 0.72),
-                yaw: atan2(rocket.vel.x, -rocket.vel.z),
-                pitch: asin(clampf(rocket.vel.y / len, -1, 1)),
-                color: SIMD4(0.541, 0.573, 0.600, 1), emissive: 0.25))
+            let basis = orientedBasis(forward: rocket.vel)
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, 0, 0, 0.15, 0.15, 0.52, steelC))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, 0, 0.30, 0.12, 0.12, 0.10, accentC,
+                                      emissive: 0.2))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, 0, 0.39, 0.07, 0.07, 0.09, accentC,
+                                      emissive: 0.35))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, 0, 0.10, 0.17, 0.17, 0.05, darkSteelC))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, 0, -0.20, 0.17, 0.17, 0.05, accentC))
+            // Ailettes en croix à l'arrière.
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, 0.13, -0.24, 0.025, 0.13, 0.16, darkSteelC))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, -0.13, -0.24, 0.025, 0.13, 0.16, darkSteelC))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0.13, 0, -0.24, 0.13, 0.025, 0.16, darkSteelC))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      -0.13, 0, -0.24, 0.13, 0.025, 0.16, darkSteelC))
+            // Flamme du moteur, en deux couches.
+            let flicker = 0.85 + 0.3 * abs(sin(elapsed * 39))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, 0, -0.36, 0.11, 0.11, 0.20 * flicker,
+                                      SIMD4(1, 0.353, 0, 0.85), emissive: 1.8))
+            boxes.append(orientedPart(base: rocket.pos, basis: basis,
+                                      0, 0, -0.32, 0.06, 0.06, 0.14 * flicker,
+                                      paperC, emissive: 2.0))
         }
 
         // Zone de fuite
-        if isStory && screen != .menu {
+        if (isMission || screen == .editor) && screen != .menu {
             let ready = alarmTriggered && lootTaken >= (mission?.requiredLoot ?? 99)
             boxes.append(BoxInstance(
                 center: world.escapeCenter + SIMD3(0, 0.07, 0),
@@ -2846,7 +3696,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             viewmodel = makeViewmodel(eye: cameraPos, aspect: aspect, fovY: fovY)
         }
 
-        var fireLights = world.fireLightPositions(limit: 7)
+        // 6 feux du monde + lueur chalumeau + flash d'explosion
+        // = 8 maximum, le plafond du renderer.
+        var fireLights = world.fireLightPositions(limit: 6)
+        // Lueur du chalumeau : la flamme éclaire ce qu'elle coupe.
+        if screen == .playing && actionHeld && currentKind == .torch {
+            let dir = forwardVector(yaw: yaw, pitch: pitch)
+            let glowPos = cameraPos + dir * 1.5
+            let flicker = 1.5 + 0.35 * sin(elapsed * 43)
+            fireLights.append(SIMD4(glowPos.x, glowPos.y, glowPos.z, flicker))
+        }
         if let flash = explosionFlash {
             fireLights.append(SIMD4(flash.pos.x, flash.pos.y, flash.pos.z,
                                     3.2 * flash.timer / 0.28))
@@ -2880,10 +3739,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// géométrie boîte utilise z arrière, d'où le centre local
     /// (x, y, -z) avant application du groupe.
     ///
-    /// Uniformité : tous les outils vivent dans la même enveloppe
-    /// locale (x ±0,17, y ±0,22, z -0,18…0,50), même palette
-    /// acier/encre/blanc/orange, même ancrage écran (NDC) iPhone et iPad,
-    /// échelle compensée par le FOV pour une taille écran cohérente.
+    /// Uniformité : tous les outils occupent exactement la même
+    /// enveloppe locale en largeur et hauteur (x ±0,15, y ±0,22,
+    /// soit 0,30 × 0,44 pour chacun, cube matériau compris), la
+    /// profondeur reste dans z -0,10…0,50 selon la nature de
+    /// l'outil (tube long, charge compacte). Même palette
+    /// acier/encre/blanc/orange, même ancrage écran (NDC) iPhone
+    /// et iPad, échelle compensée par le FOV : changer d'outil ne
+    /// change ni la taille à l'écran ni la place dans le HUD.
+    /// Les détails lisibles sont sur les faces tournées vers la
+    /// caméra (arrière -z, gauche -x, dessus) : écran de la
+    /// charge, manomètre du chalumeau, bande de la masse.
     /// Ancrage bas-droite relevé (NDC x 0,55, y -0,24) et échelle
     /// réduite à 0,70 : au repos, l'outil entier tient au-dessus de
     /// la barre d'outils et à gauche de la colonne action/saut, sur
@@ -2932,8 +3798,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             return m
         }
 
-        let swingPhase: Float = swingTimer > 0
-            ? sin((0.25 - swingTimer) / 0.25 * Float.pi) : 0
+        // Phase du geste en cours, en proportion de sa durée propre
+        // à l'outil (0 = début, 1 = fin). Chaque outil lit cette
+        // phase avec sa courbe : armé puis frappe pour la masse,
+        // plongée de pose pour la charge, etc.
+        let swingT: Float = (swingTimer > 0 && swingDuration > 0)
+            ? clampf(1 - swingTimer / swingDuration, 0, 1) : 0
+        let swinging = swingTimer > 0
         let equipPhase: Float = equipTimer > 0 ? equipTimer / 0.22 : 0
         let recoilPhase: Float = recoilTimer > 0
             ? sin(recoilTimer / 0.28 * Float.pi) : 0
@@ -2943,8 +3814,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // Ancrage écran constant : même position NDC sur iPhone
         // panoramique et iPad 4:3, au lieu d'offsets monde fixes qui
         // déplaçaient l'outil selon l'écran. Distance 0,70 m : la pièce
-        // la plus arrière (z -0,18, échelle comprise, recul maximal)
-        // reste à plus de 0,35 m de l'œil, loin du near plane 0,05 m ;
+        // la plus arrière (z -0,10, échelle comprise, recul maximal)
+        // reste à plus de 0,55 m de l'œil, loin du near plane 0,05 m ;
         // le viewmodel est dessiné en profondeur toujours-visible,
         // donc aucun clipping cassé contre un mur proche.
         let distance: Float = 0.70
@@ -2954,34 +3825,82 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // compensation plafonnée pour ne pas gonfler l'outil, puis
         // réduction commune 0,70 : l'outil reste lisible sans envahir
         // le bas-droite de l'écran.
-        let scale = clampf(tanY / tan(Float(1.25) * 0.5), 0.92, 1.18) * 0.70
+        var scale = clampf(tanY / tan(Float(1.25) * 0.5), 0.92, 1.18) * 0.70
 
         // Animation de GROUPE uniquement : orientation de repos commune
-        // (pointe légèrement vers le centre et vers le bas), puis
-        // swing/recul/équipement/sway appliqués à tout l'outil d'un bloc.
-        var groupPitch: Float = -0.10 - equipPhase * 0.55
+        // (pointe légèrement vers le centre et vers le bas), repos
+        // vivant discret (respiration lente), puis geste/recul/
+        // équipement/sway appliqués à tout l'outil d'un bloc.
+        // L'équipement entre par le bas avec un léger roulis qui se
+        // résorbe : on voit l'outil arriver, il ne poppe pas.
+        let equipEase = equipPhase * equipPhase
+        var groupPitch: Float = -0.10 - equipEase * 0.55
+            + sin(elapsed * 1.7) * 0.008
         var groupYaw: Float = 0.16 + lookSway.x * 1.4
+            + sin(elapsed * 0.9) * 0.008
         var groupRoll: Float = bobX * 1.6 + lookSway.x * 0.8
-        var lift: Float = 0
+            + equipEase * 0.20 + sin(elapsed * 1.3) * 0.010
+        var lift: Float = sin(elapsed * 1.7) * 0.006 - equipEase * 0.30
         var push: Float = 0
         switch currentKind {
         case .sledge:
-            groupPitch += swingPhase * 0.50
-            groupRoll += swingPhase * 0.14
-            push += swingPhase * 0.07
+            if swinging {
+                // Armé (la tête monte et recule), frappe franche
+                // vers le bas-avant, retour en place. La frappe
+                // passe sous le repos : on sent le poids.
+                if swingT < 0.35 {
+                    let k = sin(swingT / 0.35 * Float.pi * 0.5)
+                    groupPitch += k * 0.30
+                    lift += k * 0.025
+                    groupRoll += k * 0.10
+                    push -= k * 0.03
+                } else if swingT < 0.62 {
+                    let k = (swingT - 0.35) / 0.27
+                    let eased = k * k
+                    groupPitch += 0.30 - eased * 0.85
+                    lift += 0.025 * (1 - eased)
+                    groupRoll += 0.10 - eased * 0.22
+                    push += -0.03 + eased * 0.13
+                } else {
+                    let k = (swingT - 0.62) / 0.38
+                    let eased = 1 - (1 - k) * (1 - k)
+                    groupPitch += -0.55 * (1 - eased)
+                    groupRoll += -0.12 * (1 - eased)
+                    push += 0.10 * (1 - eased)
+                }
+            }
         case .torch:
-            groupPitch += swingPhase * 0.10
-            push += swingPhase * 0.03
+            if actionHeld {
+                // Pose tenue : avancée vers le point de coupe et
+                // micro-vibration du jet, sans tremblement de caméra.
+                push += 0.035
+                groupPitch += 0.05 + sin(elapsed * 23) * 0.006
+                groupRoll += sin(elapsed * 31) * 0.008
+            }
         case .charge:
-            groupPitch += swingPhase * 0.35
-            lift += swingPhase * 0.10
+            if swinging {
+                // Plongée de pose : l'outil part vers la surface,
+                // s'y plaque, puis revient à vide.
+                let k = sin(swingT * Float.pi)
+                groupPitch -= k * 0.30
+                lift -= k * 0.03
+                push += k * 0.09
+            }
         case .rocket:
-            groupPitch += recoilPhase * 0.20
-            groupRoll += recoilPhase * 0.05
+            groupPitch += recoilPhase * 0.11
+            groupRoll += recoilPhase * 0.04
+            lift += recoilPhase * 0.02
         case .matConcrete, .matWood, .matBrick, .matGlass:
             groupYaw += 0.22
-            lift += swingPhase * 0.06
-            push += swingPhase * 0.04
+            if swinging {
+                // Pose vive : le cube avance, tourne légèrement
+                // pour montrer sa face, petit pulse d'échelle.
+                let k = sin(swingT * Float.pi)
+                lift += k * 0.05
+                push += k * 0.06
+                groupYaw += k * 0.16
+                scale *= 1 + k * 0.04
+            }
         }
         let groupBasis = cameraBasis
             * rotationY(groupYaw)
@@ -2989,19 +3908,20 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             * rotationZ(groupRoll)
 
         let base = eye
-            + fwd * (distance - recoilPhase * 0.10 + push)
+            + fwd * (distance - recoilPhase * 0.035 + push)
             + right * (0.55 * distance * tanX + bobX - lookSway.x)
-            + up * (-0.24 * distance * tanY + bobY + lookSway.y
-                    - equipPhase * 0.30 + lift)
+            + up * (-0.24 * distance * tanY + bobY + lookSway.y + lift)
 
         // Pièce locale -> monde, par la transform de groupe unique.
         func part(_ x: Float, _ y: Float, _ z: Float,
                    _ sx: Float, _ sy: Float, _ sz: Float,
                    _ color: SIMD4<Float>, emissive: Float = 0,
-                   extraPitch: Float = 0, extraYaw: Float = 0) -> BoxInstance {
+                   extraPitch: Float = 0, extraYaw: Float = 0,
+                   extraRoll: Float = 0) -> BoxInstance {
             let localCenter = SIMD3<Float>(x, y, -z) * scale
             let center = base + groupBasis * localCenter
-            let basis = groupBasis * rotationY(extraYaw) * rotationX(extraPitch)
+            let basis = groupBasis * rotationY(extraYaw)
+                * rotationX(extraPitch) * rotationZ(extraRoll)
             return BoxInstance(center: center,
                                size: SIMD3(sx, sy, sz) * scale,
                                basis: basis,
@@ -3012,101 +3932,2239 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // acier, encre, blanc papier, orange sécurité. Aucune autre
         // teinte (le cube matériau est désaturé vers l'acier, plus bas).
         let steel = SIMD4<Float>(0.541, 0.573, 0.600, 1)
+        let steelLight = SIMD4<Float>(0.725, 0.761, 0.788, 1)
         let darkSteel = SIMD4<Float>(0.165, 0.184, 0.200, 1)
         let ink = SIMD4<Float>(0.043, 0.051, 0.055, 1)
         let paper = SIMD4<Float>(0.957, 0.957, 0.941, 1)
+        let paperDim = SIMD4<Float>(0.780, 0.780, 0.753, 1)
         let grip = ink
         let accent = SIMD4<Float>(1, 0.353, 0, 1)
 
         switch currentKind {
         case .sledge:
-            // Manche en escalier voxel du grip vers la tête, tête
-            // massive à deux faces et bande accent centrale.
+            // Manche en escalier voxel du pommeau vers la tête :
+            // grip encre à anneaux orange, fût acier sombre, coin
+            // de serrage. Tête massive : corps acier, faces
+            // d'impact claires en retrait, plaque de dessus, bande
+            // orange et boulons sur la face caméra.
             return [
-                part(0, -0.14, -0.08, 0.07, 0.18, 0.07, grip),
-                part(0, -0.08, 0.04, 0.055, 0.055, 0.22, darkSteel),
-                part(0, -0.02, 0.20, 0.055, 0.055, 0.22, darkSteel),
-                part(0, 0.04, 0.36, 0.055, 0.055, 0.18, darkSteel),
-                part(0, 0.08, 0.44, 0.26, 0.15, 0.15, paper),
-                part(-0.135, 0.08, 0.44, 0.05, 0.17, 0.17, darkSteel),
-                part(0.135, 0.08, 0.44, 0.05, 0.17, 0.17, darkSteel),
-                part(0, 0.08, 0.44, 0.07, 0.16, 0.16, accent)
+                part(0, -0.20, -0.04, 0.10, 0.04, 0.10, accent),
+                part(0, -0.165, 0.0, 0.065, 0.09, 0.11, grip),
+                part(0, -0.12, 0.08, 0.065, 0.09, 0.11, grip),
+                part(0, -0.142, 0.04, 0.075, 0.025, 0.12, accent),
+                part(0, -0.075, 0.16, 0.06, 0.09, 0.11, grip),
+                part(0, -0.052, 0.20, 0.07, 0.025, 0.12, accent),
+                part(0, -0.03, 0.23, 0.055, 0.09, 0.11, darkSteel),
+                part(0, 0.015, 0.29, 0.055, 0.09, 0.11, darkSteel),
+                part(0, 0.045, 0.33, 0.085, 0.05, 0.06, accent),
+                part(0, 0.06, 0.36, 0.09, 0.08, 0.12, darkSteel),
+                part(0, 0.13, 0.41, 0.26, 0.18, 0.18, steel),
+                part(-0.125, 0.13, 0.41, 0.03, 0.16, 0.16, darkSteel),
+                part(0.125, 0.13, 0.41, 0.03, 0.16, 0.16, darkSteel),
+                part(-0.14, 0.13, 0.41, 0.02, 0.14, 0.14, paperDim),
+                part(0.14, 0.13, 0.41, 0.02, 0.14, 0.14, paperDim),
+                part(0, 0.205, 0.41, 0.18, 0.03, 0.12, darkSteel),
+                part(0, 0.13, 0.315, 0.07, 0.18, 0.01, accent),
+                part(0, 0.175, 0.318, 0.24, 0.015, 0.006, ink),
+                part(0, 0.085, 0.318, 0.24, 0.015, 0.006, ink),
+                part(-0.09, 0.185, 0.312, 0.025, 0.025, 0.012, paper),
+                part(0.09, 0.185, 0.312, 0.025, 0.025, 0.012, paper),
+                part(-0.09, 0.075, 0.312, 0.025, 0.025, 0.012, paper),
+                part(0.09, 0.075, 0.312, 0.025, 0.025, 0.012, paper)
             ]
         case .torch:
-            // Bouteille acier à bande orange, col, lance droite, buse ;
-            // flamme orange/blanc quand on coupe, veilleuse sinon.
+            // Bouteille acier à bandes, manomètre et étiquette sur
+            // la face caméra, épaule en escalier, robinet en croix
+            // orange, tuyau en cubes du robinet à la poignée,
+            // gâchette, lance et buse en escalier. Flamme en trois
+            // couches quand on coupe, veilleuse sinon.
             var parts = [
-                part(0.04, -0.14, -0.06, 0.07, 0.18, 0.07, grip),
-                part(-0.06, -0.06, 0.02, 0.12, 0.30, 0.12, steel),
-                part(-0.06, -0.06, 0.02, 0.13, 0.05, 0.13, accent),
-                part(-0.06, 0.12, 0.02, 0.06, 0.07, 0.06, darkSteel),
-                part(-0.02, 0.10, 0.16, 0.05, 0.05, 0.24, darkSteel),
-                part(0, 0.10, 0.34, 0.045, 0.045, 0.20, steel),
-                part(0, 0.10, 0.46, 0.07, 0.07, 0.08, darkSteel)
+                part(-0.08, -0.07, 0.02, 0.13, 0.30, 0.13, steel),
+                part(-0.08, -0.16, 0.02, 0.14, 0.035, 0.14, darkSteel),
+                part(-0.08, -0.02, 0.02, 0.14, 0.04, 0.14, accent),
+                part(-0.08, 0.045, 0.02, 0.14, 0.03, 0.14, darkSteel),
+                part(-0.08, 0.105, 0.02, 0.10, 0.05, 0.10, steelLight),
+                part(-0.08, 0.145, 0.02, 0.06, 0.04, 0.06, darkSteel),
+                part(-0.08, 0.185, 0.02, 0.13, 0.025, 0.035, accent),
+                part(-0.08, 0.185, 0.02, 0.035, 0.025, 0.13, accent),
+                part(-0.08, 0.21, 0.02, 0.04, 0.02, 0.04, ink),
+                part(-0.08, 0.02, -0.052, 0.07, 0.07, 0.012, paper),
+                part(-0.08, 0.02, -0.06, 0.012, 0.05, 0.006, accent,
+                     extraRoll: 0.6),
+                part(-0.08, -0.10, -0.05, 0.09, 0.06, 0.01, paper),
+                part(-0.08, -0.085, -0.057, 0.09, 0.015, 0.005, accent),
+                part(-0.08, -0.115, -0.057, 0.06, 0.012, 0.005, ink),
+                part(-0.02, 0.16, 0.04, 0.035, 0.035, 0.035, ink),
+                part(0.02, 0.13, 0.04, 0.035, 0.035, 0.035, ink),
+                part(0.05, 0.08, 0.08, 0.035, 0.035, 0.035, ink),
+                part(0.075, -0.16, 0.02, 0.06, 0.10, 0.09, grip),
+                part(0.07, -0.08, 0.09, 0.06, 0.10, 0.09, grip),
+                part(0.065, 0.0, 0.15, 0.06, 0.10, 0.09, grip),
+                part(0.075, -0.205, 0.0, 0.09, 0.03, 0.09, darkSteel),
+                part(0.125, -0.02, 0.10, 0.05, 0.04, 0.04, darkSteel),
+                part(0.04, -0.03, 0.11, 0.02, 0.07, 0.03, accent),
+                part(0.05, 0.05, 0.16, 0.045, 0.045, 0.14, darkSteel),
+                part(0.035, 0.075, 0.27, 0.04, 0.04, 0.12, steel),
+                part(0.02, 0.09, 0.345, 0.065, 0.065, 0.05, darkSteel),
+                part(0.015, 0.09, 0.385, 0.045, 0.045, 0.04, ink),
+                part(0.015, 0.09, 0.41, 0.025, 0.025, 0.02, accent,
+                     emissive: 1.2)
             ]
             if actionHeld {
-                let flicker = 0.9 + 0.25 * sin(elapsed * 47)
-                parts.append(part(0, 0.10, 0.60, 0.10, 0.10, 0.26 * flicker,
-                                  SIMD4(1, 0.353, 0, 0.80), emissive: 1.8))
-                parts.append(part(0, 0.10, 0.55, 0.06, 0.06, 0.18 * flicker,
-                                  SIMD4(0.957, 0.957, 0.941, 0.90), emissive: 2.2))
+                let flicker = 0.9 + 0.18 * sin(elapsed * 47)
+                let tongue = sin(elapsed * 37) * 0.10
+                parts.append(part(0.015, 0.09, 0.455, 0.09, 0.09,
+                                  0.10 * flicker,
+                                  SIMD4(1, 0.353, 0, 0.75), emissive: 1.8))
+                parts.append(part(0.015, 0.09, 0.44, 0.055, 0.055,
+                                  0.09 * flicker,
+                                  SIMD4(0.957, 0.957, 0.941, 0.90),
+                                  emissive: 2.2))
+                parts.append(part(-0.02, 0.115, 0.44, 0.035, 0.035,
+                                  0.08 * flicker,
+                                  SIMD4(1, 0.353, 0, 0.60), emissive: 1.6,
+                                  extraRoll: tongue))
+                parts.append(part(0.05, 0.065, 0.44, 0.035, 0.035,
+                                  0.08 * flicker,
+                                  SIMD4(1, 0.353, 0, 0.60), emissive: 1.6,
+                                  extraRoll: -tongue))
             } else {
-                parts.append(part(0, 0.10, 0.52, 0.035, 0.035, 0.06,
+                parts.append(part(0.015, 0.09, 0.435, 0.03, 0.03, 0.05,
                                   SIMD4(1, 0.353, 0, 0.9), emissive: 1.4))
             }
             return parts
         case .charge:
-            // Pain d'explosif sanglé, écran minuteur clignotant, antenne.
+            // Trois pains sanglés, plaques latérales, écran
+            // minuteur sur la face caméra (chiffres orange qui
+            // clignotent), LED, bouton, poignée de transport,
+            // antenne courte, fils vers les capuchons.
             let blink: Float = sin(elapsed * 6) > 0 ? 1.6 : 0.3
             return [
-                part(0, -0.16, 0.02, 0.16, 0.06, 0.16, grip),
-                part(0, 0.02, 0.14, 0.26, 0.20, 0.26, ink),
-                part(0, 0.02, 0.14, 0.28, 0.05, 0.28, accent),
-                part(0, 0.02, 0.14, 0.05, 0.22, 0.28, darkSteel),
-                part(0.03, 0.06, 0.285, 0.12, 0.07, 0.03,
+                part(0, -0.195, 0.10, 0.20, 0.05, 0.18, grip),
+                part(0, -0.02, 0.14, 0.26, 0.30, 0.24, ink),
+                part(-0.14, -0.02, 0.14, 0.02, 0.24, 0.20, steel),
+                part(0.14, -0.02, 0.14, 0.02, 0.24, 0.20, steel),
+                part(-0.045, -0.02, 0.015, 0.012, 0.28, 0.01, paperDim),
+                part(0.045, -0.02, 0.015, 0.012, 0.28, 0.01, paperDim),
+                part(0, -0.10, 0.14, 0.28, 0.045, 0.26, accent),
+                part(0, -0.02, 0.14, 0.05, 0.32, 0.26, darkSteel),
+                part(-0.085, 0.145, 0.14, 0.075, 0.03, 0.20, darkSteel),
+                part(0, 0.145, 0.14, 0.075, 0.03, 0.20, darkSteel),
+                part(0.085, 0.145, 0.14, 0.075, 0.03, 0.20, darkSteel),
+                part(0, 0.06, 0.008, 0.17, 0.10, 0.016, ink),
+                part(0, 0.06, 0.0, 0.15, 0.085, 0.01, paper),
+                part(-0.045, 0.06, -0.008, 0.025, 0.05, 0.006,
                      accent, emissive: blink),
-                part(-0.08, 0.20, 0.04, 0.02, 0.16, 0.02, darkSteel),
-                part(-0.08, 0.29, 0.04, 0.045, 0.045, 0.045,
-                     accent, emissive: blink)
+                part(0, 0.06, -0.008, 0.025, 0.05, 0.006,
+                     accent, emissive: blink),
+                part(0.045, 0.06, -0.008, 0.025, 0.05, 0.006,
+                     accent, emissive: blink),
+                part(-0.09, -0.02, 0.005, 0.03, 0.03, 0.02,
+                     accent, emissive: blink),
+                part(0.09, -0.02, 0.005, 0.035, 0.035, 0.02, paper),
+                part(-0.09, 0.175, 0.14, 0.03, 0.04, 0.04, darkSteel),
+                part(0.09, 0.175, 0.14, 0.03, 0.04, 0.04, darkSteel),
+                part(0, 0.205, 0.14, 0.21, 0.03, 0.045, grip),
+                part(0.11, 0.185, 0.05, 0.015, 0.05, 0.015, darkSteel),
+                part(0.11, 0.20, 0.05, 0.035, 0.035, 0.035,
+                     accent, emissive: blink),
+                part(-0.06, 0.125, 0.06, 0.02, 0.02, 0.02, accent),
+                part(0.06, 0.125, 0.06, 0.02, 0.02, 0.02, accent),
+                part(0, -0.02, 0.275, 0.20, 0.22, 0.03, darkSteel)
             ]
         case .rocket:
-            // Tube épaule dans la même enveloppe que les autres outils :
-            // bouche, anneaux, ogive, viseur, deux poignées.
+            // Tube octogonal voxel (âme + dalles haut/bas/côtés) :
+            // bouche renforcée, ogive orange en escalier visible
+            // dans la bouche, anneaux, évent arrière, viseur à
+            // lentille orange, rail latéral à chevrons côté
+            // caméra, boîtier batterie, deux poignées, gâchette.
             return [
-                part(0, 0.04, 0.16, 0.17, 0.17, 0.68, steel),
-                part(0, 0.04, 0.46, 0.21, 0.21, 0.09, darkSteel),
-                part(0, 0.04, -0.14, 0.20, 0.20, 0.10, darkSteel),
-                part(0, 0.04, 0.10, 0.19, 0.19, 0.06, accent),
-                part(0, 0.04, 0.55, 0.11, 0.11, 0.12, accent, emissive: 0.25),
-                part(-0.06, 0.16, 0.28, 0.04, 0.09, 0.16, darkSteel),
-                part(-0.06, 0.21, 0.35, 0.03, 0.04, 0.03,
-                     accent, emissive: 0.9),
-                part(0, -0.12, 0.02, 0.06, 0.16, 0.06, grip),
-                part(0, -0.11, 0.36, 0.055, 0.14, 0.055, grip)
+                part(0, 0.05, 0.20, 0.18, 0.18, 0.56, steel),
+                part(0, 0.145, 0.20, 0.12, 0.03, 0.52, steelLight),
+                part(0, -0.045, 0.20, 0.12, 0.03, 0.52, darkSteel),
+                part(-0.095, 0.05, 0.20, 0.03, 0.12, 0.52, steel),
+                part(0.095, 0.05, 0.20, 0.03, 0.12, 0.52, steel),
+                part(0, 0.05, 0.44, 0.24, 0.24, 0.08, darkSteel),
+                part(0, 0.05, 0.485, 0.16, 0.16, 0.03, ink),
+                part(0, 0.05, 0.44, 0.13, 0.13, 0.06, accent,
+                     emissive: 0.2),
+                part(0, 0.05, 0.48, 0.07, 0.07, 0.04, accent,
+                     emissive: 0.35),
+                part(0, 0.05, -0.07, 0.20, 0.20, 0.06, darkSteel),
+                part(0, 0.05, -0.09, 0.13, 0.13, 0.02, ink),
+                part(0, 0.05, 0.12, 0.21, 0.21, 0.05, accent),
+                part(0, 0.05, 0.28, 0.205, 0.205, 0.03, paper),
+                part(0, 0.05, 0.02, 0.21, 0.21, 0.04, darkSteel),
+                part(-0.07, 0.185, 0.24, 0.035, 0.05, 0.035, darkSteel),
+                part(-0.07, 0.205, 0.28, 0.05, 0.03, 0.14, ink),
+                part(-0.07, 0.205, 0.205, 0.03, 0.02, 0.01, accent,
+                     emissive: 0.9),
+                part(-0.14, 0.02, 0.20, 0.02, 0.06, 0.34, darkSteel),
+                part(-0.147, 0.02, 0.12, 0.006, 0.035, 0.05, paper),
+                part(-0.147, 0.02, 0.20, 0.006, 0.035, 0.05, accent),
+                part(-0.147, 0.02, 0.28, 0.006, 0.035, 0.05, paper),
+                part(0.14, 0.02, 0.12, 0.02, 0.10, 0.18, darkSteel),
+                part(0.147, 0.02, 0.12, 0.006, 0.03, 0.03, accent,
+                     emissive: 0.6),
+                part(0, -0.13, 0.30, 0.06, 0.14, 0.07, grip),
+                part(0, -0.21, 0.30, 0.09, 0.02, 0.09, ink),
+                part(0, -0.12, 0.04, 0.06, 0.13, 0.06, grip),
+                part(0, -0.06, 0.09, 0.02, 0.05, 0.02, accent),
+                part(0, -0.085, 0.07, 0.015, 0.015, 0.07, darkSteel)
             ]
         case .matConcrete, .matWood, .matBrick, .matGlass:
-            // Cube matériau tenu en main, arêtes soulignées par des
-            // liserés solidaires du même groupe.
+            // Cube matériau tenu en main : âme teintée, cadre
+            // d'arêtes encre comme un cube de plan, motif propre
+            // au matériau sur la face caméra, paume et manchette
+            // orange dessous. Même enveloppe que les outils.
             let material = currentKind.material ?? Mat.concrete
-            // Couleur matière désaturée à 65 % vers l'acier du plan :
-            // la teinte reste reconnaissable, la DA tient. Faces
-            // papier et liseré orange solidaires du même groupe rigide.
+            // Couleur matière désaturée vers l'acier du plan :
+            // la teinte reste reconnaissable, la DA tient.
             let raw = Mat.color(material)
             var c = raw
-            c.x = raw.x * 0.35 + steel.x * 0.65
-            c.y = raw.y * 0.35 + steel.y * 0.65
-            c.z = raw.z * 0.35 + steel.z * 0.65
+            c.x = raw.x * 0.55 + steel.x * 0.45
+            c.y = raw.y * 0.55 + steel.y * 0.45
+            c.z = raw.z * 0.55 + steel.z * 0.45
+            if currentKind == .matGlass { c.w = 0.55 }
+            var light = c
+            light.x = min(1, c.x * 1.18 + 0.06)
+            light.y = min(1, c.y * 1.18 + 0.06)
+            light.z = min(1, c.z * 1.18 + 0.06)
             var parts = [
-                part(0, -0.16, 0.06, 0.14, 0.06, 0.14, grip),
-                part(0, 0.02, 0.16, 0.27, 0.27, 0.27, c, emissive: 0.05),
-                part(0, 0.165, 0.16, 0.28, 0.03, 0.28, paper, emissive: 0.08),
-                part(0, 0.02, 0.30, 0.28, 0.28, 0.02, paper, emissive: 0.05),
-                part(0, -0.125, 0.16, 0.28, 0.03, 0.28, accent, emissive: 0.05)
+                part(0, 0.07, 0.18, 0.29, 0.29, 0.29, c, emissive: 0.05),
+                part(0, 0.212, 0.18, 0.24, 0.016, 0.24, light,
+                     emissive: 0.08),
+                part(-0.1375, 0.07, 0.045, 0.025, 0.30, 0.025, ink),
+                part(0.1375, 0.07, 0.045, 0.025, 0.30, 0.025, ink),
+                part(-0.1375, 0.07, 0.315, 0.025, 0.30, 0.025, ink),
+                part(0.1375, 0.07, 0.315, 0.025, 0.30, 0.025, ink),
+                part(0, 0.205, 0.045, 0.30, 0.025, 0.025, ink),
+                part(0, -0.065, 0.045, 0.30, 0.025, 0.025, ink),
+                part(-0.1375, 0.205, 0.18, 0.025, 0.025, 0.29, ink),
+                part(0.1375, 0.205, 0.18, 0.025, 0.025, 0.29, ink),
+                part(0, -0.13, 0.14, 0.20, 0.05, 0.20, grip),
+                part(-0.07, -0.115, 0.26, 0.045, 0.04, 0.06, grip),
+                part(0, -0.115, 0.26, 0.045, 0.04, 0.06, grip),
+                part(0.07, -0.115, 0.26, 0.045, 0.04, 0.06, grip),
+                part(0, -0.19, 0.02, 0.13, 0.06, 0.16, ink),
+                part(0, -0.185, -0.04, 0.15, 0.07, 0.04, accent)
             ]
-            if currentKind == .matBrick {
-                parts.append(part(0, 0.02, 0.16, 0.28, 0.035, 0.28, paper))
+            // Motif de la face caméra (z arrière du cube : 0,035).
+            switch currentKind {
+            case .matConcrete:
+                parts.append(part(-0.07, 0.14, 0.03, 0.03, 0.03, 0.01, paper))
+                parts.append(part(0.06, 0.10, 0.03, 0.025, 0.025, 0.01, ink))
+                parts.append(part(-0.04, 0.0, 0.03, 0.025, 0.025, 0.01, ink))
+                parts.append(part(0.08, -0.01, 0.03, 0.03, 0.03, 0.01, paper))
+                parts.append(part(0, 0.07, 0.028, 0.05, 0.012, 0.012, accent))
+                parts.append(part(0, 0.07, 0.028, 0.012, 0.05, 0.012, accent))
+            case .matWood:
+                parts.append(part(0, 0.155, 0.03, 0.26, 0.02, 0.01, darkSteel))
+                parts.append(part(0, 0.07, 0.03, 0.26, 0.02, 0.01, accent))
+                parts.append(part(0, -0.015, 0.03, 0.26, 0.02, 0.01, darkSteel))
+                parts.append(part(0.05, 0.11, 0.028, 0.04, 0.04, 0.012, ink))
+            case .matBrick:
+                parts.append(part(0, 0.12, 0.03, 0.26, 0.018, 0.01, paper))
+                parts.append(part(0, 0.02, 0.03, 0.26, 0.018, 0.01, paper))
+                parts.append(part(0, 0.17, 0.03, 0.018, 0.09, 0.01, paper))
+                parts.append(part(-0.07, 0.07, 0.03, 0.018, 0.09, 0.01, paper))
+                parts.append(part(0.07, 0.07, 0.03, 0.018, 0.09, 0.01, paper))
+                parts.append(part(0, -0.03, 0.03, 0.018, 0.09, 0.01, paper))
+            default: // verre : reflets diagonaux + cadre intérieur
+                parts.append(part(-0.03, 0.07, 0.03, 0.035, 0.24, 0.01,
+                                  paper, emissive: 0.25, extraRoll: 0.5))
+                parts.append(part(0.07, 0.07, 0.03, 0.02, 0.18, 0.01,
+                                  paper, emissive: 0.2, extraRoll: 0.5))
+                parts.append(part(0, 0.07, 0.032, 0.20, 0.012, 0.008, accent))
             }
             return parts
         }
     }
+    // MARK: - Créateur de map : liste des maps
+
+    private var mapListEntries: [MapListEntry] = []
+
+    private func buildMapList() {
+        mapListView = makeOverlay()
+        let stack = centeredPanel(in: mapListView, width: 820,
+                                  ref: "Réf. 05 — Créateur")
+        stack.spacing = 7
+        stack.addArrangedSubview(makeLabel("Créateur de map", size: 24,
+                                           weight: .black,
+                                           color: PlanPalette.paper,
+                                           align: .left))
+        mapCountLabel = makeLabel("", size: 11, weight: .bold,
+                                  color: PlanPalette.orange, align: .left)
+        stack.addArrangedSubview(mapCountLabel)
+        let createRow = UIStackView()
+        createRow.axis = .horizontal
+        createRow.spacing = 8
+        createRow.distribution = .fillEqually
+        let empty = makeButton("+ Terrain vide 36 x 32 m", size: 14,
+                               primary: true, align: .left)
+        empty.addTarget(self, action: #selector(createEmptyMapTapped),
+                        for: .touchUpInside)
+        let domain = makeButton("+ Copie du domaine", size: 14, align: .left, minHeight: 38)
+        domain.addTarget(self, action: #selector(createDomainMapTapped),
+                         for: .touchUpInside)
+        createRow.addArrangedSubview(empty)
+        createRow.addArrangedSubview(domain)
+        stack.addArrangedSubview(createRow)
+
+        let scroll = UIScrollView()
+        scroll.alwaysBounceVertical = true
+        scroll.heightAnchor.constraint(
+            equalToConstant: 148 * uiScale).isActive = true
+        mapListStack = UIStackView()
+        mapListStack.axis = .vertical
+        mapListStack.spacing = 7
+        mapListStack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(mapListStack)
+        NSLayoutConstraint.activate([
+            mapListStack.leadingAnchor.constraint(
+                equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            mapListStack.trailingAnchor.constraint(
+                equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            mapListStack.topAnchor.constraint(
+                equalTo: scroll.contentLayoutGuide.topAnchor),
+            mapListStack.bottomAnchor.constraint(
+                equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            mapListStack.widthAnchor.constraint(
+                equalTo: scroll.frameLayoutGuide.widthAnchor)
+        ])
+        stack.addArrangedSubview(scroll)
+        let back = makeButton("← Retour", size: 15, align: .left)
+        back.addTarget(self, action: #selector(backToMenu),
+                       for: .touchUpInside)
+        stack.addArrangedSubview(back)
+    }
+
+    private func refreshMapList() {
+        mapListEntries = MapStore.list()
+        mapCountLabel.text = planText(
+            "\(mapListEntries.count) / \(MapStore.maxMaps) maps"
+            + "  |  terrain vide ou copie du domaine, puis tester")
+        for sub in mapListStack.arrangedSubviews {
+            mapListStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        if mapListEntries.isEmpty {
+            mapListStack.addArrangedSubview(makeLabel(
+                "Aucune map pour l'instant.\n"
+                + "Crée un terrain vide pour construire de zéro, "
+                + "ou copie le domaine pour le remanier.",
+                size: 12, weight: .medium,
+                color: PlanPalette.paper.withAlphaComponent(0.85),
+                align: .left))
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "fr_FR")
+        formatter.dateStyle = .short
+        formatter.timeStyle = .short
+        for (i, entry) in mapListEntries.enumerated() {
+            let meta = entry.meta
+            let row = UIStackView()
+            row.axis = .horizontal
+            row.spacing = 6
+            row.alignment = .fill
+            let source = meta.source == "vide"
+                ? "Terrain \(Int(meta.bounds.widthMeters)) x "
+                    + "\(Int(meta.bounds.depthMeters)) m"
+                : "Copie du domaine"
+            let date = formatter.string(
+                from: Date(timeIntervalSince1970: meta.modifiedAt))
+            let kb = max(1, entry.fileSize / 1024)
+            let info = makeLabel(
+                "\(meta.name)\n\(source)  |  \(meta.loot.count) butin(s), "
+                + "\(meta.cameras.count) caméra(s), \(meta.panels.count) "
+                + "panneau(x)  |  \(date)  |  \(kb) Ko",
+                size: 11, weight: .semibold, align: .left)
+            row.addArrangedSubview(info)
+            let actions: [(String, Selector, Bool)] = [
+                ("Ouvrir", #selector(openMapTapped(_:)), true),
+                ("Renommer", #selector(renameMapTapped(_:)), false),
+                ("Dupliquer", #selector(duplicateMapTapped(_:)), false),
+                ("Supprimer", #selector(deleteMapTapped(_:)), false),
+            ]
+            for (title, selector, primary) in actions {
+                let b = makeButton(title, size: 11, primary: primary,
+                                   marker: false)
+                b.tag = i
+                b.widthAnchor.constraint(
+                    equalToConstant: 92 * uiScale).isActive = true
+                b.addTarget(self, action: selector, for: .touchUpInside)
+                row.addArrangedSubview(b)
+            }
+            mapListStack.addArrangedSubview(row)
+        }
+    }
+
+    private func uniqueMapName(base: String) -> String {
+        let names = Set(MapStore.list().map { $0.meta.name })
+        if !names.contains(base) { return base }
+        var n = 2
+        while names.contains("\(base) \(n)") { n += 1 }
+        return "\(base) \(n)"
+    }
+
+    @objc private func createEmptyMapTapped() {
+        createMap(source: "vide")
+    }
+
+    @objc private func createDomainMapTapped() {
+        createMap(source: "domaine")
+    }
+
+    private func createMap(source: String) {
+        guard MapStore.list().count < MapStore.maxMaps else {
+            toast("Maximum \(MapStore.maxMaps) maps — supprimes-en une")
+            return
+        }
+        sound.play("click", volume: 0.7)
+        let now = Date().timeIntervalSince1970
+        var meta = CustomMapMeta(
+            id: UUID().uuidString,
+            name: uniqueMapName(base: "Ma map"),
+            createdAt: now, modifiedAt: now, source: source,
+            bounds: source == "vide" ? .emptyPlot : .full,
+            spawn: Vec3Data(SIMD3(0, 0.5, 0)), spawnYaw: 0,
+            escape: Vec3Data(SIMD3(0, 0.5, 0)),
+            requiredLoot: source == "vide" ? 1 : 3,
+            timeLimit: 90, daylight: 1,
+            loot: [], cameras: [], panels: [])
+        if source == "vide" {
+            world.buildEmptyPlot(bounds: meta.bounds)
+            // Un butin de départ au centre : la map est testable tout
+            // de suite, le joueur construit autour.
+            let center = meta.bounds.centerMeters
+            world.loot = [LootItem(pos: center + SIMD3(0, 0.85, 0),
+                                   name: "Butin 1", value: 1000)]
+        } else {
+            world.buildVilla(variant: 0)
+        }
+        meta.spawn = Vec3Data(world.spawn)
+        meta.escape = Vec3Data(world.escapeCenter)
+        currentMapMeta = meta
+        syncMetaFromWorld(touchModified: false)
+        editorDirty = true
+        saveCurrentMap(showToast: false)
+        enterEditor()
+        toast(source == "vide"
+              ? "Terrain vide — construis, puis MENU pour tester"
+              : "Copie du domaine — remanie, puis MENU pour tester")
+    }
+
+    @objc private func openMapTapped(_ sender: UIButton) {
+        guard mapListEntries.indices.contains(sender.tag) else { return }
+        let entry = mapListEntries[sender.tag]
+        guard let data = try? Data(contentsOf: entry.url),
+              decodeMapData(data) else {
+            toast("Map illisible")
+            return
+        }
+        sound.play("click", volume: 0.7)
+        enterEditor()
+    }
+
+    @objc private func renameMapTapped(_ sender: UIButton) {
+        guard mapListEntries.indices.contains(sender.tag) else { return }
+        let entry = mapListEntries[sender.tag]
+        let alert = UIAlertController(title: "Renommer la map",
+                                      message: nil,
+                                      preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = entry.meta.name
+            field.autocapitalizationType = .sentences
+        }
+        alert.addAction(UIAlertAction(title: "Annuler", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Renommer", style: .default) {
+            [weak self] _ in
+            guard let self = self,
+                  let name = alert.textFields?.first?.text?
+                    .trimmingCharacters(in: .whitespaces),
+                  !name.isEmpty,
+                  let loaded = MapStore.load(url: entry.url) else { return }
+            var meta = loaded.meta
+            meta.name = String(name.prefix(40))
+            meta.modifiedAt = Date().timeIntervalSince1970
+            if MapStore.save(meta: meta, gridData: loaded.gridData) {
+                self.refreshMapList()
+            } else {
+                self.toast("Échec du renommage")
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    @objc private func duplicateMapTapped(_ sender: UIButton) {
+        guard mapListEntries.indices.contains(sender.tag) else { return }
+        guard MapStore.list().count < MapStore.maxMaps else {
+            toast("Maximum \(MapStore.maxMaps) maps — supprimes-en une")
+            return
+        }
+        let entry = mapListEntries[sender.tag]
+        guard let loaded = MapStore.load(url: entry.url) else {
+            toast("Map illisible")
+            return
+        }
+        var meta = loaded.meta
+        meta.id = UUID().uuidString
+        meta.name = uniqueMapName(base: "\(meta.name) copie")
+        let now = Date().timeIntervalSince1970
+        meta.createdAt = now
+        meta.modifiedAt = now
+        if MapStore.save(meta: meta, gridData: loaded.gridData) {
+            sound.play("success", volume: 0.6)
+            refreshMapList()
+        } else {
+            toast("Échec de la duplication")
+        }
+    }
+
+    @objc private func deleteMapTapped(_ sender: UIButton) {
+        guard mapListEntries.indices.contains(sender.tag) else { return }
+        let entry = mapListEntries[sender.tag]
+        let alert = UIAlertController(
+            title: "Supprimer « \(entry.meta.name) » ?",
+            message: "La map et ses objets seront perdus définitivement.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Annuler", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Supprimer",
+                                      style: .destructive) { [weak self] _ in
+            guard let self = self else { return }
+            if MapStore.delete(url: entry.url) {
+                if self.currentMapMeta?.id == entry.meta.id {
+                    self.currentMapMeta = nil
+                }
+                self.refreshMapList()
+            } else {
+                self.toast("Échec de la suppression")
+            }
+        })
+        present(alert, animated: true)
+    }
+
+    // MARK: - Créateur de map : données
+
+    /// Recopie l'état vivant du monde (objets, spawn, fuite) dans les
+    /// métadonnées courantes, avant validation/sauvegarde.
+    private func syncMetaFromWorld(touchModified: Bool) {
+        guard var meta = currentMapMeta else { return }
+        meta.spawn = Vec3Data(world.spawn)
+        meta.escape = Vec3Data(world.escapeCenter)
+        meta.loot = world.loot.map {
+            LootData(pos: Vec3Data($0.pos), name: $0.name, value: $0.value)
+        }
+        meta.cameras = world.cameras.map {
+            CameraData(pos: Vec3Data($0.pos), baseYaw: $0.baseYaw,
+                       phase: $0.phase)
+        }
+        meta.panels = world.alarmPanels.map {
+            PanelData(pos: Vec3Data($0.pos), yaw: $0.yaw)
+        }
+        // Portes placées uniquement : celles du domaine copié sont
+        // reconstruites depuis la grille, pas persistées.
+        meta.doors = world.doors.filter { $0.isCustom }
+            .map { DoorData(door: $0) }
+        if touchModified {
+            meta.modifiedAt = Date().timeIntervalSince1970
+        }
+        currentMapMeta = meta
+    }
+
+    private func applyMetaToWorld(_ meta: CustomMapMeta) {
+        world.loot = meta.loot.map {
+            LootItem(pos: $0.pos.simd, name: $0.name, value: $0.value)
+        }
+        world.cameras = meta.cameras.map {
+            CameraUnit(pos: $0.pos.simd, baseYaw: $0.baseYaw,
+                       phase: $0.phase)
+        }
+        world.alarmPanels = meta.panels.map {
+            AlarmPanel(pos: $0.pos.simd, yaw: $0.yaw)
+        }
+        // Portes : domaine copié = portes du domaine reconstruites
+        // depuis la grille + portes placées ; terrain vide = portes
+        // placées seulement (aucune porte fantôme du domaine).
+        let customDoors = (meta.doors ?? []).compactMap { $0.door }
+        world.reconstructDoorsFromGrid(
+            includeEstate: meta.source != "vide", custom: customDoors)
+        world.setSpawn(meta.spawn.simd)
+        world.setEscapeCenter(meta.escape.simd)
+    }
+
+    @discardableResult
+    private func decodeMapData(_ data: Data) -> Bool {
+        guard let decoded = MapStore.decode(data) else { return false }
+        guard world.decodeSave(decoded.gridData) else { return false }
+        currentMapMeta = decoded.meta
+        applyMetaToWorld(decoded.meta)
+        daylight = decoded.meta.daylight
+        editorDirty = false
+        return true
+    }
+
+    private func encodeCurrentMapData() -> Data? {
+        syncMetaFromWorld(touchModified: false)
+        guard let meta = currentMapMeta else { return nil }
+        return MapStore.encode(meta: meta, gridData: world.encodeSave())
+    }
+
+    @discardableResult
+    private func saveCurrentMap(showToast: Bool) -> Bool {
+        syncMetaFromWorld(touchModified: true)
+        guard let meta = currentMapMeta else { return false }
+        let ok = MapStore.save(meta: meta, gridData: world.encodeSave())
+        if ok {
+            editorDirty = false
+            editorAutosaveTimer = 0
+            if showToast {
+                sound.play("success", volume: 0.6)
+                toast("Map « \(meta.name) » sauvegardée")
+            }
+        } else if showToast {
+            toast("Échec de la sauvegarde")
+        }
+        refreshEditorStatus()
+        return ok
+    }
+
+    private func currentValidation() -> MapValidation? {
+        syncMetaFromWorld(touchModified: false)
+        guard let meta = currentMapMeta else { return nil }
+        return MapValidator.validate(meta: meta, world: world)
+    }
+
+    // MARK: - Créateur de map : interface d'édition
+
+    private func editorBar() -> UIView {
+        let bar = UIView()
+        bar.backgroundColor = PlanPalette.ink.withAlphaComponent(0.90)
+        bar.layer.cornerRadius = 0
+        bar.layer.borderWidth = 1
+        bar.layer.borderColor = PlanPalette.line.cgColor
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bar)
+        editorElements.append(bar)
+        return bar
+    }
+
+    private func editorButton(_ title: String, size: CGFloat = 12,
+                              primary: Bool = false) -> PlanButton {
+        let b = makeButton(title, size: size, primary: primary,
+                           marker: false, scale: hudScale, minHeight: 34)
+        b.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2,
+                                           right: 6)
+        return b
+    }
+
+    private func buildEditor() {
+        // Barre du haut : statut à gauche, outils au centre,
+        // annuler/rétablir/menu à droite.
+        editorTopBar = editorBar()
+        editorStatusLabel = makeLabel("", size: 10, weight: .bold,
+                                      color: PlanPalette.paper,
+                                      align: .left, scale: hudScale)
+        editorStatusLabel.numberOfLines = 2
+        editorStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        editorTopBar.addSubview(editorStatusLabel)
+        let toolStack = UIStackView()
+        toolStack.axis = .horizontal
+        toolStack.spacing = 5
+        toolStack.distribution = .fillEqually
+        toolStack.translatesAutoresizingMaskIntoConstraints = false
+        editorTopBar.addSubview(toolStack)
+        let toolNames = ["Construire", "Détruire", "Peindre", "Objets"]
+        editorToolButtons = []
+        for (i, name) in toolNames.enumerated() {
+            let b = editorButton(name, size: 11)
+            b.tag = i
+            b.addTarget(self, action: #selector(editorToolTapped(_:)),
+                        for: .touchUpInside)
+            toolStack.addArrangedSubview(b)
+            editorToolButtons.append(b)
+        }
+        let rightStack = UIStackView()
+        rightStack.axis = .horizontal
+        rightStack.spacing = 5
+        rightStack.translatesAutoresizingMaskIntoConstraints = false
+        editorTopBar.addSubview(rightStack)
+        editorUndoButton = editorButton("↩", size: 13)
+        editorUndoButton.accessibilityLabel = "Annuler"
+        editorUndoButton.addTarget(self,
+                                   action: #selector(editorUndoTapped),
+                                   for: .touchUpInside)
+        editorRedoButton = editorButton("↪", size: 11)
+        editorRedoButton.accessibilityLabel = "Rétablir"
+        editorRedoButton.addTarget(self,
+                                   action: #selector(editorRedoTapped),
+                                   for: .touchUpInside)
+        let menuButton = editorButton("Menu", size: 12, primary: true)
+        menuButton.addTarget(self, action: #selector(editorMenuTapped),
+                             for: .touchUpInside)
+        rightStack.addArrangedSubview(editorUndoButton)
+        rightStack.addArrangedSubview(editorRedoButton)
+        rightStack.addArrangedSubview(menuButton)
+        NSLayoutConstraint.activate([
+            editorTopBar.leadingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            editorTopBar.trailingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            editorTopBar.topAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            editorTopBar.heightAnchor.constraint(
+                equalToConstant: 50 * hudScale),
+            editorStatusLabel.leadingAnchor.constraint(
+                equalTo: editorTopBar.leadingAnchor, constant: 10),
+            editorStatusLabel.centerYAnchor.constraint(
+                equalTo: editorTopBar.centerYAnchor),
+            editorStatusLabel.widthAnchor.constraint(
+                equalToConstant: 168 * hudScale),
+            toolStack.leadingAnchor.constraint(
+                equalTo: editorStatusLabel.trailingAnchor, constant: 8),
+            toolStack.centerYAnchor.constraint(
+                equalTo: editorTopBar.centerYAnchor),
+            toolStack.heightAnchor.constraint(
+                equalToConstant: 40 * hudScale),
+            rightStack.leadingAnchor.constraint(
+                equalTo: toolStack.trailingAnchor, constant: 8),
+            rightStack.trailingAnchor.constraint(
+                equalTo: editorTopBar.trailingAnchor, constant: -8),
+            rightStack.centerYAnchor.constraint(
+                equalTo: editorTopBar.centerYAnchor),
+            rightStack.heightAnchor.constraint(
+                equalToConstant: 40 * hudScale)
+        ])
+
+        // Barre du bas construction : palette défilante + pinceaux.
+        editorBottomBar = editorBar()
+        let paletteScroll = UIScrollView()
+        paletteScroll.alwaysBounceHorizontal = true
+        paletteScroll.showsHorizontalScrollIndicator = false
+        paletteScroll.translatesAutoresizingMaskIntoConstraints = false
+        editorBottomBar.addSubview(paletteScroll)
+        let paletteStack = UIStackView()
+        paletteStack.axis = .horizontal
+        paletteStack.spacing = 5
+        paletteStack.translatesAutoresizingMaskIntoConstraints = false
+        paletteScroll.addSubview(paletteStack)
+        NSLayoutConstraint.activate([
+            paletteStack.leadingAnchor.constraint(
+                equalTo: paletteScroll.contentLayoutGuide.leadingAnchor),
+            paletteStack.trailingAnchor.constraint(
+                equalTo: paletteScroll.contentLayoutGuide.trailingAnchor),
+            paletteStack.topAnchor.constraint(
+                equalTo: paletteScroll.contentLayoutGuide.topAnchor),
+            paletteStack.bottomAnchor.constraint(
+                equalTo: paletteScroll.contentLayoutGuide.bottomAnchor),
+            paletteStack.heightAnchor.constraint(
+                equalTo: paletteScroll.frameLayoutGuide.heightAnchor)
+        ])
+        editorMaterialButtons = []
+        for (i, material) in EditorPalette.all.enumerated() {
+            let b = UIButton(type: .custom)
+            b.tag = i
+            b.layer.cornerRadius = 0
+            b.layer.borderWidth = 1
+            b.accessibilityLabel = material.name
+            b.widthAnchor.constraint(
+                equalToConstant: 62 * hudScale).isActive = true
+            b.addTarget(self, action: #selector(editorMaterialTapped(_:)),
+                        for: .touchUpInside)
+            let c = Mat.color(material.mat)
+            let swatch = UIView()
+            swatch.backgroundColor = UIColor(
+                red: CGFloat(c.x), green: CGFloat(c.y),
+                blue: CGFloat(c.z), alpha: 1)
+            swatch.layer.cornerRadius = 0
+            swatch.layer.borderWidth = 1
+            swatch.layer.borderColor = PlanPalette.ink.cgColor
+            swatch.isUserInteractionEnabled = false
+            swatch.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(swatch)
+            let name = makeLabel(material.name, size: 8, weight: .bold,
+                                 scale: hudScale)
+            name.numberOfLines = 1
+            name.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(name)
+            NSLayoutConstraint.activate([
+                swatch.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                swatch.topAnchor.constraint(equalTo: b.topAnchor, constant: 4),
+                swatch.widthAnchor.constraint(
+                    equalToConstant: 30 * hudScale),
+                swatch.heightAnchor.constraint(
+                    equalToConstant: 20 * hudScale),
+                name.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                name.bottomAnchor.constraint(equalTo: b.bottomAnchor,
+                                             constant: -3),
+                name.leadingAnchor.constraint(equalTo: b.leadingAnchor,
+                                              constant: 2),
+                name.trailingAnchor.constraint(equalTo: b.trailingAnchor,
+                                               constant: -2)
+            ])
+            paletteStack.addArrangedSubview(b)
+            editorMaterialButtons.append(b)
+        }
+        let brushStack = UIStackView()
+        brushStack.axis = .horizontal
+        brushStack.spacing = 5
+        brushStack.alignment = .center
+        brushStack.translatesAutoresizingMaskIntoConstraints = false
+        editorBottomBar.addSubview(brushStack)
+        brushStack.addArrangedSubview(makeLabel(
+            "Pinceau", size: 10, weight: .bold, color: PlanPalette.orange,
+            align: .left, scale: hudScale))
+        editorBrushButtons = []
+        for (i, label) in EditorBrush.labels.enumerated() {
+            let b = editorButton(label, size: 11)
+            b.tag = i
+            b.widthAnchor.constraint(
+                equalToConstant: 64 * hudScale).isActive = true
+            b.addTarget(self, action: #selector(editorBrushTapped(_:)),
+                        for: .touchUpInside)
+            brushStack.addArrangedSubview(b)
+            editorBrushButtons.append(b)
+        }
+        NSLayoutConstraint.activate([
+            editorBottomBar.leadingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            editorBottomBar.trailingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            editorBottomBar.bottomAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6),
+            editorBottomBar.heightAnchor.constraint(
+                equalToConstant: 96 * hudScale),
+            paletteScroll.leadingAnchor.constraint(
+                equalTo: editorBottomBar.leadingAnchor, constant: 8),
+            paletteScroll.trailingAnchor.constraint(
+                equalTo: editorBottomBar.trailingAnchor, constant: -8),
+            paletteScroll.topAnchor.constraint(
+                equalTo: editorBottomBar.topAnchor, constant: 6),
+            paletteScroll.heightAnchor.constraint(
+                equalToConstant: 48 * hudScale),
+            brushStack.leadingAnchor.constraint(
+                equalTo: editorBottomBar.leadingAnchor, constant: 10),
+            brushStack.bottomAnchor.constraint(
+                equalTo: editorBottomBar.bottomAnchor, constant: -6),
+            brushStack.heightAnchor.constraint(
+                equalToConstant: 34 * hudScale)
+        ])
+
+        // Barre du bas objets : type à placer + sélection courante.
+        editorObjectsBar = editorBar()
+        let typeStack = UIStackView()
+        typeStack.axis = .horizontal
+        typeStack.spacing = 5
+        typeStack.translatesAutoresizingMaskIntoConstraints = false
+        editorObjectsBar.addSubview(typeStack)
+        let typeNames = ["Spawn", "Fuite", "Butin", "Caméra",
+                         "Panneau", "Porte"]
+        editorObjectTypeButtons = []
+        for (i, name) in typeNames.enumerated() {
+            let b = editorButton(name, size: 12)
+            b.tag = i
+            b.widthAnchor.constraint(
+                equalToConstant: 76 * hudScale).isActive = true
+            b.addTarget(self, action: #selector(editorObjectTypeTapped(_:)),
+                        for: .touchUpInside)
+            typeStack.addArrangedSubview(b)
+            editorObjectTypeButtons.append(b)
+        }
+        editorSelectedLabel = makeLabel("", size: 10, weight: .bold,
+                                        color: PlanPalette.orange,
+                                        align: .left, scale: hudScale)
+        editorSelectedLabel.numberOfLines = 2
+        editorSelectedLabel.translatesAutoresizingMaskIntoConstraints = false
+        editorObjectsBar.addSubview(editorSelectedLabel)
+        let objectActions = UIStackView()
+        objectActions.axis = .horizontal
+        objectActions.spacing = 5
+        objectActions.distribution = .fillEqually
+        objectActions.translatesAutoresizingMaskIntoConstraints = false
+        editorObjectsBar.addSubview(objectActions)
+        let objectActionDefs: [(String, Selector)] = [
+            ("◀ Objet", #selector(editorCycleSelectionBack)),
+            ("Objet ▶", #selector(editorCycleSelectionForward)),
+            ("Sélectionner", #selector(editorSelectAimed)),
+            ("Déplacer ici", #selector(editorMoveSelected)),
+            ("Rotation ◀", #selector(editorRotateBack)),
+            ("Rotation ▶", #selector(editorRotateForward)),
+            ("Valeur −", #selector(editorValueDown)),
+            ("Valeur +", #selector(editorValueUp)),
+            ("Supprimer", #selector(editorDeleteSelected)),
+        ]
+        for (title, selector) in objectActionDefs {
+            let b = editorButton(title, size: 10)
+            b.addTarget(self, action: selector, for: .touchUpInside)
+            objectActions.addArrangedSubview(b)
+        }
+        NSLayoutConstraint.activate([
+            editorObjectsBar.leadingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            editorObjectsBar.trailingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            editorObjectsBar.bottomAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6),
+            editorObjectsBar.heightAnchor.constraint(
+                equalToConstant: 96 * hudScale),
+            typeStack.leadingAnchor.constraint(
+                equalTo: editorObjectsBar.leadingAnchor, constant: 8),
+            typeStack.topAnchor.constraint(
+                equalTo: editorObjectsBar.topAnchor, constant: 6),
+            typeStack.heightAnchor.constraint(
+                equalToConstant: 38 * hudScale),
+            editorSelectedLabel.leadingAnchor.constraint(
+                equalTo: typeStack.trailingAnchor, constant: 10),
+            editorSelectedLabel.trailingAnchor.constraint(
+                equalTo: editorObjectsBar.trailingAnchor, constant: -10),
+            editorSelectedLabel.centerYAnchor.constraint(
+                equalTo: typeStack.centerYAnchor),
+            objectActions.leadingAnchor.constraint(
+                equalTo: editorObjectsBar.leadingAnchor, constant: 8),
+            objectActions.trailingAnchor.constraint(
+                equalTo: editorObjectsBar.trailingAnchor, constant: -8),
+            objectActions.bottomAnchor.constraint(
+                equalTo: editorObjectsBar.bottomAnchor, constant: -6),
+            objectActions.heightAnchor.constraint(
+                equalToConstant: 38 * hudScale)
+        ])
+
+        // Colonne droite : monter / descendre / action.
+        let upButton = editorButton("▲ Monter", size: 11)
+        upButton.addTarget(self, action: #selector(editorUpDown),
+                           for: .touchDown)
+        upButton.addTarget(self, action: #selector(editorVerticalUp),
+                           for: [.touchUpInside, .touchUpOutside,
+                                 .touchCancel])
+        let downButton = editorButton("▼ Descendre", size: 11)
+        downButton.addTarget(self, action: #selector(editorDownDown),
+                             for: .touchDown)
+        downButton.addTarget(self, action: #selector(editorVerticalUp),
+                             for: [.touchUpInside, .touchUpOutside,
+                                   .touchCancel])
+        editorActionButton = editorButton("Construire", size: 13,
+                                          primary: true)
+        editorActionButton.addTarget(self,
+                                     action: #selector(editorActionDown),
+                                     for: .touchDown)
+        editorActionButton.addTarget(
+            self, action: #selector(editorActionUp),
+            for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        let rightButtons: [UIView] = [upButton, downButton, editorActionButton]
+        for b in rightButtons {
+            b.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(b)
+            editorElements.append(b)
+        }
+        NSLayoutConstraint.activate([
+            editorActionButton.trailingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            editorActionButton.bottomAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+                constant: -112 * hudScale),
+            editorActionButton.widthAnchor.constraint(
+                equalToConstant: 104 * hudScale),
+            editorActionButton.heightAnchor.constraint(
+                equalToConstant: 56 * hudScale),
+            downButton.trailingAnchor.constraint(
+                equalTo: editorActionButton.trailingAnchor),
+            downButton.bottomAnchor.constraint(
+                equalTo: editorActionButton.topAnchor, constant: -8),
+            downButton.widthAnchor.constraint(
+                equalToConstant: 104 * hudScale),
+            downButton.heightAnchor.constraint(
+                equalToConstant: 44 * hudScale),
+            upButton.trailingAnchor.constraint(
+                equalTo: editorActionButton.trailingAnchor),
+            upButton.bottomAnchor.constraint(
+                equalTo: downButton.topAnchor, constant: -8),
+            upButton.widthAnchor.constraint(
+                equalToConstant: 104 * hudScale),
+            upButton.heightAnchor.constraint(
+                equalToConstant: 44 * hudScale)
+        ])
+
+        buildEditorMenu()
+    }
+
+    private func buildEditorMenu() {
+        editorMenuView = makeOverlay()
+        let stack = centeredPanel(in: editorMenuView, width: 820,
+                                  ref: "Réf. 06 — Map")
+        stack.spacing = 7
+        stack.addArrangedSubview(makeLabel("Map du joueur", size: 22,
+                                           weight: .black,
+                                           color: PlanPalette.paper,
+                                           align: .left))
+        let columns = UIStackView()
+        columns.axis = .horizontal
+        columns.spacing = 14
+        columns.alignment = .top
+        columns.distribution = .fillEqually
+        let actions = UIStackView()
+        actions.axis = .vertical
+        actions.spacing = 7
+        editorTestMissionButton = makeButton("01 / Tester en mission",
+                                             size: 14, primary: true,
+                                             align: .left, minHeight: 38)
+        editorTestMissionButton.addTarget(
+            self, action: #selector(editorTestMissionTapped),
+            for: .touchUpInside)
+        editorTestSandboxButton = makeButton("02 / Tester en sandbox",
+                                             size: 14, align: .left, minHeight: 38)
+        editorTestSandboxButton.addTarget(
+            self, action: #selector(editorTestSandboxTapped),
+            for: .touchUpInside)
+        let save = makeButton("03 / Sauvegarder", size: 14, align: .left, minHeight: 38)
+        save.addTarget(self, action: #selector(editorSaveTapped),
+                       for: .touchUpInside)
+        let resume = makeButton("04 / Reprendre l'édition", size: 14,
+                                align: .left, minHeight: 38)
+        resume.addTarget(self, action: #selector(editorResumeTapped),
+                         for: .touchUpInside)
+        let list = makeButton("05 / Retour à la liste", size: 14,
+                              align: .left, minHeight: 38)
+        list.addTarget(self, action: #selector(editorExitToListTapped),
+                       for: .touchUpInside)
+        let menu = makeButton("06 / Menu principal", size: 14, align: .left, minHeight: 38)
+        menu.addTarget(self, action: #selector(backToMenu),
+                       for: .touchUpInside)
+        let menuButtons: [UIView] = [editorTestMissionButton,
+                                     editorTestSandboxButton,
+                                     save, resume, list, menu]
+        for b in menuButtons {
+            actions.addArrangedSubview(b)
+        }
+        columns.addArrangedSubview(actions)
+
+        let settings = UIStackView()
+        settings.axis = .vertical
+        settings.spacing = 7
+        settings.addArrangedSubview(makeLabel(
+            "Réglages mission", size: 12, weight: .bold,
+            color: PlanPalette.orange, align: .left))
+        editorSettingsLabel = makeLabel("", size: 11, weight: .semibold,
+                                        align: .left)
+        settings.addArrangedSubview(editorSettingsLabel)
+        let requiredRow = UIStackView()
+        requiredRow.axis = .horizontal
+        requiredRow.spacing = 6
+        requiredRow.distribution = .fillEqually
+        let reqDown = makeButton("Butin requis −", size: 11, marker: false, minHeight: 36)
+        reqDown.addTarget(self, action: #selector(editorRequiredDown),
+                          for: .touchUpInside)
+        let reqUp = makeButton("Butin requis +", size: 11, marker: false, minHeight: 36)
+        reqUp.addTarget(self, action: #selector(editorRequiredUp),
+                        for: .touchUpInside)
+        requiredRow.addArrangedSubview(reqDown)
+        requiredRow.addArrangedSubview(reqUp)
+        settings.addArrangedSubview(requiredRow)
+        let timeRow = UIStackView()
+        timeRow.axis = .horizontal
+        timeRow.spacing = 6
+        timeRow.distribution = .fillEqually
+        let timeButton = makeButton("Chrono alarme", size: 11, marker: false, minHeight: 36)
+        timeButton.addTarget(self, action: #selector(editorTimeCycle),
+                             for: .touchUpInside)
+        let lightButton = makeButton("Lumière", size: 11, marker: false, minHeight: 36)
+        lightButton.addTarget(self, action: #selector(editorLightCycle),
+                              for: .touchUpInside)
+        timeRow.addArrangedSubview(timeButton)
+        timeRow.addArrangedSubview(lightButton)
+        settings.addArrangedSubview(timeRow)
+        settings.addArrangedSubview(makeLabel(
+            "Validation", size: 12, weight: .bold,
+            color: PlanPalette.orange, align: .left))
+        editorValidationLabel = makeLabel("", size: 10.5, weight: .medium,
+                                          align: .left)
+        settings.addArrangedSubview(editorValidationLabel)
+        columns.addArrangedSubview(settings)
+        stack.addArrangedSubview(columns)
+    }
+
+    // MARK: - Créateur de map : session d'édition
+
+    private func enterEditor() {
+        guard let meta = currentMapMeta else { return }
+        mode = .customSandbox
+        mission = nil
+        alarmTriggered = false
+        detection = 0
+        health = 100
+        daylight = meta.daylight
+        particles.removeAll(); charges.removeAll(); rockets.removeAll()
+        rubbleChunks.removeAll(); pendingDeposits.removeAll()
+        editorUndoStack.removeAll()
+        editorRedoStack.removeAll()
+        editorStroke.removeAll()
+        editorSelection = nil
+        editorTool = .build
+        editorMenuOpen = false
+        editorActionHeld = false
+        editorVerticalInput = 0
+        // Caméra libre au sud, regard vers le nord (-Z) : au-dessus
+        // du spawn pour une copie du domaine, face à la parcelle
+        // pour un terrain vide.
+        if meta.source == "domaine" {
+            editorCamPos = world.spawn + SIMD3(0, 6, 10)
+        } else {
+            let center = meta.bounds.centerMeters
+            editorCamPos = SIMD3(center.x, 7,
+                                 Float(meta.bounds.maxZ) * World.voxelSize - 4)
+        }
+        yaw = 0
+        pitch = -0.38
+        showScreen(.editor)
+        refreshEditorBars()
+        refreshEditorStatus()
+    }
+
+    private func editorPointInBars(_ p: CGPoint) -> Bool {
+        let bars: [UIView] = [editorTopBar, editorBottomBar, editorObjectsBar]
+        for bar in bars
+        where !bar.isHidden {
+            if bar.frame.contains(p) { return true }
+        }
+        return p.x > view.bounds.width - 130 * hudScale
+            && p.y > view.bounds.height - 290 * hudScale
+    }
+
+    private func refreshEditorBars() {
+        guard editorTopBar != nil else { return }
+        let tools: [EditorTool] = [.build, .erase, .paint, .objects]
+        for (i, b) in editorToolButtons.enumerated() {
+            if let plan = b as? PlanButton {
+                plan.isPrimary = tools[i] == editorTool
+            }
+        }
+        for (i, b) in editorMaterialButtons.enumerated() {
+            let selected = EditorPalette.all[i].mat == editorMaterial
+            b.backgroundColor = selected
+                ? PlanPalette.orange : PlanPalette.inkSoft
+            b.layer.borderColor = selected
+                ? PlanPalette.paper.cgColor : PlanPalette.faint.cgColor
+            b.layer.borderWidth = selected ? 2 : 1
+        }
+        for (i, b) in editorBrushButtons.enumerated() {
+            if let plan = b as? PlanButton {
+                plan.isPrimary = i == editorBrushIndex
+            }
+        }
+        let types: [EditorObjectType] = [.spawn, .escape, .loot,
+                                         .camera, .panel, .door]
+        for (i, b) in editorObjectTypeButtons.enumerated() {
+            if let plan = b as? PlanButton {
+                plan.isPrimary = types[i] == editorObjectType
+            }
+        }
+        editorBottomBar.isHidden = screen != .editor
+            || editorTool == .objects
+        editorObjectsBar.isHidden = screen != .editor
+            || editorTool != .objects
+        editorUndoButton.isEnabled = !editorUndoStack.isEmpty
+        editorRedoButton.isEnabled = !editorRedoStack.isEmpty
+        let actionTitle: String
+        switch editorTool {
+        case .build: actionTitle = "Construire"
+        case .erase: actionTitle = "Détruire"
+        case .paint: actionTitle = "Peindre"
+        case .objects:
+            actionTitle = (editorObjectType == .spawn
+                           || editorObjectType == .escape)
+                ? "Déplacer" : "Placer"
+        }
+        editorActionButton.setTitle(planText(actionTitle), for: .normal)
+        editorActionButton.accessibilityLabel = actionTitle
+        editorSelectedLabel.text = planText(editorSelectionDescription())
+    }
+
+    private func refreshEditorStatus() {
+        guard editorStatusLabel != nil, let meta = currentMapMeta else {
+            return
+        }
+        let validation = currentValidation()
+        let state: String
+        if let validation = validation, !validation.errors.isEmpty {
+            state = "\(validation.errors.count) erreur(s) — voir MENU"
+        } else if editorDirty {
+            state = "Modifié (sauvegarde auto)"
+        } else {
+            state = "Sauvegardé — prêt à tester"
+        }
+        let toolName: String
+        switch editorTool {
+        case .build:
+            toolName = "Construire "
+                + (EditorPalette.all.first { $0.mat == editorMaterial }?
+                    .name ?? "")
+        case .erase: toolName = "Détruire"
+        case .paint:
+            toolName = "Peindre "
+                + (EditorPalette.all.first { $0.mat == editorMaterial }?
+                    .name ?? "")
+        case .objects: toolName = "Objets — \(editorObjectType.name)"
+        }
+        editorStatusLabel.text = planText(
+            "\(meta.name)\n\(toolName)  |  \(state)")
+    }
+
+    private func markEditorDirty() {
+        editorDirty = true
+        editorAutosaveTimer = 0
+        refreshEditorStatus()
+    }
+
+    // MARK: Actions barres d'édition
+
+    @objc private func editorToolTapped(_ sender: UIButton) {
+        let tools: [EditorTool] = [.build, .erase, .paint, .objects]
+        guard tools.indices.contains(sender.tag) else { return }
+        editorTool = tools[sender.tag]
+        selectionHaptic.selectionChanged()
+        sound.play("click", volume: 0.45)
+        refreshEditorBars()
+        refreshEditorStatus()
+    }
+
+    @objc private func editorMaterialTapped(_ sender: UIButton) {
+        guard EditorPalette.all.indices.contains(sender.tag) else { return }
+        editorMaterial = EditorPalette.all[sender.tag].mat
+        if editorTool == .erase { editorTool = .build }
+        selectionHaptic.selectionChanged()
+        sound.play("click", volume: 0.45)
+        refreshEditorBars()
+        refreshEditorStatus()
+    }
+
+    @objc private func editorBrushTapped(_ sender: UIButton) {
+        guard EditorBrush.radii.indices.contains(sender.tag) else { return }
+        editorBrushIndex = sender.tag
+        selectionHaptic.selectionChanged()
+        refreshEditorBars()
+    }
+
+    @objc private func editorObjectTypeTapped(_ sender: UIButton) {
+        let types: [EditorObjectType] = [.spawn, .escape, .loot,
+                                         .camera, .panel, .door]
+        guard types.indices.contains(sender.tag) else { return }
+        editorObjectType = types[sender.tag]
+        selectionHaptic.selectionChanged()
+        sound.play("click", volume: 0.45)
+        refreshEditorBars()
+        refreshEditorStatus()
+    }
+
+    @objc private func editorUpDown() { editorVerticalInput = 1 }
+    @objc private func editorDownDown() { editorVerticalInput = -1 }
+    @objc private func editorVerticalUp() { editorVerticalInput = 0 }
+
+    @objc private func editorActionDown() {
+        guard screen == .editor, !editorMenuOpen else { return }
+        editorActionHeld = true
+        editorBrushCooldown = 0
+        if editorTool == .objects {
+            placeEditorObject()
+            editorActionHeld = false
+        } else {
+            editorStroke.removeAll()
+            applyEditorBrush()
+        }
+    }
+
+    @objc private func editorActionUp() {
+        editorActionHeld = false
+        finishEditorStroke()
+    }
+
+    // MARK: Vol libre + pinceau
+
+    private func updateEditor(dt: Float) {
+        // Vol libre : joystick dans la direction du regard (pitch
+        // compris), boutons monter/descendre, vitesse selon poussée.
+        if !editorMenuOpen {
+            let rawMagnitude = min(1, Float(sqrt(
+                joystickVector.x * joystickVector.x
+                + joystickVector.y * joystickVector.y)))
+            let magnitude = rawMagnitude < 0.12
+                ? 0 : min(1, (rawMagnitude - 0.12) / 0.88)
+            if magnitude > 0 {
+                let scale = magnitude / max(rawMagnitude, 0.001)
+                let inputX = Float(joystickVector.x) * scale
+                let inputY = Float(-joystickVector.y) * scale
+                let fwd = forwardVector(yaw: yaw, pitch: pitch)
+                let right = SIMD3<Float>(cos(yaw), 0, sin(yaw))
+                var wish = right * inputX + fwd * inputY
+                let len = simd_length(wish)
+                if len > 1 { wish = wish / len }
+                let speed = 3 + magnitude * 9
+                editorCamPos += wish * speed * dt
+            }
+            if editorVerticalInput != 0 {
+                editorCamPos.y += editorVerticalInput * 6 * dt
+            }
+            if let bounds = currentMapMeta?.bounds {
+                editorCamPos.x = clampf(
+                    editorCamPos.x,
+                    Float(bounds.minX) * World.voxelSize - 6,
+                    Float(bounds.maxX + 1) * World.voxelSize + 6)
+                editorCamPos.z = clampf(
+                    editorCamPos.z,
+                    Float(bounds.minZ) * World.voxelSize - 6,
+                    Float(bounds.maxZ + 1) * World.voxelSize + 6)
+            }
+            editorCamPos.y = clampf(editorCamPos.y, 0.6, 12.4)
+            if editorActionHeld && editorTool != .objects {
+                editorBrushCooldown -= dt
+                if editorBrushCooldown <= 0 {
+                    editorBrushCooldown = 0.09
+                    applyEditorBrush()
+                }
+            }
+        }
+        // Sauvegarde automatique différée (jamais pendant un coup de
+        // pinceau : l'encodage RLE de 49 M de voxels reste ponctuel).
+        if editorDirty && !editorActionHeld {
+            editorAutosaveTimer += dt
+            if editorAutosaveTimer > 20 {
+                saveCurrentMap(showToast: false)
+            }
+        }
+        editorStatusTimer -= dt
+        if editorStatusTimer <= 0 {
+            editorStatusTimer = 0.5
+            refreshEditorStatus()
+        }
+        refreshCrosshair(dt: dt)
+    }
+
+    private func editorAimHit() -> World.RayHit? {
+        let dir = forwardVector(yaw: yaw, pitch: pitch)
+        return world.raycast(origin: editorCamPos, direction: dir,
+                             maxDistance: 45)
+    }
+
+    /// Voxel central du pinceau : adjacent à la surface visée en
+    /// construction, voxel visé en destruction/peinture, point en
+    /// l'air à 12 m si rien n'est visé (construire en flottant).
+    private func editorBrushCenter() -> (Int, Int, Int)? {
+        if let hit = editorAimHit() {
+            if editorTool == .build {
+                return (hit.voxel.0 + Int(hit.normal.x),
+                        hit.voxel.1 + Int(hit.normal.y),
+                        hit.voxel.2 + Int(hit.normal.z))
+            }
+            return hit.voxel
+        }
+        if editorTool == .build {
+            let dir = forwardVector(yaw: yaw, pitch: pitch)
+            let p = editorCamPos + dir * 12
+            return (Int((p.x * 10).rounded(.down)),
+                    Int((p.y * 10).rounded(.down)),
+                    Int((p.z * 10).rounded(.down)))
+        }
+        return nil
+    }
+
+    private func applyEditorBrush() {
+        guard let meta = currentMapMeta,
+              let center = editorBrushCenter() else { return }
+        let mode: EditorBrushMode
+        switch editorTool {
+        case .build: mode = .build
+        case .erase: mode = .erase
+        case .paint: mode = .paint
+        case .objects: return
+        }
+        let changes = world.editorBrush(
+            center: center, radius: EditorBrush.radii[editorBrushIndex],
+            material: editorMaterial, mode: mode, bounds: meta.bounds)
+        for change in changes {
+            if var existing = editorStroke[change.index] {
+                existing.new = change.new
+                editorStroke[change.index] = existing
+            } else {
+                editorStroke[change.index] = change
+            }
+        }
+        if !changes.isEmpty {
+            editorDirty = true
+            lightHaptic.impactOccurred(intensity: 0.35)
+        }
+        // Coup de pinceau très long : on clôture et on repart sur un
+        // nouveau coup, pour borner la mémoire d'annulation.
+        if editorStroke.count > 240_000 {
+            finishEditorStroke()
+        }
+    }
+
+    private func finishEditorStroke() {
+        guard !editorStroke.isEmpty else { return }
+        let changes = editorStroke.values.filter { $0.old != $0.new }
+        editorStroke.removeAll()
+        guard !changes.isEmpty else { return }
+        pushEditorUndo(.voxels(changes))
+        sound.play("place", volume: 0.4)
+        markEditorDirty()
+    }
+
+    // MARK: Annuler / rétablir
+
+    private func pushEditorUndo(_ entry: EditorUndoEntry) {
+        editorUndoStack.append(entry)
+        editorRedoStack.removeAll()
+        // Plafonds mémoire : 12 coups, 250 000 voxels au total.
+        while editorUndoStack.count > 12 {
+            editorUndoStack.removeFirst()
+        }
+        func voxelTotal(_ stack: [EditorUndoEntry]) -> Int {
+            stack.reduce(0) { sum, e in
+                if case .voxels(let changes) = e {
+                    return sum + changes.count
+                }
+                if case .door(_, let changes) = e {
+                    return sum + changes.count
+                }
+                return sum
+            }
+        }
+        while voxelTotal(editorUndoStack) > 250_000
+                && editorUndoStack.count > 1 {
+            editorUndoStack.removeFirst()
+        }
+        refreshEditorBars()
+    }
+
+    private func currentObjectSnapshot() -> EditorObjectSnapshot {
+        EditorObjectSnapshot(
+            loot: world.loot, cameras: world.cameras,
+            panels: world.alarmPanels, doors: world.doors,
+            spawn: world.spawn,
+            spawnYaw: currentMapMeta?.spawnYaw ?? 0,
+            escape: world.escapeCenter,
+            requiredLoot: currentMapMeta?.requiredLoot ?? 1,
+            timeLimit: currentMapMeta?.timeLimit ?? 90,
+            daylight: currentMapMeta?.daylight ?? 1)
+    }
+
+    private func applyObjectSnapshot(_ snapshot: EditorObjectSnapshot) {
+        world.loot = snapshot.loot
+        world.cameras = snapshot.cameras
+        world.alarmPanels = snapshot.panels
+        world.doors = snapshot.doors
+        world.setSpawn(snapshot.spawn)
+        world.setEscapeCenter(snapshot.escape)
+        if var meta = currentMapMeta {
+            meta.spawnYaw = snapshot.spawnYaw
+            meta.requiredLoot = snapshot.requiredLoot
+            meta.timeLimit = snapshot.timeLimit
+            meta.daylight = snapshot.daylight
+            currentMapMeta = meta
+        }
+        daylight = snapshot.daylight
+        editorSelection = nil
+    }
+
+    @objc private func editorUndoTapped() {
+        guard let entry = editorUndoStack.popLast() else { return }
+        switch entry {
+        case .voxels(let changes):
+            world.applyEditorChanges(changes, useNewValues: false)
+            editorRedoStack.append(entry)
+        case .objects(let snapshot):
+            editorRedoStack.append(.objects(currentObjectSnapshot()))
+            applyObjectSnapshot(snapshot)
+        case .door(let snapshot, let changes):
+            editorRedoStack.append(.door(
+                objects: currentObjectSnapshot(), voxels: changes))
+            world.applyEditorChanges(changes, useNewValues: false)
+            applyObjectSnapshot(snapshot)
+        }
+        sound.play("click", volume: 0.5)
+        markEditorDirty()
+        refreshEditorBars()
+    }
+
+    @objc private func editorRedoTapped() {
+        guard let entry = editorRedoStack.popLast() else { return }
+        switch entry {
+        case .voxels(let changes):
+            world.applyEditorChanges(changes, useNewValues: true)
+            editorUndoStack.append(entry)
+        case .objects(let snapshot):
+            editorUndoStack.append(.objects(currentObjectSnapshot()))
+            applyObjectSnapshot(snapshot)
+        case .door(let snapshot, let changes):
+            editorUndoStack.append(.door(
+                objects: currentObjectSnapshot(), voxels: changes))
+            world.applyEditorChanges(changes, useNewValues: true)
+            applyObjectSnapshot(snapshot)
+        }
+        sound.play("click", volume: 0.5)
+        markEditorDirty()
+        refreshEditorBars()
+    }
+
+    // MARK: - Créateur de map : objets de gameplay
+
+    private func editorSelectionDescription() -> String {
+        switch editorSelection {
+        case .none:
+            return "Aucun objet sélectionné — ◀ ▶ pour parcourir, "
+                + "ou viser + sélectionner"
+        case .spawn:
+            return "Sélection : spawn (déplaçable, non supprimable)"
+        case .escape:
+            return "Sélection : point de fuite (non supprimable)"
+        case .loot(let i):
+            guard world.loot.indices.contains(i) else {
+                return "Sélection invalide"
+            }
+            return "Sélection : \(world.loot[i].name) — "
+                + "\(world.loot[i].value) €"
+        case .camera(let i):
+            guard world.cameras.indices.contains(i) else {
+                return "Sélection invalide"
+            }
+            return "Sélection : caméra \(i + 1) — rotation ◀ ▶"
+        case .panel(let i):
+            guard world.alarmPanels.indices.contains(i) else {
+                return "Sélection invalide"
+            }
+            return "Sélection : panneau d'alarme \(i + 1)"
+        case .door(let i):
+            guard world.doors.indices.contains(i) else {
+                return "Sélection invalide"
+            }
+            return "Sélection : \(world.doors[i].name) — "
+                + "rotation = charnière/sens"
+        }
+    }
+
+    private func editorSelectionPosition(
+        _ selection: EditorSelection) -> SIMD3<Float>? {
+        switch selection {
+        case .spawn: return world.spawn + SIMD3(0, 0.9, 0)
+        case .escape: return world.escapeCenter + SIMD3(0, 0.5, 0)
+        case .loot(let i):
+            return world.loot.indices.contains(i) ? world.loot[i].pos : nil
+        case .camera(let i):
+            return world.cameras.indices.contains(i)
+                ? world.cameras[i].pos : nil
+        case .panel(let i):
+            return world.alarmPanels.indices.contains(i)
+                ? world.alarmPanels[i].pos : nil
+        case .door(let i):
+            return world.doors.indices.contains(i)
+                ? world.doors[i].centerMeters : nil
+        }
+    }
+
+    private func allEditorSelections() -> [EditorSelection] {
+        var list: [EditorSelection] = [.spawn, .escape]
+        list += world.loot.indices.map { EditorSelection.loot($0) }
+        list += world.cameras.indices.map { EditorSelection.camera($0) }
+        list += world.alarmPanels.indices.map { EditorSelection.panel($0) }
+        list += world.doors.indices.filter { world.doors[$0].isCustom }
+            .map { EditorSelection.door($0) }
+        return list
+    }
+
+    private func editorObjectNearAim() -> EditorSelection? {
+        let dir = forwardVector(yaw: yaw, pitch: pitch)
+        var best: EditorSelection?
+        var bestDist: Float = 45
+        for selection in allEditorSelections() {
+            guard let pos = editorSelectionPosition(selection) else {
+                continue
+            }
+            let toObject = pos - editorCamPos
+            let along = simd_dot(toObject, dir)
+            guard along > 0, along < bestDist else { continue }
+            let closest = editorCamPos + dir * along
+            if simd_length(pos - closest) < 0.8 {
+                best = selection
+                bestDist = along
+            }
+        }
+        return best
+    }
+
+    /// Point de pose visé : surface touchée + normale, ou point en
+    /// l'air à 8 m si rien n'est visé.
+    private func editorPlacementPoint()
+        -> (point: SIMD3<Float>, normal: SIMD3<Float>) {
+        if let hit = editorAimHit() {
+            return (hit.point, hit.normal)
+        }
+        let dir = forwardVector(yaw: yaw, pitch: pitch)
+        return (editorCamPos + dir * 8, SIMD3(0, 1, 0))
+    }
+
+    /// Hauteur du sol sous un point (dessus du voxel solide le plus
+    /// haut en descendant), nil si rien jusqu'en bas.
+    private func groundYAt(x: Float, z: Float, fromY: Float) -> Float? {
+        var vy = min(World.height - 1, Int(fromY * 10))
+        let vx = Int((x * 10).rounded(.down))
+        let vz = Int((z * 10).rounded(.down))
+        while vy >= 0 {
+            if Mat.isSolid(world.voxel(vx, vy, vz)) {
+                return Float(vy + 1) * World.voxelSize
+            }
+            vy -= 1
+        }
+        return nil
+    }
+
+    /// Position finale d'un objet posé/déplacé au point visé.
+    private func editorObjectPosition(
+        type: EditorObjectType) -> SIMD3<Float> {
+        let (point, normal) = editorPlacementPoint()
+        switch type {
+        case .spawn, .escape:
+            let candidate = point + normal * 0.4
+            let ground = groundYAt(x: candidate.x, z: candidate.z,
+                                   fromY: candidate.y + 0.6)
+            return SIMD3(candidate.x, ground ?? candidate.y, candidate.z)
+        case .loot:
+            return point + normal * 0.45
+        case .camera:
+            return point + normal * 0.35
+        case .panel:
+            return point + normal * 0.10
+        case .door:
+            return point
+        }
+    }
+
+    /// Pose une porte dans le mur visé : ouverture 0,9 × 2,2 m
+    /// percée dans l'épaisseur du mur, battant fermé, fonctionnelle
+    /// au test. Viser un mur (pas le sol) : l'orientation vient de
+    /// la normale, le seuil du sol de chaque côté du mur.
+    private func placeEditorDoor() {
+        guard let meta = currentMapMeta else { return }
+        let customCount = world.doors.filter { $0.isCustom }.count
+        guard customCount < MapStore.maxDoors else {
+            toast("Maximum \(MapStore.maxDoors) portes placées")
+            return
+        }
+        guard let hit = editorAimHit(),
+              abs(hit.normal.y) < 0.5 else {
+            toast("Vise un mur pour poser une porte")
+            return
+        }
+        let axis: DoorAxis = abs(hit.normal.z) > 0.5 ? .x : .z
+        let centerSpan = axis == .x ? hit.voxel.0 : hit.voxel.2
+        let hitWall = axis == .x ? hit.voxel.2 : hit.voxel.0
+        let normalSign = axis == .x
+            ? (hit.normal.z > 0 ? 1 : -1)
+            : (hit.normal.x > 0 ? 1 : -1)
+        // Épaisseur du mur depuis la face visée (3 voxels max).
+        var thickness = 1
+        while thickness < 3 {
+            let w = hitWall - normalSign * thickness
+            let c = axis == .x ? (hit.voxel.0, hit.voxel.1, w)
+                               : (w, hit.voxel.1, hit.voxel.2)
+            if !Mat.isSolid(world.voxel(c.0, c.1, c.2)) { break }
+            thickness += 1
+        }
+        let farWall = hitWall - normalSign * (thickness - 1)
+        // Seuil : sol le plus haut des deux côtés du mur, sinon
+        // 1,0 m sous le point visé.
+        var baseY: Int? = nil
+        for side in [1, -1] as [Float] {
+            let probe = hit.point + hit.normal * (0.25 * side)
+            if let ground = groundYAt(x: probe.x, z: probe.z,
+                                      fromY: hit.point.y + 0.6) {
+                let candidate = Int((ground * 10).rounded())
+                baseY = max(baseY ?? candidate, candidate)
+            }
+        }
+        let resolvedBaseY = baseY ?? max(5, hit.voxel.1 - 10)
+        let snapshot = currentObjectSnapshot()
+        let name = "Porte placée \(customCount + 1)"
+        guard let result = world.addEditorDoor(
+            name: name, axis: axis, centerSpan: centerSpan,
+            wall0: min(hitWall, farWall),
+            wall1: max(hitWall, farWall),
+            baseY: resolvedBaseY, preferredSwing: normalSign,
+            bounds: meta.bounds) else {
+            toast("Porte impossible ici — mur, place ou hauteur")
+            return
+        }
+        pushEditorUndo(.door(objects: snapshot,
+                             voxels: result.changes))
+        editorSelection = .door(result.index)
+        if result.openAirFraction >= 0.90 {
+            toast("Porte placée — testable en mission/sandbox")
+        } else {
+            toast("Porte placée — dégage la position ouverte")
+        }
+    }
+
+    private func placeEditorObject() {
+        guard let meta = currentMapMeta else { return }
+        if editorObjectType == .door {
+            placeEditorDoor()
+            sound.play("place", volume: 0.7)
+            lightHaptic.impactOccurred(intensity: 0.5)
+            markEditorDirty()
+            refreshEditorBars()
+            return
+        }
+        let pos = editorObjectPosition(type: editorObjectType)
+        guard meta.bounds.contains(point: pos) else {
+            toast("Hors du terrain")
+            return
+        }
+        switch editorObjectType {
+        case .spawn:
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.setSpawn(pos)
+            if var m = currentMapMeta {
+                m.spawnYaw = yaw
+                currentMapMeta = m
+            }
+            editorSelection = .spawn
+            toast("Spawn déplacé")
+        case .escape:
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.setEscapeCenter(pos)
+            editorSelection = .escape
+            toast("Point de fuite déplacé")
+        case .loot:
+            guard world.loot.count < MapStore.maxLoot else {
+                toast("Maximum \(MapStore.maxLoot) butins")
+                return
+            }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            let n = world.loot.count + 1
+            world.loot.append(LootItem(pos: pos, name: "Butin \(n)",
+                                       value: 1000))
+            editorSelection = .loot(world.loot.count - 1)
+            toast("Butin \(n) placé — 1000 € (Valeur − / +)")
+        case .camera:
+            guard world.cameras.count < MapStore.maxCameras else {
+                toast("Maximum \(MapStore.maxCameras) caméras")
+                return
+            }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.cameras.append(CameraUnit(
+                pos: pos, baseYaw: yaw,
+                phase: Float(world.cameras.count) * 1.3))
+            editorSelection = .camera(world.cameras.count - 1)
+            toast("Caméra placée — elle regarde comme toi")
+        case .panel:
+            guard world.alarmPanels.count < MapStore.maxPanels else {
+                toast("Maximum \(MapStore.maxPanels) panneaux")
+                return
+            }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.alarmPanels.append(AlarmPanel(pos: pos, yaw: yaw))
+            editorSelection = .panel(world.alarmPanels.count - 1)
+            toast("Panneau d'alarme placé")
+        case .door:
+            break   // géré par placeEditorDoor() plus haut
+        }
+        sound.play("place", volume: 0.7)
+        lightHaptic.impactOccurred(intensity: 0.5)
+        markEditorDirty()
+        refreshEditorBars()
+    }
+
+    @objc private func editorCycleSelectionForward() {
+        cycleEditorSelection(step: 1)
+    }
+
+    @objc private func editorCycleSelectionBack() {
+        cycleEditorSelection(step: -1)
+    }
+
+    private func cycleEditorSelection(step: Int) {
+        let list = allEditorSelections()
+        guard !list.isEmpty else { return }
+        if let current = editorSelection,
+           let index = list.firstIndex(of: current) {
+            let next = (index + step + list.count) % list.count
+            editorSelection = list[next]
+        } else {
+            editorSelection = step > 0 ? list.first : list.last
+        }
+        selectionHaptic.selectionChanged()
+        refreshEditorBars()
+    }
+
+    @objc private func editorSelectAimed() {
+        if let selection = editorObjectNearAim() {
+            editorSelection = selection
+            sound.play("click", volume: 0.5)
+        } else {
+            toast("Aucun objet dans le viseur")
+        }
+        refreshEditorBars()
+    }
+
+    @objc private func editorMoveSelected() {
+        guard let selection = editorSelection,
+              let meta = currentMapMeta else {
+            toast("Sélectionne d'abord un objet")
+            return
+        }
+        if case .door = selection {
+            toast("Porte non déplaçable — supprime puis replace")
+            return
+        }
+        let type: EditorObjectType
+        switch selection {
+        case .spawn: type = .spawn
+        case .escape: type = .escape
+        case .loot: type = .loot
+        case .camera: type = .camera
+        case .panel: type = .panel
+        case .door: type = .door
+        }
+        let pos = editorObjectPosition(type: type)
+        guard meta.bounds.contains(point: pos) else {
+            toast("Hors du terrain")
+            return
+        }
+        pushEditorUndo(.objects(currentObjectSnapshot()))
+        switch selection {
+        case .spawn:
+            world.setSpawn(pos)
+            if var m = currentMapMeta {
+                m.spawnYaw = yaw
+                currentMapMeta = m
+            }
+        case .escape:
+            world.setEscapeCenter(pos)
+        case .loot(let i):
+            if world.loot.indices.contains(i) { world.loot[i].pos = pos }
+        case .camera(let i):
+            if world.cameras.indices.contains(i) {
+                world.cameras[i].pos = pos
+            }
+        case .panel(let i):
+            if world.alarmPanels.indices.contains(i) {
+                world.alarmPanels[i].pos = pos
+            }
+        case .door:
+            break   // refusé plus haut
+        }
+        sound.play("place", volume: 0.6)
+        toast("Objet déplacé")
+        markEditorDirty()
+        refreshEditorBars()
+    }
+
+    @objc private func editorDeleteSelected() {
+        guard let selection = editorSelection else {
+            toast("Sélectionne d'abord un objet")
+            return
+        }
+        switch selection {
+        case .spawn, .escape:
+            toast("Spawn et fuite sont obligatoires : déplace-les")
+            return
+        case .loot(let i):
+            guard world.loot.indices.contains(i) else { return }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.loot.remove(at: i)
+        case .camera(let i):
+            guard world.cameras.indices.contains(i) else { return }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.cameras.remove(at: i)
+        case .panel(let i):
+            guard world.alarmPanels.indices.contains(i) else { return }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.alarmPanels.remove(at: i)
+        case .door(let i):
+            guard world.doors.indices.contains(i),
+                  world.doors[i].isCustom else { return }
+            let snapshot = currentObjectSnapshot()
+            guard let changes = world.removeEditorDoor(index: i)
+            else { return }
+            pushEditorUndo(.door(objects: snapshot, voxels: changes))
+        }
+        editorSelection = nil
+        sound.play("break", volume: 0.5)
+        toast("Objet supprimé (↩ pour annuler)")
+        markEditorDirty()
+        refreshEditorBars()
+    }
+
+    @objc private func editorRotateForward() { rotateEditorSelection(1) }
+    @objc private func editorRotateBack() { rotateEditorSelection(-1) }
+
+    private func rotateEditorSelection(_ step: Float) {
+        guard let selection = editorSelection else {
+            toast("Sélectionne une caméra, un panneau ou le spawn")
+            return
+        }
+        let delta = step * Float.pi / 12   // 15 degrés
+        switch selection {
+        case .camera(let i):
+            guard world.cameras.indices.contains(i) else { return }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.cameras[i].baseYaw += delta
+        case .panel(let i):
+            guard world.alarmPanels.indices.contains(i) else { return }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            world.alarmPanels[i].yaw += delta
+        case .spawn:
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            if var m = currentMapMeta {
+                m.spawnYaw += delta
+                currentMapMeta = m
+            }
+        case .door(let i):
+            guard world.doors.indices.contains(i),
+                  world.doors[i].isCustom else { return }
+            pushEditorUndo(.objects(currentObjectSnapshot()))
+            if let message = world.cycleEditorDoorSwing(index: i) {
+                toast(message)
+            }
+        case .escape, .loot:
+            toast("Cet objet n'a pas d'orientation")
+            return
+        }
+        selectionHaptic.selectionChanged()
+        markEditorDirty()
+        refreshEditorBars()
+    }
+
+    @objc private func editorValueUp() { adjustEditorLootValue(100) }
+    @objc private func editorValueDown() { adjustEditorLootValue(-100) }
+
+    private func adjustEditorLootValue(_ delta: Int) {
+        guard case .loot(let i) = editorSelection,
+              world.loot.indices.contains(i) else {
+            toast("Sélectionne un butin pour changer sa valeur")
+            return
+        }
+        pushEditorUndo(.objects(currentObjectSnapshot()))
+        world.loot[i].value = min(10000, max(100, world.loot[i].value + delta))
+        selectionHaptic.selectionChanged()
+        markEditorDirty()
+        refreshEditorBars()
+    }
+
+    // MARK: Panneaux d'alarme en jeu
+
+    private func panelNearRay(origin: SIMD3<Float>, dir: SIMD3<Float>,
+                              maxDist: Float) -> Int? {
+        var best: Int? = nil
+        var bestDist = maxDist
+        for (i, panel) in world.alarmPanels.enumerated() where panel.alive {
+            let toPanel = panel.pos - origin
+            let along = simd_dot(toPanel, dir)
+            guard along > 0, along < bestDist else { continue }
+            let closest = origin + dir * along
+            if simd_length(panel.pos - closest) < 0.5 {
+                best = i
+                bestDist = along
+            }
+        }
+        return best
+    }
+
+    private func destroyPanel(at index: Int) {
+        guard world.alarmPanels.indices.contains(index),
+              world.alarmPanels[index].alive else { return }
+        world.alarmPanels[index].alive = false
+        let pos = world.alarmPanels[index].pos
+        for _ in 0..<22 {
+            particles.append(Particle(
+                pos: pos,
+                vel: SIMD3(Float.random(in: -2...2),
+                           Float.random(in: -0.5...2.5),
+                           Float.random(in: -2...2)),
+                life: Float.random(in: 0.5...1.0), maxLife: 1.0, size: 0.08,
+                color: Bool.random() ? SIMD4(0.902, 0.180, 0.141, 1)
+                                     : SIMD4(1, 0.353, 0, 1),
+                gravity: 12))
+        }
+        if isMission {
+            if alarmTriggered {
+                timeLeft += 20
+                toast("Panneau détruit : +20 s au chrono")
+            } else {
+                detection = 0
+                toast("Panneau d'alarme désactivé")
+            }
+        } else if isCustom {
+            toast("Panneau détruit")
+        }
+    }
+
+    // MARK: Repères d'édition dans le rendu
+
+    private func editorMarkerBoxes() -> [BoxInstance] {
+        var boxes: [BoxInstance] = []
+        let orange = SIMD4<Float>(1, 0.353, 0, 1)
+        let paper = SIMD4<Float>(0.957, 0.957, 0.941, 1)
+        // Spawn : pilier papier + flèche orange dans sa direction.
+        boxes.append(BoxInstance(
+            center: world.spawn + SIMD3(0, 0.9, 0),
+            size: SIMD3(0.18, 1.8, 0.18), yaw: 0, pitch: 0,
+            color: paper, emissive: 0.35))
+        let spawnYaw = currentMapMeta?.spawnYaw ?? 0
+        let spawnDir = forwardVector(yaw: spawnYaw, pitch: 0)
+        boxes.append(BoxInstance(
+            center: world.spawn + SIMD3(0, 1.55, 0) + spawnDir * 0.55,
+            size: SIMD3(0.22, 0.22, 0.9), yaw: spawnYaw, pitch: 0,
+            color: orange, emissive: 0.7))
+        // Sélection courante : cube fantôme orange.
+        if let selection = editorSelection,
+           let pos = editorSelectionPosition(selection) {
+            var ghost = orange
+            ghost.w = 0.28
+            boxes.append(BoxInstance(
+                center: pos, size: SIMD3(0.95, 0.95, 0.95),
+                yaw: 0, pitch: 0, color: ghost, emissive: 0.45))
+        }
+        // Portes placées : encadrement orange (montants + linteau),
+        // pour les repérer même battant confondu avec le mur.
+        for door in world.doors where door.isCustom {
+            let yC = (Float(door.baseY) + Float(door.height) * 0.5)
+                * World.voxelSize
+            let h = Float(door.height) * World.voxelSize
+            for spanEdge in [Float(door.span0), Float(door.span1 + 1)] {
+                let wallC = Float(door.wall0 + door.wall1 + 1) * 0.5
+                    * World.voxelSize
+                let center = door.axis == .x
+                    ? SIMD3<Float>(spanEdge * World.voxelSize, yC, wallC)
+                    : SIMD3<Float>(wallC, yC, spanEdge * World.voxelSize)
+                boxes.append(BoxInstance(
+                    center: center, size: SIMD3(0.07, h, 0.07),
+                    yaw: 0, pitch: 0, color: orange, emissive: 0.55))
+            }
+            let spanC = Float(door.span0 + door.span1 + 1) * 0.5
+                * World.voxelSize
+            let wallC = Float(door.wall0 + door.wall1 + 1) * 0.5
+                * World.voxelSize
+            let lintelY = Float(door.baseY + door.height)
+                * World.voxelSize
+            let lintelCenter = door.axis == .x
+                ? SIMD3<Float>(spanC, lintelY, wallC)
+                : SIMD3<Float>(wallC, lintelY, spanC)
+            let lintelSize = door.axis == .x
+                ? SIMD3<Float>(Float(door.width) * World.voxelSize,
+                               0.07, 0.07)
+                : SIMD3<Float>(0.07, 0.07,
+                               Float(door.width) * World.voxelSize)
+            boxes.append(BoxInstance(
+                center: lintelCenter, size: lintelSize,
+                yaw: 0, pitch: 0, color: orange, emissive: 0.55))
+        }
+        // Pinceau fantôme à la taille choisie.
+        if editorTool != .objects, let center = editorBrushCenter() {
+            let diameter = Float(EditorBrush.radii[editorBrushIndex] * 2 + 1)
+                * World.voxelSize
+            var ghost = orange
+            ghost.w = 0.30
+            boxes.append(BoxInstance(
+                center: SIMD3(Float(center.0) + 0.5, Float(center.1) + 0.5,
+                              Float(center.2) + 0.5) * World.voxelSize,
+                size: SIMD3(diameter, diameter, diameter),
+                yaw: 0, pitch: 0, color: ghost, emissive: 0.35))
+        }
+        // Quadrillage du terrain vide : filets de plan tous les 2 m.
+        if let meta = currentMapMeta, meta.source == "vide" {
+            var lineColor = paper
+            lineColor.w = 0.16
+            let b = meta.bounds
+            var gx = b.minX
+            while gx <= b.maxX {
+                boxes.append(BoxInstance(
+                    center: SIMD3(Float(gx) * World.voxelSize, 0.53,
+                                  b.centerMeters.z),
+                    size: SIMD3(0.05, 0.06, b.depthMeters),
+                    yaw: 0, pitch: 0, color: lineColor, emissive: 0.1))
+                gx += 20
+            }
+            var gz = b.minZ
+            while gz <= b.maxZ {
+                boxes.append(BoxInstance(
+                    center: SIMD3(b.centerMeters.x, 0.53,
+                                  Float(gz) * World.voxelSize),
+                    size: SIMD3(b.widthMeters, 0.06, 0.05),
+                    yaw: 0, pitch: 0, color: lineColor, emissive: 0.1))
+                gz += 20
+            }
+        }
+        return boxes
+    }
+
+    // MARK: - Créateur de map : menu, réglages, test, retour
+
+    @objc private func editorMenuTapped() {
+        openEditorMenu()
+    }
+
+    private func openEditorMenu() {
+        guard screen == .editor else { return }
+        finishEditorStroke()
+        editorActionHeld = false
+        editorMenuOpen = true
+        sound.play("click", volume: 0.6)
+        refreshEditorMenu()
+        editorMenuView.isHidden = false
+    }
+
+    private func closeEditorMenu() {
+        editorMenuOpen = false
+        editorMenuView.isHidden = true
+    }
+
+    private func refreshEditorMenu() {
+        guard let meta = currentMapMeta,
+              let validation = currentValidation() else { return }
+        let lightName = meta.daylight > 0.8 ? "Jour"
+            : (meta.daylight > 0.35 ? "Crépuscule" : "Nuit")
+        editorSettingsLabel.text = planText(
+            "Butin requis : \(meta.requiredLoot) / \(world.loot.count)\n"
+            + "Chrono alarme : \(Int(meta.timeLimit)) s\n"
+            + "Lumière : \(lightName)  |  \(world.cameras.count) caméra(s), "
+            + "\(world.alarmPanels.count) panneau(x), "
+            + "\(world.doors.filter { $0.isCustom }.count) porte(s)")
+        var lines: [String] = []
+        if validation.errors.isEmpty {
+            lines.append("✓ Prête à tester en mission.")
+        } else {
+            lines += validation.errors.map { "✕ \($0)" }
+        }
+        lines += validation.warnings.map { "! \($0)" }
+        editorValidationLabel.text = planText(lines.joined(separator: "\n"))
+        editorValidationLabel.textColor = validation.errors.isEmpty
+            ? PlanPalette.paper : PlanPalette.alert
+        editorTestMissionButton.isEnabled = validation.canPlayMission
+        editorTestSandboxButton.isEnabled = validation.canPlaySandbox
+    }
+
+    @objc private func editorResumeTapped() {
+        sound.play("click", volume: 0.6)
+        closeEditorMenu()
+    }
+
+    @objc private func editorSaveTapped() {
+        saveCurrentMap(showToast: true)
+        refreshEditorMenu()
+    }
+
+    @objc private func editorExitToListTapped() {
+        saveCurrentMap(showToast: false)
+        editorSnapshotData = nil
+        editorMenuOpen = false
+        editorUndoStack.removeAll()
+        editorRedoStack.removeAll()
+        sound.play("click", volume: 0.6)
+        showScreen(.mapList)
+    }
+
+    @objc private func editorRequiredUp() { adjustEditorRequired(1) }
+    @objc private func editorRequiredDown() { adjustEditorRequired(-1) }
+
+    private func adjustEditorRequired(_ delta: Int) {
+        guard var meta = currentMapMeta else { return }
+        pushEditorUndo(.objects(currentObjectSnapshot()))
+        meta.requiredLoot = min(max(1, meta.requiredLoot + delta),
+                                max(1, world.loot.count))
+        currentMapMeta = meta
+        markEditorDirty()
+        refreshEditorMenu()
+    }
+
+    @objc private func editorTimeCycle() {
+        guard var meta = currentMapMeta else { return }
+        pushEditorUndo(.objects(currentObjectSnapshot()))
+        let choices: [Float] = [60, 90, 120, 180]
+        let index = choices.firstIndex(of: meta.timeLimit) ?? 1
+        meta.timeLimit = choices[(index + 1) % choices.count]
+        currentMapMeta = meta
+        markEditorDirty()
+        refreshEditorMenu()
+    }
+
+    @objc private func editorLightCycle() {
+        guard var meta = currentMapMeta else { return }
+        pushEditorUndo(.objects(currentObjectSnapshot()))
+        if meta.daylight > 0.8 {
+            meta.daylight = 0.55
+        } else if meta.daylight > 0.35 {
+            meta.daylight = 0.15
+        } else {
+            meta.daylight = 1
+        }
+        currentMapMeta = meta
+        daylight = meta.daylight
+        markEditorDirty()
+        refreshEditorMenu()
+    }
+
+    @objc private func editorTestMissionTapped() {
+        startCustomTest(mission: true)
+    }
+
+    @objc private func editorTestSandboxTapped() {
+        startCustomTest(mission: false)
+    }
+
+    /// Test immédiat : sauvegarde, instantané intact en mémoire, puis
+    /// partie normale (alarmes/caméras/chrono/fuite en mission, tout
+    /// débloqué en sandbox). Le retour édition recharge l'instantané.
+    private func startCustomTest(mission: Bool) {
+        guard let validation = currentValidation() else { return }
+        if mission && !validation.canPlayMission {
+            toast("Corrige les erreurs de validation d'abord")
+            refreshEditorMenu()
+            return
+        }
+        if !mission && !validation.canPlaySandbox {
+            toast("Spawn/fuite à corriger avant de tester")
+            refreshEditorMenu()
+            return
+        }
+        saveCurrentMap(showToast: false)
+        guard let snapshot = encodeCurrentMapData() else {
+            toast("Échec de préparation du test")
+            return
+        }
+        editorSnapshotData = snapshot
+        editorSavedCamPos = editorCamPos
+        editorSavedYaw = yaw
+        editorSavedPitch = pitch
+        closeEditorMenu()
+        startGame(mode: mission ? .customMission : .customSandbox)
+        toast(mission
+              ? "Test mission — pause pour revenir à l'édition"
+              : "Test sandbox — pause pour revenir à l'édition")
+    }
+
+    @objc private func returnToEditorTapped() {
+        guard isCustom, let snapshot = editorSnapshotData else { return }
+        guard decodeMapData(snapshot) else {
+            toast("Retour édition impossible")
+            return
+        }
+        sound.play("click", volume: 0.6)
+        sound.stopMusic()
+        particles.removeAll(); charges.removeAll(); rockets.removeAll()
+        rubbleChunks.removeAll(); pendingDeposits.removeAll()
+        alarmTriggered = false
+        detection = 0
+        health = 100
+        actionHeld = false
+        mode = .customSandbox
+        mission = nil
+        editorCamPos = editorSavedCamPos
+        yaw = editorSavedYaw
+        pitch = editorSavedPitch
+        editorMenuOpen = false
+        showScreen(.editor)
+        refreshEditorBars()
+        refreshEditorStatus()
+        toast("Retour édition — map intacte, test non conservé")
+    }
+
 }
