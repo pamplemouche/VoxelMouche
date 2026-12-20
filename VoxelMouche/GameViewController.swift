@@ -89,6 +89,147 @@ struct RocketState {
     var life: Float
 }
 
+
+// MARK: - Direction artistique « Plan de casse »
+
+/// Palette unique de l'interface : encre plate, blanc papier, orange
+/// sécurité, neutres acier. Le rouge `alert` est le seul écart, réservé
+/// au danger fonctionnel (alarme, détection critique, munitions vides).
+enum PlanPalette {
+    static let ink = UIColor(red: 0.043, green: 0.051, blue: 0.055, alpha: 1)       // #0B0D0E
+    static let inkPanel = UIColor(red: 0.043, green: 0.051, blue: 0.055, alpha: 0.94)
+    static let inkSoft = UIColor(red: 0.082, green: 0.094, blue: 0.102, alpha: 0.94) // #15181A
+    static let paper = UIColor(red: 0.957, green: 0.957, blue: 0.941, alpha: 1)     // #F4F4F0
+    static let line = UIColor(red: 0.957, green: 0.957, blue: 0.941, alpha: 0.72)
+    static let faint = UIColor(red: 0.957, green: 0.957, blue: 0.941, alpha: 0.28)
+    static let steel = UIColor(red: 0.541, green: 0.573, blue: 0.600, alpha: 1)     // #8A9299
+    static let darkSteel = UIColor(red: 0.165, green: 0.184, blue: 0.200, alpha: 1) // #2A2F33
+    static let orange = UIColor(red: 1.0, green: 0.353, blue: 0.0, alpha: 1)        // #FF5A00
+    static let alert = UIColor(red: 0.902, green: 0.180, blue: 0.141, alpha: 1)     // #E62E24
+}
+
+/// Fond de feuille de plan : grille fine, lignes maîtresses, croix de
+/// repérage et lignes de cote aux bords. Purement décoratif.
+final class PlanGridView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
+
+    override func draw(_ rect: CGRect) {
+        let step: CGFloat = 44
+        let minor = UIBezierPath()
+        let major = UIBezierPath()
+        var x = step
+        var index = 1
+        while x < rect.width {
+            let path = index % 4 == 0 ? major : minor
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: rect.height))
+            x += step
+            index += 1
+        }
+        var y = step
+        index = 1
+        while y < rect.height {
+            let path = index % 4 == 0 ? major : minor
+            path.move(to: CGPoint(x: 0, y: y))
+            path.addLine(to: CGPoint(x: rect.width, y: y))
+            y += step
+            index += 1
+        }
+        minor.lineWidth = 0.5
+        PlanPalette.paper.withAlphaComponent(0.055).setStroke()
+        minor.stroke()
+        major.lineWidth = 0.75
+        PlanPalette.paper.withAlphaComponent(0.11).setStroke()
+        major.stroke()
+
+        // Lignes de cote haut et gauche, avec traits d'extrémité.
+        let cote = UIBezierPath()
+        let inset: CGFloat = 26
+        cote.move(to: CGPoint(x: inset, y: inset))
+        cote.addLine(to: CGPoint(x: rect.width - inset, y: inset))
+        cote.move(to: CGPoint(x: inset, y: inset))
+        cote.addLine(to: CGPoint(x: inset, y: rect.height - inset))
+        var tickX = inset
+        while tickX <= rect.width - inset {
+            cote.move(to: CGPoint(x: tickX, y: inset - 5))
+            cote.addLine(to: CGPoint(x: tickX, y: inset + 5))
+            tickX += step * 2
+        }
+        var tickY = inset
+        while tickY <= rect.height - inset {
+            cote.move(to: CGPoint(x: inset - 5, y: tickY))
+            cote.addLine(to: CGPoint(x: inset + 5, y: tickY))
+            tickY += step * 2
+        }
+        cote.lineWidth = 1
+        PlanPalette.paper.withAlphaComponent(0.30).setStroke()
+        cote.stroke()
+
+        // Croix de repérage aux intersections maîtresses.
+        let crosses = UIBezierPath()
+        var cx = step * 4
+        while cx < rect.width {
+            var cy = step * 4
+            while cy < rect.height {
+                crosses.move(to: CGPoint(x: cx - 6, y: cy))
+                crosses.addLine(to: CGPoint(x: cx + 6, y: cy))
+                crosses.move(to: CGPoint(x: cx, y: cy - 6))
+                crosses.addLine(to: CGPoint(x: cx, y: cy + 6))
+                cy += step * 4
+            }
+            cx += step * 4
+        }
+        crosses.lineWidth = 1
+        PlanPalette.orange.withAlphaComponent(0.35).setStroke()
+        crosses.stroke()
+    }
+}
+
+/// Bouton-annotation de plan : angle droit, filet fin, états francs.
+/// Primaire = aplat orange / texte encre ; pressé = inversion ;
+/// désactivé (verrouillé) = encre douce / texte acier, sans fondu.
+final class PlanButton: UIButton {
+    var isPrimary = false { didSet { applyPlanStyle() } }
+
+    override var isHighlighted: Bool { didSet { applyPlanStyle() } }
+    override var isEnabled: Bool { didSet { applyPlanStyle() } }
+
+    func applyPlanStyle() {
+        layer.cornerRadius = 0
+        layer.shadowOpacity = 0
+        if !isEnabled {
+            backgroundColor = PlanPalette.inkSoft
+            layer.borderWidth = 1
+            layer.borderColor = PlanPalette.faint.cgColor
+            setTitleColor(PlanPalette.steel, for: .normal)
+            setTitleColor(PlanPalette.steel, for: .disabled)
+        } else if isHighlighted {
+            backgroundColor = isPrimary ? PlanPalette.paper : PlanPalette.orange
+            layer.borderWidth = 2
+            layer.borderColor = PlanPalette.paper.cgColor
+            setTitleColor(PlanPalette.ink, for: .normal)
+            setTitleColor(PlanPalette.ink, for: .highlighted)
+        } else if isPrimary {
+            backgroundColor = PlanPalette.orange
+            layer.borderWidth = 2
+            layer.borderColor = PlanPalette.paper.cgColor
+            setTitleColor(PlanPalette.ink, for: .normal)
+        } else {
+            backgroundColor = PlanPalette.inkSoft
+            layer.borderWidth = 1
+            layer.borderColor = PlanPalette.line.cgColor
+            setTitleColor(PlanPalette.paper, for: .normal)
+        }
+    }
+}
+
 // MARK: - Contrôleur principal
 
 final class GameViewController: UIViewController, MTKViewDelegate {
@@ -109,7 +250,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var framesSinceScaleCheck = 0
 
     // Joueur
-    private var playerPos = SIMD3<Float>(12, 0.5, 16.8)   // pieds, mètres
+    private var playerPos = SIMD3<Float>(22.2, 0.5, 29.9)   // pieds, mètres
     private var playerVel = SIMD3<Float>(0, 0, 0)
     private var yaw: Float = 0
     private var pitch: Float = 0
@@ -171,17 +312,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private let missions: [MissionDef] = [
-        MissionDef(title: "Mission 1 — Première villa",
-                   subtitle: "Vole 3 objets. 2 caméras. L'alarme te laisse 75 s.",
-                   requiredLoot: 3, timeLimit: 75, cameraCount: 2, variant: 0,
+        MissionDef(title: "Mission 1 — Le domaine",
+                   subtitle: "Vole 3 objets dans le domaine. 3 caméras. L'alarme te laisse 90 s.",
+                   requiredLoot: 3, timeLimit: 90, cameraCount: 3, variant: 0,
                    daylight: 1.0, rewardText: "Débloque : explosifs à poser"),
         MissionDef(title: "Mission 2 — Le coffre",
-                   subtitle: "Vole 4 objets, dont le lingot. Coffre scellé au métal : explose-le. 60 s.",
-                   requiredLoot: 4, timeLimit: 60, cameraCount: 4, variant: 1,
+                   subtitle: "Vole 4 objets, dont le lingot. Coffre scellé, aile est ouverte. 6 caméras. 80 s.",
+                   requiredLoot: 4, timeLimit: 80, cameraCount: 6, variant: 1,
                    daylight: 0.55, rewardText: "Débloque : lance-roquettes"),
         MissionDef(title: "Mission 3 — Nuit de gala",
-                   subtitle: "Vole 5 objets de nuit. 5 caméras. 55 s chrono.",
-                   requiredLoot: 5, timeLimit: 55, cameraCount: 5, variant: 2,
+                   subtitle: "Vole 5 objets de nuit, domaine et voisins. 10 caméras. 75 s chrono.",
+                   requiredLoot: 5, timeLimit: 75, cameraCount: 10, variant: 2,
                    daylight: 0.15, rewardText: "La villa n'aura plus de secret pour toi")
     ]
 
@@ -217,6 +358,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var hotbarButtons: [UIButton] = []
     private var hotbarBadges: [UILabel] = []
     private var hotbarLocks: [UILabel] = []
+    private var hotbarNameLabels: [UILabel] = []
+    private var hotbarIconViews: [UIImageView] = []
+    private var healthLabel: UILabel!
+    private var detectionLabel: UILabel!
     private var toolNameLabel: UILabel!
     private var crosshairTicks: [UIView] = []
     private var crosshairDot: UIView!
@@ -229,8 +374,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var detectionBarWidth: CGFloat { 180 * uiScale }
     private var joystickSize: CGFloat { 110 * uiScale }
 
-    private let accent = UIColor(red: 1.0, green: 0.55, blue: 0.15, alpha: 1)
-    private let panelColor = UIColor(red: 0.07, green: 0.09, blue: 0.14, alpha: 0.88)
+    private let accent = PlanPalette.orange
+    private let panelColor = PlanPalette.inkPanel
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
     override var prefersStatusBarHidden: Bool { true }
@@ -240,7 +385,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        view.backgroundColor = PlanPalette.ink
         view.isMultipleTouchEnabled = true
 
         mtkView = MTKView(frame: view.bounds)
@@ -262,7 +407,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         // A13 (iPad 9) plus faible que l'A15 de l'iPhone 13 et écran plus
         // grand : on démarre plus bas, l'adaptation fera le reste.
-        renderScale = isPad ? 0.8 : 1.15
+        renderScale = isPad ? 0.7 : 1.15
 
         world.buildVilla(variant: 0)
         renderer = Renderer(mtkView: mtkView, world: world)
@@ -314,7 +459,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         framesSinceScaleCheck += 1
         guard framesSinceScaleCheck >= 90 else { return }
         framesSinceScaleCheck = 0
-        let minScale: CGFloat = isPad ? 0.55 : 0.75
+        let minScale: CGFloat = isPad ? 0.5 : 0.75
         let maxScale: CGFloat = isPad ? 1.1 : 1.6
         if frameTimeEMA > 1.0 / 28.0 && renderScale > minScale {
             renderScale = max(minScale, renderScale - 0.15)
@@ -325,62 +470,171 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
     }
 
-    // MARK: - Construction UI
+    // MARK: - Construction UI (« Plan de casse »)
+    //
+    // Direction artistique : fond encre plate, lignes blanches fines
+    // comme un plan d'architecte, un seul accent orange sécurité,
+    // typographie monospace en capitales, angles droits partout.
+    // Zéro dégradé, zéro ombre molle, zéro effet verre, zéro emoji.
+    // Boutons = annotations de plan numérotées, barre d'outils =
+    // cartouche technique, objectif = cote. Seule exception couleur :
+    // le rouge fonctionnel, réservé au danger immédiat (alarme,
+    // détection critique, santé basse, action impossible).
+
+    /// Texte d'interface : toujours en capitales (DA plan).
+    private func planText(_ s: String) -> String {
+        s.uppercased(with: Locale(identifier: "fr_FR"))
+    }
 
     private func makeLabel(_ text: String, size: CGFloat, weight: UIFont.Weight = .semibold,
-                           color: UIColor = .white, align: NSTextAlignment = .center) -> UILabel {
+                           color: UIColor = PlanPalette.paper,
+                           align: NSTextAlignment = .center) -> UILabel {
         let l = UILabel()
-        l.text = text
-        l.font = .systemFont(ofSize: size * uiScale, weight: weight)
+        l.font = .monospacedSystemFont(ofSize: size * uiScale, weight: weight)
         l.textColor = color
         l.textAlignment = align
         l.numberOfLines = 0
         l.isUserInteractionEnabled = false
+        // Léger crénage d'annotation technique sur les titres.
+        let kern: CGFloat = size >= 24 ? 1.4 : (size >= 15 ? 0.6 : 0.3)
+        l.attributedText = NSAttributedString(
+            string: planText(text),
+            attributes: [.font: l.font!, .foregroundColor: color, .kern: kern])
         return l
     }
 
+    /// Bouton-annotation : rectangle franc, filet fin, pastille carrée
+    /// à gauche. Primaire = aplat orange sécurité, texte encre.
     private func makeButton(_ title: String, size: CGFloat = 19,
-                            bg: UIColor? = nil) -> UIButton {
-        let b = UIButton(type: .custom)
-        b.setTitle(title, for: .normal)
-        b.setTitleColor(.white, for: .normal)
-        b.setTitleColor(UIColor(white: 1, alpha: 0.35), for: .disabled)
-        b.titleLabel?.font = .systemFont(ofSize: size * uiScale, weight: .bold)
+                            primary: Bool = false,
+                            align: NSTextAlignment = .center,
+                            marker: Bool = true) -> PlanButton {
+        let b = PlanButton(type: .custom)
+        b.isPrimary = primary
+        b.setTitle(planText(title), for: .normal)
+        b.titleLabel?.font = .monospacedSystemFont(ofSize: size * uiScale, weight: .bold)
         b.titleLabel?.numberOfLines = 0
-        b.titleLabel?.textAlignment = .center
-        b.backgroundColor = bg ?? UIColor(red: 0.13, green: 0.17, blue: 0.26, alpha: 0.95)
-        b.layer.cornerRadius = 14
-        b.layer.borderWidth = 1.5
-        b.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
-        b.contentEdgeInsets = UIEdgeInsets(top: 10, left: 18, bottom: 10, right: 18)
+        b.titleLabel?.textAlignment = align
+        b.contentHorizontalAlignment = align == .left ? .left : .center
+        b.contentEdgeInsets = UIEdgeInsets(top: 8, left: marker ? 30 : 12,
+                                           bottom: 8, right: 14)
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44 * uiScale).isActive = true
+        if marker {
+            let square = UIView()
+            square.backgroundColor = primary ? PlanPalette.ink : PlanPalette.orange
+            square.isUserInteractionEnabled = false
+            square.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(square)
+            NSLayoutConstraint.activate([
+                square.leadingAnchor.constraint(equalTo: b.leadingAnchor, constant: 11),
+                square.centerYAnchor.constraint(equalTo: b.centerYAnchor),
+                square.widthAnchor.constraint(equalToConstant: 8 * uiScale),
+                square.heightAnchor.constraint(equalToConstant: 8 * uiScale)
+            ])
+        }
+        b.applyPlanStyle()
         return b
+    }
+
+    /// Filet de plan horizontal.
+    private func makeRule(color: UIColor = PlanPalette.line,
+                          height: CGFloat = 1) -> UIView {
+        let v = UIView()
+        v.backgroundColor = color
+        v.isUserInteractionEnabled = false
+        v.heightAnchor.constraint(equalToConstant: height).isActive = true
+        return v
+    }
+
+    /// Étiquette d'annotation HUD : aplat encre, filet fin, angle droit.
+    private func styleTag(_ label: UILabel,
+                          border: UIColor = PlanPalette.line) {
+        label.backgroundColor = PlanPalette.inkPanel
+        label.layer.cornerRadius = 0
+        label.layer.borderWidth = 1
+        label.layer.borderColor = border.cgColor
+        label.layer.masksToBounds = true
     }
 
     private func makeOverlay() -> UIView {
         let v = UIView()
-        v.backgroundColor = UIColor.black.withAlphaComponent(0.38)
+        v.backgroundColor = PlanPalette.ink.withAlphaComponent(0.82)
         v.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(v)
+        let grid = PlanGridView()
+        grid.isUserInteractionEnabled = false
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        v.addSubview(grid)
         NSLayoutConstraint.activate([
             v.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             v.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             v.topAnchor.constraint(equalTo: view.topAnchor),
-            v.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            v.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            grid.leadingAnchor.constraint(equalTo: v.leadingAnchor),
+            grid.trailingAnchor.constraint(equalTo: v.trailingAnchor),
+            grid.topAnchor.constraint(equalTo: v.topAnchor),
+            grid.bottomAnchor.constraint(equalTo: v.bottomAnchor)
         ])
+        // Mentions de cartouche dans les coins de la feuille.
+        let mentions: [(String, Bool, Bool)] = [
+            ("Plan de casse — ne pas écheller", true, true),
+            ("N ↑", false, true),
+            ("VM — Villa 01", true, false),
+            ("Éch. libre", false, false)
+        ]
+        for (text, left, top) in mentions {
+            let l = makeLabel(text, size: 10, weight: .medium,
+                              color: PlanPalette.paper.withAlphaComponent(0.65),
+                              align: left ? .left : .right)
+            l.translatesAutoresizingMaskIntoConstraints = false
+            v.addSubview(l)
+            NSLayoutConstraint.activate([
+                left ? l.leadingAnchor.constraint(
+                    equalTo: v.safeAreaLayoutGuide.leadingAnchor, constant: 14)
+                     : l.trailingAnchor.constraint(
+                    equalTo: v.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+                top ? l.topAnchor.constraint(
+                    equalTo: v.safeAreaLayoutGuide.topAnchor, constant: 10)
+                    : l.bottomAnchor.constraint(
+                    equalTo: v.safeAreaLayoutGuide.bottomAnchor, constant: -10)
+            ])
+        }
         return v
     }
 
-    private func centeredPanel(in overlay: UIView, width: CGFloat) -> UIStackView {
+    /// Panneau-cartouche centré : aplat encre, filet blanc, repères
+    /// d'angle orange, en-tête technique « VM / PLAN DE CASSE — réf ».
+    private func centeredPanel(in overlay: UIView, width: CGFloat,
+                               ref: String) -> UIStackView {
         let panel = UIView()
-        panel.backgroundColor = panelColor
-        panel.layer.cornerRadius = 22
+        panel.backgroundColor = PlanPalette.inkPanel
+        panel.layer.cornerRadius = 0
         panel.layer.borderWidth = 1.5
-        panel.layer.borderColor = accent.withAlphaComponent(0.55).cgColor
+        panel.layer.borderColor = PlanPalette.paper.cgColor
         panel.translatesAutoresizingMaskIntoConstraints = false
         overlay.addSubview(panel)
+        // Repères d'angle (petits carrés orange centrés sur les coins).
+        for (xAttr, yAttr) in [(NSLayoutConstraint.Attribute.leading, NSLayoutConstraint.Attribute.top),
+                               (.trailing, .top), (.leading, .bottom), (.trailing, .bottom)] {
+            let corner = UIView()
+            corner.backgroundColor = PlanPalette.orange
+            corner.isUserInteractionEnabled = false
+            corner.translatesAutoresizingMaskIntoConstraints = false
+            panel.addSubview(corner)
+            NSLayoutConstraint.activate([
+                NSLayoutConstraint(item: corner, attribute: .centerX,
+                                   relatedBy: .equal, toItem: panel, attribute: xAttr,
+                                   multiplier: 1, constant: 0),
+                NSLayoutConstraint(item: corner, attribute: .centerY,
+                                   relatedBy: .equal, toItem: panel, attribute: yAttr,
+                                   multiplier: 1, constant: 0),
+                corner.widthAnchor.constraint(equalToConstant: 7),
+                corner.heightAnchor.constraint(equalToConstant: 7)
+            ])
+        }
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = 12
+        stack.spacing = 11
         stack.alignment = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false
         panel.addSubview(stack)
@@ -392,42 +646,72 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             panel.bottomAnchor.constraint(lessThanOrEqualTo: overlay.bottomAnchor, constant: -12),
             stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 22),
             stack.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -22),
-            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 18),
-            stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -18)
+            stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -16)
         ])
+        // En-tête de cartouche.
+        let header = UIStackView()
+        header.axis = .horizontal
+        header.alignment = .center
+        header.addArrangedSubview(makeLabel("VM / Plan de casse", size: 11,
+                                            weight: .bold, color: PlanPalette.orange,
+                                            align: .left))
+        header.addArrangedSubview(makeLabel(ref, size: 11, weight: .medium,
+                                            color: PlanPalette.steel, align: .right))
+        stack.addArrangedSubview(header)
+        stack.addArrangedSubview(makeRule())
         return stack
     }
 
     private func buildMenu() {
         menuView = makeOverlay()
-        let stack = centeredPanel(in: menuView, width: 460)
-        let title = makeLabel("VoxelMouche", size: 46, weight: .black, color: accent)
-        let sub = makeLabel("Casse la villa, vole tout, fuis avant la police.\nChaque voxel peut brûler, s'effondrer… ou te servir.",
-                            size: 15, weight: .medium, color: UIColor(white: 1, alpha: 0.85))
-        let story = makeButton("🕵️  Histoire", size: 22, bg: accent)
+        let stack = centeredPanel(in: menuView, width: 520, ref: "Réf. 00 — Menu")
+        stack.spacing = 9
+        stack.addArrangedSubview(makeLabel("Dossier 01 — Villa de luxe", size: 12,
+                                           weight: .bold, color: PlanPalette.orange))
+        stack.addArrangedSubview(makeLabel("VoxelMouche", size: 40, weight: .black,
+                                           color: PlanPalette.paper))
+        stack.addArrangedSubview(makeRule(color: PlanPalette.orange, height: 3))
+        stack.addArrangedSubview(makeLabel(
+            "Casse la villa, vole tout, fuis avant la police.\nChaque voxel peut brûler, s'effondrer… ou te servir.",
+            size: 13, weight: .medium,
+            color: PlanPalette.paper.withAlphaComponent(0.88)))
+        let story = makeButton("01 / Histoire", size: 19, primary: true, align: .left)
         story.addTarget(self, action: #selector(menuStory), for: .touchUpInside)
-        let sandbox = makeButton("🧱  Sandbox libre", size: 22)
+        stack.addArrangedSubview(story)
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.spacing = 9
+        row.distribution = .fillEqually
+        let sandbox = makeButton("02 / Sandbox", size: 16, align: .left)
         sandbox.addTarget(self, action: #selector(menuSandbox), for: .touchUpInside)
-        let help = makeButton("❓  Comment jouer", size: 18)
+        let help = makeButton("03 / Aide", size: 16, align: .left)
         help.addTarget(self, action: #selector(menuHelp), for: .touchUpInside)
-        let foot = makeLabel("V1 0.1.0 — villa de luxe, 3 missions, destruction totale",
-                             size: 12, weight: .regular, color: UIColor(white: 1, alpha: 0.55))
-        [title, sub, story, sandbox, help, foot].forEach { stack.addArrangedSubview($0) }
+        row.addArrangedSubview(sandbox)
+        row.addArrangedSubview(help)
+        stack.addArrangedSubview(row)
+        stack.addArrangedSubview(makeRule())
+        stack.addArrangedSubview(makeLabel(
+            "Réf. VM-0.1.0  |  3 missions  |  Destruction totale",
+            size: 10.5, weight: .medium, color: PlanPalette.steel))
     }
 
     private func buildMissionSelect() {
         missionView = makeOverlay()
-        let stack = centeredPanel(in: missionView, width: 560)
-        stack.addArrangedSubview(makeLabel("Choisis ton casse", size: 30, weight: .black, color: accent))
+        let stack = centeredPanel(in: missionView, width: 600, ref: "Réf. 01 — Missions")
+        stack.spacing = 8
+        stack.addArrangedSubview(makeLabel("Choisis ton casse", size: 24,
+                                           weight: .black, color: PlanPalette.paper,
+                                           align: .left))
         missionButtons = []
         for i in 0..<missions.count {
-            let b = makeButton("", size: 16)
+            let b = makeButton("", size: 13, align: .left)
             b.tag = i + 1
             b.addTarget(self, action: #selector(missionTapped(_:)), for: .touchUpInside)
             missionButtons.append(b)
             stack.addArrangedSubview(b)
         }
-        let back = makeButton("← Retour", size: 16)
+        let back = makeButton("← Retour", size: 15, align: .left)
         back.addTarget(self, action: #selector(backToMenu), for: .touchUpInside)
         stack.addArrangedSubview(back)
     }
@@ -437,87 +721,156 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let m = missions[i]
             let unlocked = (i + 1) <= unlockedMission
             let best = UserDefaults.standard.integer(forKey: "vm.bestMoney\(i + 1)")
-            var text = "\(m.title)\n\(m.subtitle)\n\(m.rewardText)"
-            if best > 0 { text += "   •   Record : \(best) €" }
-            if !unlocked { text = "🔒 \(m.title)\nTermine la mission précédente pour débloquer." }
-            b.setTitle(text, for: .normal)
+            var text = "0\(i + 1) — \(m.title)\n\(m.subtitle)\n\(m.rewardText)"
+            if best > 0 { text += "   |   Record : \(best) €" }
+            if !unlocked {
+                text = "0\(i + 1) — [Verrouillé] \(m.title)\nTerminer la mission précédente pour débloquer."
+            }
+            b.setTitle(planText(text), for: .normal)
             b.isEnabled = unlocked
-            b.alpha = unlocked ? 1 : 0.55
+            b.alpha = 1   // l'état verrouillé est porté par le style, pas un fondu
         }
+    }
+
+    private func makeHelpItem(_ number: String, _ title: String,
+                              _ body: String) -> UIView {
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.spacing = 9
+        row.alignment = .top
+        let num = makeLabel(number, size: 13, weight: .black,
+                            color: PlanPalette.orange, align: .left)
+        num.widthAnchor.constraint(equalToConstant: 30 * uiScale).isActive = true
+        row.addArrangedSubview(num)
+        row.addArrangedSubview(makeLabel("\(title)\n\(body)", size: 11,
+                                         weight: .medium,
+                                         color: PlanPalette.paper.withAlphaComponent(0.92),
+                                         align: .left))
+        return row
     }
 
     private func buildHelp() {
         helpView = makeOverlay()
-        let stack = centeredPanel(in: helpView, width: 620)
-        stack.addArrangedSubview(makeLabel("Comment jouer", size: 28, weight: .black, color: accent))
-        let body = makeLabel("""
-        🕹️ Joystick à gauche pour marcher (pousse à fond pour courir), glisse à droite pour regarder. Le crosshair au centre vise.
-        🔨 Bouton d'action : casser, couper, poser, tirer… En sandbox, si un matériau est sélectionné, il sert à CONSTRUIRE.
-        ⬆️ Bouton saut à côté. Barre du bas : tes outils et matériaux (cadenas = à débloquer en histoire). Le crosshair devient orange sur une cible cassable, rouge si c'est trop dur, vert si tu peux construire.
-        🕵️ Histoire : prépare ton casse sans limite, mais dès que tu voles un objet, qu'une caméra te repère ou que ça explose, l'alarme démarre le chrono. Vole le nombre d'objets demandé puis rejoins le camion vert.
-        📷 Les cônes jaunes sont les caméras : traverse-les vite ou détruis-les. Rouge = tu es en train d'être repéré !
-        🔥 Le bois brûle, le feu se propage, et ce qui n'est plus soutenu s'effondre. Les débris retombent et restent en tas de gravats au sol : dégage-les à la masse si un passage est bouché. Le métal et l'or résistent à presque tout.
-        🧱 Sandbox : tout est débloqué, construis et détruis librement, sauvegarde dans 3 emplacements (menu pause).
-        """, size: 14.5, weight: .medium, align: .left)
-        stack.addArrangedSubview(body)
-        let back = makeButton("← Retour", size: 16)
+        let stack = centeredPanel(in: helpView, width: 760, ref: "Réf. 02 — Notice")
+        stack.spacing = 8
+        stack.addArrangedSubview(makeLabel("Comment jouer", size: 22,
+                                           weight: .black, color: PlanPalette.paper,
+                                           align: .left))
+        // Notice en deux colonnes d'annotations numérotées.
+        let columns = UIStackView()
+        columns.axis = .horizontal
+        columns.spacing = 20
+        columns.alignment = .top
+        columns.distribution = .fillEqually
+        let left = UIStackView()
+        left.axis = .vertical
+        left.spacing = 8
+        let right = UIStackView()
+        right.axis = .vertical
+        right.spacing = 8
+        left.addArrangedSubview(makeHelpItem("01", "Déplacement",
+            "Joystick à gauche, poussé à fond = course. Glisser à droite pour viser, viseur au centre."))
+        left.addArrangedSubview(makeHelpItem("02", "Action",
+            "Bouton orange : casser, couper, poser, tirer. En sandbox, un matériau sélectionné = construire. Saut à côté."))
+        left.addArrangedSubview(makeHelpItem("03", "Viseur",
+            "Blanc : rien. Orange : action possible. Rouge : trop dur, ou munitions vides."))
+        left.addArrangedSubview(makeHelpItem("04", "Histoire",
+            "Préparer sans limite. Vol, caméra ou explosion déclenche l'alarme et le chrono. Butin requis, puis zone de fuite."))
+        right.addArrangedSubview(makeHelpItem("05", "Caméras",
+            "Cônes au sol : traverser vite ou détruire la caméra. La barre de détection monte quand on te voit."))
+        right.addArrangedSubview(makeHelpItem("06", "Destruction",
+            "Le bois brûle, le feu se propage, sans soutien ça s'effondre. Les gravats restent au sol : les dégager à la masse."))
+        right.addArrangedSubview(makeHelpItem("07", "Matériaux",
+            "Métal et or résistent à presque tout. Explosifs et roquettes se débloquent en finissant les missions."))
+        right.addArrangedSubview(makeHelpItem("08", "Sandbox",
+            "Tout est débloqué : construire, détruire, 3 sauvegardes via le menu pause."))
+        columns.addArrangedSubview(left)
+        columns.addArrangedSubview(right)
+        stack.addArrangedSubview(columns)
+        let back = makeButton("← Retour", size: 15, align: .left)
         back.addTarget(self, action: #selector(backToMenu), for: .touchUpInside)
         stack.addArrangedSubview(back)
     }
 
     private func buildPause() {
         pauseView = makeOverlay()
-        let stack = centeredPanel(in: pauseView, width: 480)
-        stack.addArrangedSubview(makeLabel("Pause", size: 30, weight: .black, color: accent))
-        let resume = makeButton("▶️  Reprendre", size: 20, bg: accent)
+        let stack = centeredPanel(in: pauseView, width: 580, ref: "Réf. 03 — Pause")
+        stack.spacing = 9
+        stack.addArrangedSubview(makeLabel("Pause", size: 26, weight: .black,
+                                           color: PlanPalette.paper, align: .left))
+        // Deux colonnes : commandes à gauche, sauvegardes à droite.
+        // En histoire, la colonne sauvegardes est masquée et la
+        // colonne commandes reprend toute la largeur du cartouche.
+        let columns = UIStackView()
+        columns.axis = .horizontal
+        columns.spacing = 14
+        columns.alignment = .top
+        columns.distribution = .fillEqually
+        let commands = UIStackView()
+        commands.axis = .vertical
+        commands.spacing = 9
+        let resume = makeButton("01 / Reprendre", size: 17, primary: true, align: .left)
         resume.addTarget(self, action: #selector(resumeTapped), for: .touchUpInside)
-        let restart = makeButton("🔄  Recommencer", size: 18)
+        let restart = makeButton("02 / Recommencer", size: 15, align: .left)
         restart.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
-        stack.addArrangedSubview(resume)
-        stack.addArrangedSubview(restart)
+        let menu = makeButton("03 / Menu principal", size: 15, align: .left)
+        menu.addTarget(self, action: #selector(backToMenu), for: .touchUpInside)
+        commands.addArrangedSubview(resume)
+        commands.addArrangedSubview(restart)
+        commands.addArrangedSubview(menu)
+        columns.addArrangedSubview(commands)
 
         pauseSandboxStack = UIStackView()
         pauseSandboxStack.axis = .vertical
         pauseSandboxStack.spacing = 8
-        pauseSandboxStack.addArrangedSubview(makeLabel("Sauvegardes sandbox", size: 15, weight: .bold,
-                                                       color: UIColor(white: 1, alpha: 0.8)))
+        pauseSandboxStack.addArrangedSubview(makeLabel(
+            "Sauvegardes sandbox", size: 12, weight: .bold,
+            color: PlanPalette.orange, align: .left))
         for slot in 1...3 {
             let row = UIStackView()
             row.axis = .horizontal
-            row.spacing = 8
-            row.distribution = .fillEqually
-            let save = makeButton("💾 Sauver \(slot)", size: 15)
+            row.spacing = 7
+            row.alignment = .fill
+            let slotLabel = makeLabel("Empl. 0\(slot)", size: 11.5, weight: .bold,
+                                      color: PlanPalette.steel, align: .left)
+            slotLabel.widthAnchor.constraint(equalToConstant: 62 * uiScale).isActive = true
+            row.addArrangedSubview(slotLabel)
+            let save = makeButton("Sauver", size: 13, marker: false)
             save.tag = slot
             save.addTarget(self, action: #selector(saveSlotTapped(_:)), for: .touchUpInside)
-            let load = makeButton("📂 Charger \(slot)", size: 15)
+            let load = makeButton("Charger", size: 13, marker: false)
             load.tag = slot
             load.addTarget(self, action: #selector(loadSlotTapped(_:)), for: .touchUpInside)
             row.addArrangedSubview(save)
             row.addArrangedSubview(load)
             pauseSandboxStack.addArrangedSubview(row)
         }
-        let reset = makeButton("🏠  Réinitialiser la villa", size: 15)
+        let reset = makeButton("Réinitialiser la villa", size: 13, align: .left)
         reset.addTarget(self, action: #selector(resetVillaTapped), for: .touchUpInside)
         pauseSandboxStack.addArrangedSubview(reset)
-        stack.addArrangedSubview(pauseSandboxStack)
-
-        let menu = makeButton("🏠  Menu principal", size: 18)
-        menu.addTarget(self, action: #selector(backToMenu), for: .touchUpInside)
-        stack.addArrangedSubview(menu)
+        columns.addArrangedSubview(pauseSandboxStack)
+        stack.addArrangedSubview(columns)
     }
 
     private func buildEnd() {
         endView = makeOverlay()
-        let stack = centeredPanel(in: endView, width: 500)
-        endTitleLabel = makeLabel("", size: 34, weight: .black, color: accent)
-        endBodyLabel = makeLabel("", size: 17, weight: .medium)
+        let stack = centeredPanel(in: endView, width: 520, ref: "Réf. 04 — Rapport")
+        stack.spacing = 9
+        stack.addArrangedSubview(makeLabel("Rapport d'intervention", size: 12,
+                                           weight: .bold, color: PlanPalette.orange,
+                                           align: .left))
+        endTitleLabel = makeLabel("", size: 28, weight: .black,
+                                  color: PlanPalette.paper, align: .left)
+        endBodyLabel = makeLabel("", size: 14, weight: .medium, align: .left)
         stack.addArrangedSubview(endTitleLabel)
+        stack.addArrangedSubview(makeRule(color: PlanPalette.orange, height: 3))
         stack.addArrangedSubview(endBodyLabel)
-        nextMissionButton = makeButton("Mission suivante →", size: 20, bg: accent)
+        nextMissionButton = makeButton("Mission suivante →", size: 18,
+                                       primary: true, align: .left)
         nextMissionButton.addTarget(self, action: #selector(nextMissionTapped), for: .touchUpInside)
-        let retry = makeButton("🔄  Rejouer", size: 18)
+        let retry = makeButton("Rejouer", size: 16, align: .left)
         retry.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
-        let menu = makeButton("🏠  Menu principal", size: 18)
+        let menu = makeButton("Menu principal", size: 16, align: .left)
         menu.addTarget(self, action: #selector(backToMenu), for: .touchUpInside)
         stack.addArrangedSubview(nextMissionButton)
         stack.addArrangedSubview(retry)
@@ -531,10 +884,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             hudElements.append(v)
         }
 
+        // Cadre d'alarme : filet rouge fonctionnel, pulsé en refreshHUD.
         alarmBorder = UIView()
         alarmBorder.backgroundColor = .clear
-        alarmBorder.layer.borderWidth = 6
-        alarmBorder.layer.borderColor = UIColor.red.withAlphaComponent(0.0).cgColor
+        alarmBorder.layer.borderWidth = 5
+        alarmBorder.layer.borderColor = PlanPalette.alert.withAlphaComponent(0).cgColor
         alarmBorder.isUserInteractionEnabled = false
         hud(alarmBorder)
         NSLayoutConstraint.activate([
@@ -544,21 +898,20 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             alarmBorder.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
-        // Crosshair : 4 branches avec jour central + point, ombre portée
-        // pour rester lisible sur ciel clair comme sur mur sombre.
+        // Viseur de plan : 4 traits francs à jour central + point carré.
+        // Lisibilité sans ombre : chaque trait porte un liseré encre,
+        // visible sur ciel clair comme sur mur sombre.
         crosshairTicks = []
         let tickOffsets: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (-13, 0, 9, 2.5), (13, 0, 9, 2.5),
-            (0, -13, 2.5, 9), (0, 13, 2.5, 9)
+            (-14, 0, 10, 3), (14, 0, 10, 3),
+            (0, -14, 3, 10), (0, 14, 3, 10)
         ]
         for (ox, oy, w, h) in tickOffsets {
             let tick = UIView()
-            tick.backgroundColor = UIColor(white: 1, alpha: 0.95)
-            tick.layer.cornerRadius = 1.25
-            tick.layer.shadowColor = UIColor.black.cgColor
-            tick.layer.shadowOpacity = 0.65
-            tick.layer.shadowRadius = 1.5
-            tick.layer.shadowOffset = .zero
+            tick.backgroundColor = PlanPalette.paper
+            tick.layer.cornerRadius = 0
+            tick.layer.borderWidth = 1
+            tick.layer.borderColor = PlanPalette.ink.cgColor
             tick.isUserInteractionEnabled = false
             hud(tick)
             NSLayoutConstraint.activate([
@@ -572,21 +925,20 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             crosshairTicks.append(tick)
         }
         crosshairDot = UIView()
-        crosshairDot.backgroundColor = UIColor(white: 1, alpha: 0.95)
-        crosshairDot.layer.cornerRadius = 1.6 * uiScale
-        crosshairDot.layer.shadowColor = UIColor.black.cgColor
-        crosshairDot.layer.shadowOpacity = 0.65
-        crosshairDot.layer.shadowRadius = 1.5
-        crosshairDot.layer.shadowOffset = .zero
+        crosshairDot.backgroundColor = PlanPalette.paper
+        crosshairDot.layer.cornerRadius = 0
+        crosshairDot.layer.borderWidth = 1
+        crosshairDot.layer.borderColor = PlanPalette.ink.cgColor
         crosshairDot.isUserInteractionEnabled = false
         hud(crosshairDot)
         NSLayoutConstraint.activate([
             crosshairDot.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             crosshairDot.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            crosshairDot.widthAnchor.constraint(equalToConstant: 3.2 * uiScale),
-            crosshairDot.heightAnchor.constraint(equalToConstant: 3.2 * uiScale)
+            crosshairDot.widthAnchor.constraint(equalToConstant: 4 * uiScale),
+            crosshairDot.heightAnchor.constraint(equalToConstant: 4 * uiScale)
         ])
-        hitmarkerLabel = makeLabel("✕", size: 20, weight: .black, color: accent)
+        hitmarkerLabel = makeLabel("✕", size: 22, weight: .black,
+                                   color: PlanPalette.orange)
         hitmarkerLabel.alpha = 0
         hud(hitmarkerLabel)
         NSLayoutConstraint.activate([
@@ -594,155 +946,217 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             hitmarkerLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
 
-        objectiveLabel = makeLabel("", size: 16, weight: .bold)
-        objectiveLabel.backgroundColor = UIColor.black.withAlphaComponent(0.45)
-        objectiveLabel.layer.cornerRadius = 10
-        objectiveLabel.layer.masksToBounds = true
+        // Cote d'objectif, chrono, butin, toast, outil : étiquettes plan.
+        objectiveLabel = makeLabel("", size: 15, weight: .bold)
+        styleTag(objectiveLabel)
         hud(objectiveLabel)
-        timerLabel = makeLabel("", size: 30, weight: .black, color: accent)
+        timerLabel = makeLabel("", size: 27, weight: .black, color: PlanPalette.orange)
+        styleTag(timerLabel, border: PlanPalette.orange)
+        timerLabel.isHidden = true
         hud(timerLabel)
-        moneyLabel = makeLabel("", size: 18, weight: .black, color: UIColor(red: 1, green: 0.85, blue: 0.3, alpha: 1))
+        moneyLabel = makeLabel("", size: 16, weight: .black, color: PlanPalette.paper)
+        styleTag(moneyLabel)
         hud(moneyLabel)
-        toastLabel = makeLabel("", size: 18, weight: .bold, color: accent)
+        toastLabel = makeLabel("", size: 15, weight: .bold, color: PlanPalette.paper)
+        styleTag(toastLabel, border: PlanPalette.orange)
         toastLabel.alpha = 0
         hud(toastLabel)
-        toolNameLabel = makeLabel("", size: 14, weight: .bold, color: UIColor(white: 1, alpha: 0.9))
+        toolNameLabel = makeLabel("", size: 13, weight: .bold, color: PlanPalette.paper)
+        styleTag(toolNameLabel)
         hud(toolNameLabel)
         NSLayoutConstraint.activate([
             objectiveLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             objectiveLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            objectiveLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 560 * uiScale),
+            objectiveLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 620 * uiScale),
+            objectiveLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 32 * uiScale),
             timerLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            timerLabel.topAnchor.constraint(equalTo: objectiveLabel.bottomAnchor, constant: 2),
+            timerLabel.topAnchor.constraint(equalTo: objectiveLabel.bottomAnchor, constant: 6),
+            timerLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 40 * uiScale),
             moneyLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             moneyLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            moneyLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 32 * uiScale),
             toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toastLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 110 * uiScale),
+            toastLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 118 * uiScale),
+            toastLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 640 * uiScale),
+            toastLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 34 * uiScale),
             toolNameLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toolNameLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -88 * uiScale)
+            toolNameLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -92 * uiScale),
+            toolNameLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 28 * uiScale)
         ])
 
-        // Santé
+        // État (santé) : jauge droite graduée comme une cote.
+        healthLabel = makeLabel("État", size: 10, weight: .bold,
+                                color: PlanPalette.orange, align: .left)
+        hud(healthLabel)
         let healthBg = UIView()
-        healthBg.backgroundColor = UIColor.black.withAlphaComponent(0.5)
-        healthBg.layer.cornerRadius = 6
+        healthBg.backgroundColor = PlanPalette.ink.withAlphaComponent(0.75)
+        healthBg.layer.cornerRadius = 0
+        healthBg.layer.borderWidth = 1
+        healthBg.layer.borderColor = PlanPalette.paper.cgColor
         healthBg.isUserInteractionEnabled = false
         hud(healthBg)
         healthFill = UIView()
-        healthFill.backgroundColor = UIColor(red: 0.3, green: 0.9, blue: 0.4, alpha: 1)
-        healthFill.layer.cornerRadius = 6
+        healthFill.backgroundColor = PlanPalette.paper
+        healthFill.layer.cornerRadius = 0
         healthFill.isUserInteractionEnabled = false
         hud(healthFill)
         healthFillWidth = healthFill.widthAnchor.constraint(equalToConstant: healthBarWidth)
         NSLayoutConstraint.activate([
-            healthBg.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 64),
-            healthBg.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+            healthLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 68),
+            healthLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            healthBg.leadingAnchor.constraint(equalTo: healthLabel.leadingAnchor),
+            healthBg.topAnchor.constraint(equalTo: healthLabel.bottomAnchor, constant: 3),
             healthBg.widthAnchor.constraint(equalToConstant: healthBarWidth),
-            healthBg.heightAnchor.constraint(equalToConstant: 12 * uiScale),
+            healthBg.heightAnchor.constraint(equalToConstant: 13 * uiScale),
             healthFill.leadingAnchor.constraint(equalTo: healthBg.leadingAnchor),
             healthFill.topAnchor.constraint(equalTo: healthBg.topAnchor),
             healthFill.heightAnchor.constraint(equalTo: healthBg.heightAnchor),
             healthFillWidth
         ])
+        // Graduations de la jauge, par-dessus le remplissage.
+        for fraction in [0.25, 0.5, 0.75] as [CGFloat] {
+            let tick = UIView()
+            tick.backgroundColor = PlanPalette.ink
+            tick.isUserInteractionEnabled = false
+            hud(tick)
+            NSLayoutConstraint.activate([
+                tick.leadingAnchor.constraint(equalTo: healthBg.leadingAnchor,
+                                              constant: healthBarWidth * fraction),
+                tick.topAnchor.constraint(equalTo: healthBg.topAnchor),
+                tick.widthAnchor.constraint(equalToConstant: 1.5),
+                tick.heightAnchor.constraint(equalTo: healthBg.heightAnchor)
+            ])
+        }
 
-        // Détection caméra
+        // Détection caméra : jauge orange, rouge au seuil critique.
+        detectionLabel = makeLabel("Détection", size: 10, weight: .bold,
+                                   color: PlanPalette.orange)
+        detectionLabel.isHidden = true
+        hud(detectionLabel)
         detectionBar = UIView()
-        detectionBar.backgroundColor = UIColor.black.withAlphaComponent(0.5)
-        detectionBar.layer.cornerRadius = 6
+        detectionBar.backgroundColor = PlanPalette.ink.withAlphaComponent(0.75)
+        detectionBar.layer.cornerRadius = 0
+        detectionBar.layer.borderWidth = 1
+        detectionBar.layer.borderColor = PlanPalette.paper.cgColor
         detectionBar.isUserInteractionEnabled = false
+        detectionBar.isHidden = true
         hud(detectionBar)
         detectionFill = UIView()
-        detectionFill.backgroundColor = .yellow
-        detectionFill.layer.cornerRadius = 6
+        detectionFill.backgroundColor = PlanPalette.orange
+        detectionFill.layer.cornerRadius = 0
         detectionFill.isUserInteractionEnabled = false
+        detectionFill.isHidden = true
         hud(detectionFill)
         detectionFillWidth = detectionFill.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
+            detectionLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            detectionLabel.topAnchor.constraint(equalTo: timerLabel.bottomAnchor, constant: 6),
             detectionBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            detectionBar.topAnchor.constraint(equalTo: timerLabel.bottomAnchor, constant: 4),
+            detectionBar.topAnchor.constraint(equalTo: detectionLabel.bottomAnchor, constant: 3),
             detectionBar.widthAnchor.constraint(equalToConstant: detectionBarWidth),
-            detectionBar.heightAnchor.constraint(equalToConstant: 10 * uiScale),
+            detectionBar.heightAnchor.constraint(equalToConstant: 11 * uiScale),
             detectionFill.leadingAnchor.constraint(equalTo: detectionBar.leadingAnchor),
             detectionFill.topAnchor.constraint(equalTo: detectionBar.topAnchor),
             detectionFill.heightAnchor.constraint(equalTo: detectionBar.heightAnchor),
             detectionFillWidth
         ])
 
-        pauseButton = makeButton("⏸", size: 18)
-        pauseButton.layer.cornerRadius = 22 * uiScale
-        pauseButton.contentEdgeInsets = .zero
+        pauseButton = makeButton("II", size: 16, marker: false)
         pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
         hud(pauseButton)
         NSLayoutConstraint.activate([
             pauseButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             pauseButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            pauseButton.widthAnchor.constraint(equalToConstant: 44 * uiScale),
-            pauseButton.heightAnchor.constraint(equalToConstant: 44 * uiScale)
+            pauseButton.widthAnchor.constraint(equalToConstant: 48 * uiScale),
+            pauseButton.heightAnchor.constraint(equalToConstant: 48 * uiScale)
         ])
 
-        // Joystick (positionné dynamiquement, frame-based)
+        // Joystick de plan : cadre carré à croix de repérage, curseur
+        // carré blanc à centre orange (positionné en frame, dynamique).
         joystickBase = UIView()
-        joystickBase.backgroundColor = UIColor(white: 1, alpha: 0.10)
-        joystickBase.layer.cornerRadius = joystickSize / 2
-        joystickBase.layer.borderWidth = 2
-        joystickBase.layer.borderColor = UIColor(white: 1, alpha: 0.35).cgColor
+        joystickBase.backgroundColor = PlanPalette.ink.withAlphaComponent(0.38)
+        joystickBase.layer.cornerRadius = 0
+        joystickBase.layer.borderWidth = 1.5
+        joystickBase.layer.borderColor = PlanPalette.paper.withAlphaComponent(0.85).cgColor
         joystickBase.isUserInteractionEnabled = false
         joystickBase.frame = CGRect(x: 30, y: 220, width: joystickSize, height: joystickSize)
         view.addSubview(joystickBase)
         hudElements.append(joystickBase)
+        for vertical in [true, false] {
+            let cross = UIView()
+            cross.backgroundColor = PlanPalette.paper.withAlphaComponent(0.35)
+            cross.isUserInteractionEnabled = false
+            cross.translatesAutoresizingMaskIntoConstraints = false
+            joystickBase.addSubview(cross)
+            if vertical {
+                NSLayoutConstraint.activate([
+                    cross.centerXAnchor.constraint(equalTo: joystickBase.centerXAnchor),
+                    cross.topAnchor.constraint(equalTo: joystickBase.topAnchor),
+                    cross.bottomAnchor.constraint(equalTo: joystickBase.bottomAnchor),
+                    cross.widthAnchor.constraint(equalToConstant: 1)
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    cross.centerYAnchor.constraint(equalTo: joystickBase.centerYAnchor),
+                    cross.leadingAnchor.constraint(equalTo: joystickBase.leadingAnchor),
+                    cross.trailingAnchor.constraint(equalTo: joystickBase.trailingAnchor),
+                    cross.heightAnchor.constraint(equalToConstant: 1)
+                ])
+            }
+        }
         joystickKnob = UIView()
-        joystickKnob.backgroundColor = UIColor(white: 1, alpha: 0.45)
-        joystickKnob.layer.cornerRadius = 26 * uiScale
+        joystickKnob.backgroundColor = PlanPalette.paper.withAlphaComponent(0.92)
+        joystickKnob.layer.cornerRadius = 0
+        joystickKnob.layer.borderWidth = 2
+        joystickKnob.layer.borderColor = PlanPalette.ink.cgColor
         joystickKnob.isUserInteractionEnabled = false
         joystickKnob.frame = CGRect(x: 59, y: 249, width: 52 * uiScale, height: 52 * uiScale)
         view.addSubview(joystickKnob)
         hudElements.append(joystickKnob)
+        let knobCenter = UIView()
+        knobCenter.backgroundColor = PlanPalette.orange
+        knobCenter.isUserInteractionEnabled = false
+        knobCenter.translatesAutoresizingMaskIntoConstraints = false
+        joystickKnob.addSubview(knobCenter)
+        NSLayoutConstraint.activate([
+            knobCenter.centerXAnchor.constraint(equalTo: joystickKnob.centerXAnchor),
+            knobCenter.centerYAnchor.constraint(equalTo: joystickKnob.centerYAnchor),
+            knobCenter.widthAnchor.constraint(equalToConstant: 11 * uiScale),
+            knobCenter.heightAnchor.constraint(equalToConstant: 11 * uiScale)
+        ])
 
-        // Boutons d'action / saut
-        actionButton = makeButton("Casser", size: 16, bg: accent.withAlphaComponent(0.92))
-        actionButton.layer.cornerRadius = 39 * uiScale
-        actionButton.layer.borderWidth = 2.5
-        actionButton.layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor
-        actionButton.layer.shadowColor = UIColor.black.cgColor
-        actionButton.layer.shadowOpacity = 0.45
-        actionButton.layer.shadowRadius = 6
-        actionButton.layer.shadowOffset = CGSize(width: 0, height: 3)
-        actionButton.contentEdgeInsets = .zero
+        // Action / saut : annotations carrées, zones tactiles larges.
+        // État pressé = inversion franche (PlanButton), aucun rebond.
+        actionButton = makeButton("Casser", size: 15, primary: true, marker: false)
         actionButton.addTarget(self, action: #selector(actionDown), for: .touchDown)
         actionButton.addTarget(self, action: #selector(actionUp),
                                for: [.touchUpInside, .touchUpOutside, .touchCancel])
         hud(actionButton)
-        jumpButton = makeButton("⬆️\nSaut", size: 14)
-        jumpButton.layer.cornerRadius = 32 * uiScale
-        jumpButton.layer.borderWidth = 2
-        jumpButton.layer.borderColor = UIColor(white: 1, alpha: 0.55).cgColor
-        jumpButton.layer.shadowColor = UIColor.black.cgColor
-        jumpButton.layer.shadowOpacity = 0.4
-        jumpButton.layer.shadowRadius = 5
-        jumpButton.layer.shadowOffset = CGSize(width: 0, height: 2)
-        jumpButton.contentEdgeInsets = .zero
+        jumpButton = makeButton("↑\nSaut", size: 13, marker: false)
         jumpButton.addTarget(self, action: #selector(jumpDown), for: .touchDown)
         jumpButton.addTarget(self, action: #selector(jumpUp),
                              for: [.touchUpInside, .touchUpOutside, .touchCancel])
         hud(jumpButton)
         NSLayoutConstraint.activate([
             actionButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -26),
-            actionButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -84 * uiScale),
-            actionButton.widthAnchor.constraint(equalToConstant: 78 * uiScale),
-            actionButton.heightAnchor.constraint(equalToConstant: 78 * uiScale),
+            actionButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -88 * uiScale),
+            actionButton.widthAnchor.constraint(equalToConstant: 84 * uiScale),
+            actionButton.heightAnchor.constraint(equalToConstant: 84 * uiScale),
             jumpButton.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -16),
             jumpButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -30),
-            jumpButton.widthAnchor.constraint(equalToConstant: 64 * uiScale),
-            jumpButton.heightAnchor.constraint(equalToConstant: 64 * uiScale)
+            jumpButton.widthAnchor.constraint(equalToConstant: 68 * uiScale),
+            jumpButton.heightAnchor.constraint(equalToConstant: 68 * uiScale)
         ])
 
+        // Barre d'outils = cartouche technique : aplat encre, filet
+        // blanc, cases carrées séparées par des filets.
         hotbarStack = UIStackView()
         hotbarStack.axis = .horizontal
-        hotbarStack.spacing = 7 * uiScale
-        hotbarStack.backgroundColor = UIColor.black.withAlphaComponent(0.42)
-        hotbarStack.layer.cornerRadius = 16 * uiScale
-        hotbarStack.layer.borderWidth = 1
-        hotbarStack.layer.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
+        hotbarStack.spacing = 6 * uiScale
+        hotbarStack.backgroundColor = PlanPalette.inkPanel
+        hotbarStack.layer.cornerRadius = 0
+        hotbarStack.layer.borderWidth = 1.5
+        hotbarStack.layer.borderColor = PlanPalette.paper.cgColor
         hotbarStack.isLayoutMarginsRelativeArrangement = true
         hotbarStack.layoutMargins = UIEdgeInsets(top: 6 * uiScale, left: 7 * uiScale,
                                                  bottom: 6 * uiScale, right: 7 * uiScale)
@@ -750,7 +1164,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         NSLayoutConstraint.activate([
             hotbarStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
-            hotbarStack.heightAnchor.constraint(equalToConstant: 68 * uiScale)
+            hotbarStack.heightAnchor.constraint(equalToConstant: 74 * uiScale)
         ])
     }
 
@@ -770,11 +1184,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         hotbarButtons = []
         hotbarBadges = []
         hotbarLocks = []
+        hotbarNameLabels = []
+        hotbarIconViews = []
         for (i, kind) in slots.enumerated() {
             let b = UIButton(type: .custom)
             b.tag = i
-            b.layer.cornerRadius = 13 * uiScale
-            b.widthAnchor.constraint(equalToConstant: 56 * uiScale).isActive = true
+            b.layer.cornerRadius = 0
+            b.widthAnchor.constraint(equalToConstant: 58 * uiScale).isActive = true
             b.addTarget(self, action: #selector(slotTapped(_:)), for: .touchUpInside)
             b.addTarget(self, action: #selector(slotPressed(_:)), for: .touchDown)
             b.addTarget(self, action: #selector(slotReleased(_:)),
@@ -785,49 +1201,61 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             iconView.isUserInteractionEnabled = false
             iconView.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(iconView)
-            let nameLabel = makeLabel(kind.shortName, size: 9.5, weight: .bold,
-                                      color: UIColor(white: 1, alpha: 0.92))
+            let nameLabel = makeLabel(kind.shortName, size: 9, weight: .bold,
+                                      color: PlanPalette.paper)
             nameLabel.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(nameLabel)
-            let badge = makeLabel("", size: 10, weight: .black, color: .white)
-            badge.backgroundColor = UIColor(red: 0.85, green: 0.2, blue: 0.15, alpha: 0.95)
-            badge.layer.cornerRadius = 8 * uiScale
+            // Compteur de munitions : pastille carrée, jamais un rond.
+            let badge = makeLabel("", size: 10, weight: .black, color: PlanPalette.ink)
+            badge.backgroundColor = PlanPalette.orange
+            badge.layer.cornerRadius = 0
+            badge.layer.borderWidth = 1
+            badge.layer.borderColor = PlanPalette.ink.cgColor
             badge.layer.masksToBounds = true
             badge.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(badge)
-            let lock = makeLabel("🔒", size: 15, weight: .bold)
+            // Verrou : étiquette texte, pas d'emoji cadenas.
+            let lock = makeLabel("Verrou.", size: 8, weight: .black,
+                                 color: PlanPalette.ink)
+            lock.backgroundColor = PlanPalette.orange
+            lock.layer.cornerRadius = 0
+            lock.layer.borderWidth = 1
+            lock.layer.borderColor = PlanPalette.ink.cgColor
+            lock.layer.masksToBounds = true
             lock.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(lock)
             NSLayoutConstraint.activate([
                 iconView.centerXAnchor.constraint(equalTo: b.centerXAnchor),
                 iconView.topAnchor.constraint(equalTo: b.topAnchor, constant: 5 * uiScale),
-                iconView.widthAnchor.constraint(equalToConstant: 30 * uiScale),
-                iconView.heightAnchor.constraint(equalToConstant: 30 * uiScale),
+                iconView.widthAnchor.constraint(equalToConstant: 32 * uiScale),
+                iconView.heightAnchor.constraint(equalToConstant: 32 * uiScale),
                 nameLabel.centerXAnchor.constraint(equalTo: b.centerXAnchor),
                 nameLabel.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -4 * uiScale),
                 badge.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -3 * uiScale),
                 badge.topAnchor.constraint(equalTo: b.topAnchor, constant: 3 * uiScale),
-                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 18 * uiScale),
-                badge.heightAnchor.constraint(equalToConstant: 16 * uiScale),
+                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 19 * uiScale),
+                badge.heightAnchor.constraint(equalToConstant: 17 * uiScale),
                 lock.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-                lock.centerYAnchor.constraint(equalTo: b.centerYAnchor, constant: -6 * uiScale)
+                lock.centerYAnchor.constraint(equalTo: b.centerYAnchor, constant: -7 * uiScale),
+                lock.heightAnchor.constraint(equalToConstant: 16 * uiScale)
             ])
             hotbarStack.addArrangedSubview(b)
             hotbarButtons.append(b)
             hotbarBadges.append(badge)
             hotbarLocks.append(lock)
+            hotbarNameLabels.append(nameLabel)
+            hotbarIconViews.append(iconView)
         }
         refreshHotbarSelection()
     }
 
     @objc private func slotPressed(_ sender: UIButton) {
-        sender.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+        // Pressé = inversion encre/blanc franche, sans mise à l'échelle.
+        sender.backgroundColor = PlanPalette.paper
     }
 
     @objc private func slotReleased(_ sender: UIButton) {
-        let selected = sender.tag == selectedSlot
-        sender.transform = selected
-            ? CGAffineTransform(scaleX: 1.08, y: 1.08) : .identity
+        refreshHotbarSelection()
     }
 
     private func refreshHotbarSelection() {
@@ -836,30 +1264,39 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let kind = slots[i]
             let selected = i == selectedSlot
             let locked = isLocked(kind)
-            b.backgroundColor = selected
-                ? accent.withAlphaComponent(0.95)
-                : UIColor(red: 0.13, green: 0.17, blue: 0.26, alpha: 0.88)
-            b.layer.borderColor = selected ? UIColor.white.cgColor
-                                           : UIColor(white: 1, alpha: 0.18).cgColor
-            b.layer.borderWidth = selected ? 2.5 : 1.5
-            b.layer.shadowColor = UIColor.black.cgColor
-            b.layer.shadowOpacity = selected ? 0.45 : 0.2
-            b.layer.shadowRadius = selected ? 6 : 3
-            b.layer.shadowOffset = CGSize(width: 0, height: 2)
-            b.transform = selected
-                ? CGAffineTransform(scaleX: 1.08, y: 1.08) : .identity
-            b.alpha = locked ? 0.55 : 1
+            // Sélectionné : aplat orange, icône et nom en encre.
+            // Verrouillé : aplat encre, pictogramme estompé, étiquette
+            // VERROU. opaque par-dessus.
+            b.backgroundColor = selected ? PlanPalette.orange
+                                         : (locked ? PlanPalette.ink : PlanPalette.inkSoft)
+            b.layer.borderColor = selected ? PlanPalette.paper.cgColor
+                                           : PlanPalette.faint.cgColor
+            b.layer.borderWidth = selected ? 2 : 1
+            b.alpha = 1
+            if i < hotbarIconViews.count {
+                hotbarIconViews[i].image = makeToolIcon(kind, selected: selected)
+                hotbarIconViews[i].alpha = locked ? 0.30 : 1
+            }
+            if i < hotbarNameLabels.count {
+                hotbarNameLabels[i].textColor = selected ? PlanPalette.ink
+                                                         : PlanPalette.paper
+                hotbarNameLabels[i].alpha = locked ? 0.45 : 1
+            }
             if i < hotbarLocks.count {
                 hotbarLocks[i].isHidden = !locked
             }
             if i < hotbarBadges.count {
                 let badge = hotbarBadges[i]
-                if isStory && kind == .charge {
-                    badge.text = "\(max(0, chargeAmmo))"
+                let ammo: Int? = (isStory && kind == .charge) ? chargeAmmo
+                               : (isStory && kind == .rocket) ? rocketAmmo : nil
+                if let ammo = ammo {
+                    badge.text = "\(max(0, ammo))"
                     badge.isHidden = locked
-                } else if isStory && kind == .rocket {
-                    badge.text = "\(max(0, rocketAmmo))"
-                    badge.isHidden = locked
+                    // Munitions vides : rouge fonctionnel, impossible à rater.
+                    badge.backgroundColor = ammo == 0 ? PlanPalette.alert
+                        : (selected ? PlanPalette.ink : PlanPalette.orange)
+                    badge.textColor = ammo == 0 ? PlanPalette.paper
+                        : (selected ? PlanPalette.paper : PlanPalette.ink)
                 } else {
                     badge.isHidden = true
                 }
@@ -867,119 +1304,135 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
         if selectedSlot < slots.count {
             let kind = slots[selectedSlot]
-            actionButton.setTitle(kind.actionLabel, for: .normal)
-            var label = kind.name
-            if kind == .charge && chargeAmmo >= 0 && isStory { label += "  ×\(chargeAmmo)" }
-            if kind == .rocket && isStory { label += "  ×\(rocketAmmo)" }
-            toolNameLabel.text = label
-            toolNameLabel.backgroundColor = UIColor.black.withAlphaComponent(0.42)
-            toolNameLabel.layer.cornerRadius = 8 * uiScale
-            toolNameLabel.layer.masksToBounds = true
+            actionButton.setTitle(planText(kind.actionLabel), for: .normal)
+            var label = "  Outil — \(kind.name)"
+            var empty = false
+            if kind == .charge && isStory {
+                label += "  |  Mun. ×\(max(0, chargeAmmo))"
+                empty = chargeAmmo == 0
+            }
+            if kind == .rocket && isStory {
+                label += "  |  Mun. ×\(max(0, rocketAmmo))"
+                empty = rocketAmmo == 0
+            }
+            toolNameLabel.text = planText(label + "  ")
+            toolNameLabel.layer.borderColor = (empty ? PlanPalette.alert
+                                                     : PlanPalette.line).cgColor
         }
     }
 
-    /// Icônes d'outils dessinées en code (aucun asset externe) : formes
-    /// simples et lisibles à 30 pt, couleurs proches des viewmodels.
-    private func makeToolIcon(_ kind: ToolKind) -> UIImage {
+    /// Icônes d'outils en trait géométrique fin, comme des symboles de
+    /// plan : contours blancs (encre si sélectionné), un accent orange,
+    /// aucun remplissage pastel, aucun arrondi. Les matériaux se
+    /// distinguent par leur hachure, pas par leur couleur.
+    private func makeToolIcon(_ kind: ToolKind, selected: Bool = false) -> UIImage {
         let side: CGFloat = 60
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
         return renderer.image { _ in
-            func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat,
-                      _ color: UIColor, radius: CGFloat = 2) {
-                color.setFill()
-                UIBezierPath(roundedRect: CGRect(x: x, y: y, width: w, height: h),
-                             cornerRadius: radius).fill()
+            let fg = selected ? PlanPalette.ink : PlanPalette.paper
+            let accent = selected ? PlanPalette.paper : PlanPalette.orange
+            let steel = selected ? PlanPalette.darkSteel : PlanPalette.steel
+
+            func line(_ points: [(CGFloat, CGFloat)], _ color: UIColor,
+                      width: CGFloat = 3.2) {
+                let path = UIBezierPath()
+                for (index, point) in points.enumerated() {
+                    if index == 0 { path.move(to: CGPoint(x: point.0, y: point.1)) }
+                    else { path.addLine(to: CGPoint(x: point.0, y: point.1)) }
+                }
+                path.lineWidth = width
+                path.lineCapStyle = .square
+                path.lineJoinStyle = .miter
+                color.setStroke()
+                path.stroke()
             }
-            func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ color: UIColor) {
-                color.setFill()
-                UIBezierPath(ovalIn: CGRect(x: x - r, y: y - r,
-                                            width: r * 2, height: r * 2)).fill()
+            func strokeRect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat,
+                            _ color: UIColor, width: CGFloat = 3.2) {
+                let path = UIBezierPath(rect: CGRect(x: x, y: y, width: w, height: h))
+                path.lineWidth = width
+                path.lineJoinStyle = .miter
+                color.setStroke()
+                path.stroke()
             }
-            let steel = UIColor(red: 0.62, green: 0.66, blue: 0.72, alpha: 1)
-            let darkSteel = UIColor(red: 0.30, green: 0.33, blue: 0.38, alpha: 1)
-            let wood = UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1)
+            func fillRect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat,
+                          _ color: UIColor) {
+                color.setFill()
+                UIBezierPath(rect: CGRect(x: x, y: y, width: w, height: h)).fill()
+            }
+            func fillPoly(_ points: [(CGFloat, CGFloat)], _ color: UIColor) {
+                let path = UIBezierPath()
+                for (index, point) in points.enumerated() {
+                    if index == 0 { path.move(to: CGPoint(x: point.0, y: point.1)) }
+                    else { path.addLine(to: CGPoint(x: point.0, y: point.1)) }
+                }
+                path.close()
+                path.lineJoinStyle = .miter
+                color.setFill()
+                path.fill()
+            }
+
             switch kind {
             case .sledge:
-                // Manche diagonal + tête de masse.
-                let handle = UIBezierPath()
-                handle.move(to: CGPoint(x: 16, y: 50))
-                handle.addLine(to: CGPoint(x: 40, y: 24))
-                handle.lineWidth = 7
-                handle.lineCapStyle = .round
-                wood.setStroke()
-                handle.stroke()
-                rect(30, 8, 24, 15, steel, radius: 3)
-                rect(30, 8, 6, 15, darkSteel, radius: 2)
-                rect(48, 8, 6, 15, darkSteel, radius: 2)
+                // Manche diagonal + tête rectangulaire à bande orange.
+                line([(14, 52), (38, 27)], fg, width: 5)
+                strokeRect(27, 8, 27, 16, fg)
+                fillRect(37.5, 8, 6, 16, accent)
+                line([(27, 8), (27, 24)], steel)
+                line([(54, 8), (54, 24)], steel)
             case .torch:
-                // Bouteille + lance + flamme.
-                rect(10, 18, 15, 34, UIColor(red: 0.20, green: 0.45, blue: 0.75, alpha: 1), radius: 6)
-                rect(14, 10, 7, 10, darkSteel, radius: 2)
-                let lance = UIBezierPath()
-                lance.move(to: CGPoint(x: 24, y: 16))
-                lance.addLine(to: CGPoint(x: 42, y: 26))
-                lance.lineWidth = 5
-                lance.lineCapStyle = .round
-                darkSteel.setStroke()
-                lance.stroke()
-                circle(49, 29, 8, UIColor(red: 1, green: 0.5, blue: 0.1, alpha: 1))
-                circle(49, 29, 4.5, UIColor(red: 1, green: 0.85, blue: 0.3, alpha: 1))
+                // Bouteille, col, lance, flamme triangulaire orange.
+                strokeRect(10, 20, 16, 32, fg)
+                fillRect(15, 12, 6, 8, steel)
+                line([(10, 32), (26, 32)], steel, width: 2.4)
+                line([(24, 16), (42, 28)], fg, width: 4)
+                fillPoly([(42, 21), (57, 31), (42, 39)], accent)
+                fillPoly([(45, 26), (52, 31), (45, 35)], fg)
             case .charge:
-                // Bâtons de dynamite + mèche + minuteur.
-                rect(14, 16, 10, 36, UIColor(red: 0.85, green: 0.18, blue: 0.14, alpha: 1), radius: 4)
-                rect(26, 12, 10, 40, UIColor(red: 0.92, green: 0.24, blue: 0.18, alpha: 1), radius: 4)
-                rect(38, 16, 10, 36, UIColor(red: 0.85, green: 0.18, blue: 0.14, alpha: 1), radius: 4)
-                rect(13, 30, 36, 7, darkSteel, radius: 2)
-                circle(31, 10, 4, UIColor(red: 1, green: 0.8, blue: 0.25, alpha: 1))
+                // Trois pains sanglés + minuteur orange.
+                strokeRect(13, 19, 10, 33, fg)
+                strokeRect(25, 15, 10, 37, fg)
+                strokeRect(37, 19, 10, 33, fg)
+                line([(11, 35), (49, 35)], accent, width: 4.5)
+                fillRect(24, 4, 12, 8, accent)
             case .rocket:
-                // Tube diagonal + ogive + ailettes.
-                let tube = UIBezierPath()
-                tube.move(to: CGPoint(x: 12, y: 48))
-                tube.addLine(to: CGPoint(x: 42, y: 18))
-                tube.lineWidth = 13
-                tube.lineCapStyle = .round
-                UIColor(red: 0.32, green: 0.44, blue: 0.28, alpha: 1).setStroke()
-                tube.stroke()
-                circle(47, 13, 7, UIColor(red: 0.85, green: 0.25, blue: 0.18, alpha: 1))
-                circle(12, 48, 5, darkSteel)
-                rect(24, 34, 8, 8, darkSteel, radius: 2)
+                // Tube diagonal en contour, ogive orange, ailettes.
+                line([(10, 43), (38, 15), (48, 25), (20, 53), (10, 43)], fg, width: 3.6)
+                fillPoly([(38, 15), (53, 7), (48, 25)], accent)
+                line([(17, 36), (27, 46)], steel, width: 2.6)
+                line([(26, 27), (36, 37)], steel, width: 2.6)
+                line([(12, 52), (5, 55)], fg, width: 3)
+                line([(19, 45), (12, 57)], fg, width: 3)
             case .matConcrete, .matWood, .matBrick, .matGlass:
-                // Cube matériau avec faces ombrées et motif.
-                let base: UIColor
-                let top: UIColor
+                // Cube en fil de fer de plan : face avant hachurée,
+                // face arrière décalée, arêtes de liaison.
+                strokeRect(22, 7, 30, 30, steel, width: 2.2)
+                line([(12, 17), (22, 7)], steel, width: 2.2)
+                line([(42, 17), (52, 7)], steel, width: 2.2)
+                line([(42, 47), (52, 37)], steel, width: 2.2)
+                fillRect(12, 17, 30, 30,
+                         selected ? PlanPalette.paper.withAlphaComponent(0.18)
+                                  : PlanPalette.ink.withAlphaComponent(0.45))
+                strokeRect(12, 17, 30, 30, fg)
                 switch kind {
                 case .matConcrete:
-                    base = UIColor(red: 0.58, green: 0.58, blue: 0.60, alpha: 1)
-                    top = UIColor(red: 0.78, green: 0.78, blue: 0.80, alpha: 1)
+                    // Croix de repérage + points d'agrégat.
+                    line([(20, 25), (26, 31)], accent, width: 2.4)
+                    line([(26, 25), (20, 31)], accent, width: 2.4)
+                    fillRect(33, 35, 3.5, 3.5, fg)
+                    fillRect(19, 39, 3.5, 3.5, fg)
                 case .matWood:
-                    base = UIColor(red: 0.66, green: 0.47, blue: 0.28, alpha: 1)
-                    top = UIColor(red: 0.82, green: 0.62, blue: 0.40, alpha: 1)
+                    line([(12, 27), (42, 27)], accent, width: 2.6)
+                    line([(12, 37), (42, 37)], fg, width: 2.6)
                 case .matBrick:
-                    base = UIColor(red: 0.60, green: 0.29, blue: 0.21, alpha: 1)
-                    top = UIColor(red: 0.76, green: 0.42, blue: 0.32, alpha: 1)
-                default:
-                    base = UIColor(red: 0.55, green: 0.80, blue: 0.92, alpha: 0.85)
-                    top = UIColor(red: 0.80, green: 0.94, blue: 1, alpha: 0.9)
-                }
-                rect(13, 20, 34, 30, base, radius: 3)
-                rect(13, 13, 34, 10, top, radius: 3)
-                if kind == .matBrick {
-                    rect(13, 30, 34, 3, UIColor(white: 1, alpha: 0.55), radius: 1)
-                    rect(13, 40, 34, 3, UIColor(white: 1, alpha: 0.55), radius: 1)
-                    rect(29, 23, 3, 7, UIColor(white: 1, alpha: 0.55), radius: 1)
-                    rect(20, 33, 3, 7, UIColor(white: 1, alpha: 0.55), radius: 1)
-                    rect(38, 33, 3, 7, UIColor(white: 1, alpha: 0.55), radius: 1)
-                } else if kind == .matWood {
-                    rect(13, 30, 34, 3, UIColor(red: 0.45, green: 0.30, blue: 0.17, alpha: 0.8), radius: 1)
-                    rect(13, 41, 34, 3, UIColor(red: 0.45, green: 0.30, blue: 0.17, alpha: 0.8), radius: 1)
-                } else if kind == .matGlass {
-                    let shine = UIBezierPath()
-                    shine.move(to: CGPoint(x: 20, y: 46))
-                    shine.addLine(to: CGPoint(x: 34, y: 24))
-                    shine.lineWidth = 4
-                    shine.lineCapStyle = .round
-                    UIColor(white: 1, alpha: 0.75).setStroke()
-                    shine.stroke()
+                    line([(12, 27), (42, 27)], accent, width: 2.6)
+                    line([(12, 37), (42, 37)], accent, width: 2.6)
+                    line([(27, 17), (27, 27)], fg, width: 2.4)
+                    line([(19, 27), (19, 37)], fg, width: 2.4)
+                    line([(35, 27), (35, 37)], fg, width: 2.4)
+                    line([(27, 37), (27, 47)], fg, width: 2.4)
+                default: // verre : diagonale de reflet + cadre intérieur
+                    line([(17, 44), (36, 20)], accent, width: 3)
+                    strokeRect(17, 22, 20, 20, steel, width: 2)
                 }
             }
         }
@@ -999,6 +1452,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         endView.isHidden = s != .ended
         let hudVisible = (s == .playing || s == .paused)
         hudElements.forEach { $0.isHidden = !hudVisible }
+        if hudVisible {
+            // Étiquettes conditionnelles : ne pas les rallumer à vide
+            // (chrono hors alarme, détection hors repérage).
+            timerLabel.isHidden = !(alarmTriggered && isStory)
+            let showDetection = isStory && !alarmTriggered && detection > 0.02
+            detectionBar.isHidden = !showDetection
+            detectionFill.isHidden = !showDetection
+            detectionLabel.isHidden = !showDetection
+        }
         if s == .missions { refreshMissionButtons() }
         if s == .paused {
             pauseSandboxStack.isHidden = isStory
@@ -1006,7 +1468,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func toast(_ text: String) {
-        toastLabel.text = text
+        toastLabel.layer.removeAllAnimations()
+        toastLabel.text = planText("  ▸ \(text)  ")
         toastLabel.alpha = 1
         UIView.animate(withDuration: 0.5, delay: 1.6, options: [.curveEaseOut]) {
             self.toastLabel.alpha = 0
@@ -1119,8 +1582,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             sound.play("click", volume: 0.35)
             lightHaptic.impactOccurred(intensity: 0.5)
             toast(kind == .charge
-                  ? "🔒 Termine la mission 1 pour débloquer les explosifs"
-                  : "🔒 Termine la mission 2 pour débloquer le lance-roquettes")
+                  ? "[Verrouillé] Terminer la mission 1 pour les explosifs"
+                  : "[Verrouillé] Terminer la mission 2 pour le lance-roquettes")
             refreshHotbarSelection()
             return
         }
@@ -1134,21 +1597,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func actionDown() {
-        actionButton.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
-        actionButton.backgroundColor = accent
         actionHeld = true
         impactHaptic.prepare()
         tryAction()
     }
 
     @objc private func actionUp() {
-        actionButton.transform = .identity
-        actionButton.backgroundColor = accent.withAlphaComponent(0.92)
         actionHeld = false
     }
 
     @objc private func jumpDown() {
-        jumpButton.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
         guard screen == .playing else { return }
         if inWater {
             playerVel.y = 3.6
@@ -1160,7 +1618,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func jumpUp() {
-        jumpButton.transform = .identity
+        // État pressé porté par l'inversion PlanButton, rien à restaurer.
     }
 
     // MARK: - Démarrage de partie
@@ -1220,26 +1678,33 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         selectedSlot = 0
         rebuildHotbar()
         updateObjectiveLabel()
-        moneyLabel.text = isStory ? "💰 0 €" : "🧱 Sandbox"
+        moneyLabel.text = planText(isStory ? "  Butin 0 €  " : "  Sandbox  ")
         timerLabel.text = ""
+        timerLabel.isHidden = true
         showScreen(.playing)
 
         if let def = mission {
-            toast("Vole \(def.requiredLoot) objets, puis fuis au camion vert !")
+            toast("Voler \(def.requiredLoot) objets, puis fuir à la zone de fuite")
         } else {
-            toast("Sandbox : tout est débloqué, amuse-toi !")
+            toast("Sandbox : tout est débloqué")
         }
     }
 
     private func updateObjectiveLabel() {
         if let def = mission {
             if alarmTriggered {
-                objectiveLabel.text = "  🚨 Alarme ! Butin \(lootTaken)/\(def.requiredLoot) — fuis au camion vert  "
+                objectiveLabel.text = planText(
+                    "  Alarme — Butin \(lootTaken)/\(def.requiredLoot) — Fuite : zone de fuite  ")
+                objectiveLabel.layer.borderColor = PlanPalette.alert.cgColor
             } else {
-                objectiveLabel.text = "  🕵️ Prépare ton casse — butin \(lootTaken)/\(def.requiredLoot)  "
+                objectiveLabel.text = planText(
+                    "  Cote — Préparation / Butin \(lootTaken)/\(def.requiredLoot)  ")
+                objectiveLabel.layer.borderColor = PlanPalette.line.cgColor
             }
         } else {
-            objectiveLabel.text = "  🧱 Sandbox libre — détruis, construis, sauvegarde (pause)  "
+            objectiveLabel.text = planText(
+                "  Sandbox libre — Détruire / Construire / Sauver (pause)  ")
+            objectiveLabel.layer.borderColor = PlanPalette.line.cgColor
         }
     }
 
@@ -1382,56 +1847,65 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func refreshHUD() {
         healthFillWidth.constant = healthBarWidth * CGFloat(clampf(health, 0, 100)) / 100
         healthFill.backgroundColor = health > 35
-            ? UIColor(red: 0.3, green: 0.9, blue: 0.4, alpha: 1) : .red
+            ? PlanPalette.paper : PlanPalette.alert
+        healthLabel.textColor = health > 35
+            ? PlanPalette.orange : PlanPalette.alert
         let showDetection = isStory && !alarmTriggered && detection > 0.02
         detectionBar.isHidden = !showDetection
         detectionFill.isHidden = !showDetection
+        detectionLabel.isHidden = !showDetection
         if showDetection {
             detectionFillWidth.constant = detectionBarWidth * CGFloat(clampf(detection, 0, 1))
-            detectionFill.backgroundColor = detection > 0.65 ? .red : .yellow
+            let critical = detection > 0.65
+            detectionFill.backgroundColor = critical ? PlanPalette.alert : PlanPalette.orange
+            detectionLabel.textColor = critical ? PlanPalette.alert : PlanPalette.orange
         }
         if alarmTriggered && isStory {
             let t = max(0, Int(ceil(timeLeft)))
-            timerLabel.text = "⏱️ \(t)"
-            timerLabel.textColor = timeLeft < 10 ? .red : accent
-            let pulse = 0.25 + 0.35 * abs(sin(elapsed * 5))
-            alarmBorder.layer.borderColor = UIColor.red.withAlphaComponent(CGFloat(pulse)).cgColor
+            timerLabel.isHidden = false
+            timerLabel.text = planText("  T-\(t) s  ")
+            let urgent = timeLeft < 10
+            timerLabel.textColor = urgent ? PlanPalette.alert : PlanPalette.orange
+            timerLabel.layer.borderColor = (urgent ? PlanPalette.alert
+                                                   : PlanPalette.orange).cgColor
+            let pulse = 0.30 + 0.40 * abs(sin(elapsed * 5))
+            alarmBorder.layer.borderColor = PlanPalette.alert.withAlphaComponent(CGFloat(pulse)).cgColor
         } else {
             timerLabel.text = ""
-            alarmBorder.layer.borderColor = UIColor.red.withAlphaComponent(0).cgColor
+            timerLabel.isHidden = true
+            alarmBorder.layer.borderColor = PlanPalette.alert.withAlphaComponent(0).cgColor
         }
     }
 
-    /// Crosshair vivant : blanc au repos, orange sur cible cassable,
-    /// rouge si trop dur / sans munitions, vert si pose possible.
+    /// Viseur de plan : blanc au repos, orange si l'action est
+    /// possible (casser, couper, poser, construire), rouge fonctionnel
+    /// si trop dur ou sans munitions.
     private func refreshCrosshair(dt: Float) {
         hitmarkerLabel.alpha = hitmarkerTimer > 0
             ? CGFloat(clampf(hitmarkerTimer / 0.16, 0, 1)) : 0
-        let hitScale: CGFloat = hitmarkerTimer > 0 ? 1.25 : 1
-        hitmarkerLabel.transform = CGAffineTransform(scaleX: hitScale, y: hitScale)
         crosshairTimer -= dt
         guard crosshairTimer <= 0 else { return }
         crosshairTimer = 0.08
         let dir = forwardVector(yaw: yaw, pitch: pitch)
-        var color = UIColor(white: 1, alpha: 0.95)
+        var color = PlanPalette.paper.withAlphaComponent(0.80)
         switch currentKind {
         case .sledge, .torch, .charge:
             let range: Float = currentKind == .torch ? 4.2 : 3.6
             if currentKind == .charge && chargeAmmo == 0 {
-                color = .red
+                color = PlanPalette.alert
             } else if let hit = world.raycast(origin: eyePos, direction: dir,
                                               maxDistance: range) {
                 let limit = currentKind == .sledge ? 4 : 2
                 color = (currentKind == .charge
                          || Mat.hardness(hit.material) <= limit)
-                    ? accent : .red
+                    ? accent : PlanPalette.alert
             }
         case .rocket:
-            color = rocketAmmo == 0 ? .red : accent
+            color = rocketAmmo == 0 ? PlanPalette.alert : accent
         case .matConcrete, .matWood, .matBrick, .matGlass:
             if world.raycast(origin: eyePos, direction: dir,
                              maxDistance: 5.5) != nil {
-                color = UIColor(red: 0.35, green: 0.95, blue: 0.45, alpha: 0.95)
+                color = PlanPalette.orange
             }
         }
         crosshairTicks.forEach { $0.backgroundColor = color }
@@ -1534,8 +2008,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             playerVel.y = 0
         }
 
-        playerPos.x = clampf(playerPos.x, 0.4, 23.6)
-        playerPos.z = clampf(playerPos.z, 0.4, 17.6)
+        playerPos.x = clampf(playerPos.x, 0.4, Float(World.width) * World.voxelSize - 0.4)
+        playerPos.z = clampf(playerPos.z, 0.4, Float(World.depth) * World.voxelSize - 0.4)
         if playerPos.y < 0.5 { playerPos.y = 0.5; playerVel.y = 0; onGround = true }
 
         let hSpeed = sqrt(playerVel.x * playerVel.x + playerVel.z * playerVel.z)
@@ -1782,10 +2256,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 vel: SIMD3(Float.random(in: -2...2), Float.random(in: -0.5...2.5),
                            Float.random(in: -2...2)),
                 life: Float.random(in: 0.5...1.1), maxLife: 1.1, size: 0.08,
-                color: Bool.random() ? SIMD4(0.15, 0.15, 0.18, 1) : SIMD4(0.9, 0.2, 0.15, 1),
+                color: Bool.random() ? SIMD4(0.15, 0.15, 0.18, 1) : SIMD4(1, 0.353, 0, 1),
                 gravity: 12))
         }
-        if isStory { toast("📷 Caméra détruite !") }
+        if isStory { toast("Caméra détruite") }
     }
 
     private func explode(at pos: SIMD3<Float>, radiusVoxels: Float, power: Float) {
@@ -1928,7 +2402,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     if result.removed > 150 {
                         sound.play("break", volume: 0.85)
                         shake = min(0.6, shake + 0.22)
-                        toast("💥 Ça s'effondre !")
+                        toast("Effondrement en cours")
                     }
                     trimParticles()
                 }
@@ -2087,7 +2561,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         alarmTriggered = true
         detection = 0
         sound.play("alarm", volume: 1)
-        toast("🚨 ALARME ! \(reason)")
+        toast("Alarme — \(reason)")
         updateObjectiveLabel()
     }
 
@@ -2099,9 +2573,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 lootTaken += 1
                 money += world.loot[i].value
                 sound.play("pickup", volume: 0.9)
-                toast("💎 \(world.loot[i].name) : +\(world.loot[i].value) €")
+                toast("Butin — \(world.loot[i].name) : +\(world.loot[i].value) €")
                 if isStory {
-                    moneyLabel.text = "💰 \(money) €"
+                    moneyLabel.text = planText("  Butin \(money) €  ")
                     if !alarmTriggered {
                         triggerAlarm(reason: "Le vol a été détecté !")
                     }
@@ -2140,9 +2614,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             } else if hintTimer <= 0 {
                 hintTimer = 4
                 if lootTaken < def.requiredLoot {
-                    toast("🚐 Il te faut encore \(def.requiredLoot - lootTaken) objet(s) avant de fuir !")
+                    toast("Fuite refusée — encore \(def.requiredLoot - lootTaken) objet(s) à voler")
                 } else {
-                    toast("🚐 Vole un objet pour déclencher… ou prépare encore ton casse.")
+                    toast("Zone de fuite — voler un objet, ou préparer encore le casse")
                 }
             }
         }
@@ -2155,20 +2629,20 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         var unlockLine = ""
         if m == unlockedMission && m < missions.count {
             unlockedMission = m + 1
-            unlockLine = "\n🔓 \(def.rewardText)\n🔓 \(missions[m].title) débloquée !"
+            unlockLine = "\n[Débloqué] \(def.rewardText)\n[Débloqué] \(missions[m].title)"
         }
         let bestKey = "vm.bestMoney\(m)"
         if total > UserDefaults.standard.integer(forKey: bestKey) {
             UserDefaults.standard.set(total, forKey: bestKey)
         }
         sound.play("success", volume: 1)
-        endTitleLabel.text = "🏆 Casse réussi !"
-        endTitleLabel.textColor = accent
-        endBodyLabel.text = """
-        Butin : \(lootTaken) objets — \(money) €
-        Bonus temps : +\(timeBonus) €
-        Total : \(total) €\(unlockLine)
-        """
+        endTitleLabel.text = planText("Casse réussi")
+        endTitleLabel.textColor = PlanPalette.orange
+        endBodyLabel.text = planText("""
+        Butin .......... \(lootTaken) objets — \(money) €
+        Bonus temps .... +\(timeBonus) €
+        Total .......... \(total) €\(unlockLine)
+        """)
         nextMissionButton.isHidden = m >= missions.count
         actionHeld = false
         showScreen(.ended)
@@ -2177,14 +2651,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func defeat(reason: String) {
         guard isStory else { return }
         sound.play("fail", volume: 1)
-        endTitleLabel.text = "🚨 Échec du casse"
-        endTitleLabel.textColor = .red
+        endTitleLabel.text = planText("Échec du casse")
+        endTitleLabel.textColor = PlanPalette.alert
         let required = mission?.requiredLoot ?? 0
-        endBodyLabel.text = """
+        endBodyLabel.text = planText("""
         \(reason)
-        Butin récupéré : \(lootTaken)/\(required) objets — \(money) €
-        Astuce : prépare tes trous et tes explosifs AVANT de voler le premier objet.
-        """
+        Butin récupéré . \(lootTaken)/\(required) objets — \(money) €
+        Note : préparer trous et explosifs avant le premier vol.
+        """)
         nextMissionButton.isHidden = true
         actionHeld = false
         showScreen(.ended)
@@ -2202,10 +2676,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let camPitch: Float
         switch screen {
         case .menu, .missions, .help:
-            let center = SIMD3<Float>(12, 2.4, 8)
-            let radius: Float = 16.5
+            let center = SIMD3<Float>(24, 2.4, 17)
+            let radius: Float = 34
             cameraPos = SIMD3(center.x + sin(menuOrbit) * radius,
-                              6.8,
+                              14,
                               center.z + cos(menuOrbit) * radius)
             let fwd = simd_normalize(center - cameraPos)
             camYaw = atan2(fwd.x, -fwd.z)
@@ -2245,7 +2719,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 size: SIMD3(0.44, 0.30, 0.44),
                 yaw: elapsed * 1.3 + Float(i),
                 pitch: 0,
-                color: SIMD4(1, 0.80, 0.25, 1),
+                color: SIMD4(1, 0.353, 0, 1),
                 emissive: 0.55))
         }
 
@@ -2255,12 +2729,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let dir = forwardVector(yaw: cy, pitch: -0.38)
             boxes.append(BoxInstance(center: cam.pos, size: SIMD3(0.34, 0.22, 0.50),
                                      yaw: cy, pitch: 0.38,
-                                     color: SIMD4(0.13, 0.13, 0.16, 1), emissive: 0))
+                                     color: SIMD4(0.043, 0.051, 0.055, 1), emissive: 0))
             let blink: Float = sin(elapsed * 4 + cam.phase) > 0 ? 1.2 : 0.15
             boxes.append(BoxInstance(center: cam.pos + dir * 0.30,
                                      size: SIMD3(0.13, 0.13, 0.13),
                                      yaw: cy, pitch: 0,
-                                     color: SIMD4(0.95, 0.15, 0.12, 1), emissive: blink))
+                                     color: SIMD4(1, 0.353, 0, 1), emissive: blink))
             if isStory && screen != .menu {
                 let hot = (i == detectingCameraIndex)
                 cones.append(ConeMesh(
@@ -2268,8 +2742,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     direction: dir,
                     length: 12,
                     radius: 5.4,
-                    color: hot ? SIMD4(1, 0.2, 0.15, 0.16)
-                               : SIMD4(1, 0.85, 0.25, 0.09)))
+                    color: hot ? SIMD4(1, 0.353, 0, 0.20)
+                               : SIMD4(0.957, 0.957, 0.941, 0.08)))
             }
         }
 
@@ -2278,7 +2752,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let blink: Float = sin(elapsed * (charge.timer < 1 ? 22 : 9)) > 0 ? 1.4 : 0.2
             boxes.append(BoxInstance(center: charge.pos, size: SIMD3(0.30, 0.22, 0.30),
                                      yaw: 0.4, pitch: 0,
-                                     color: SIMD4(0.85, 0.18, 0.14, 1), emissive: blink))
+                                     color: SIMD4(1, 0.353, 0, 1), emissive: blink))
         }
 
         // Roquettes en vol
@@ -2288,7 +2762,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 center: rocket.pos, size: SIMD3(0.16, 0.16, 0.72),
                 yaw: atan2(rocket.vel.x, -rocket.vel.z),
                 pitch: asin(clampf(rocket.vel.y / len, -1, 1)),
-                color: SIMD4(0.35, 0.45, 0.30, 1), emissive: 0.25))
+                color: SIMD4(0.541, 0.573, 0.600, 1), emissive: 0.25))
         }
 
         // Zone de fuite
@@ -2297,14 +2771,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             boxes.append(BoxInstance(
                 center: world.escapeCenter + SIMD3(0, 0.07, 0),
                 size: SIMD3(4.4, 0.14, 4.4), yaw: 0, pitch: 0,
-                color: SIMD4(0.2, 0.95, 0.4, ready ? 0.45 : 0.22),
+                color: SIMD4(1, 0.353, 0, ready ? 0.45 : 0.22),
                 emissive: ready ? 0.8 : 0.3))
             for sx in [-2.1, 2.1] as [Float] {
                 for sz in [-2.1, 2.1] as [Float] {
                     boxes.append(BoxInstance(
                         center: world.escapeCenter + SIMD3(sx, 0.8, sz),
                         size: SIMD3(0.12, 1.6, 0.12), yaw: 0, pitch: 0,
-                        color: SIMD4(0.2, 0.95, 0.4, 0.65), emissive: 0.5))
+                        color: SIMD4(1, 0.353, 0, 0.65), emissive: 0.5))
                 }
             }
         }
@@ -2334,7 +2808,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     Float(hit.voxel.0 + Int(hit.normal.x)) + 0.5,
                     Float(hit.voxel.1 + Int(hit.normal.y)) + 0.5,
                     Float(hit.voxel.2 + Int(hit.normal.z)) + 0.5) * 0.1
-                var ghost = Mat.color(material)
+                var ghost = SIMD4<Float>(1, 0.353, 0, 1)
                 ghost.w = 0.38
                 boxes.append(BoxInstance(
                     center: adjacent, size: SIMD3(0.30, 0.30, 0.30),
@@ -2384,7 +2858,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     ///
     /// Uniformité : tous les outils vivent dans la même enveloppe
     /// locale (x ±0,17, y ±0,22, z -0,18…0,50), même palette
-    /// acier/bois/accent, même ancrage écran (NDC) iPhone et iPad,
+    /// acier/encre/blanc/orange, même ancrage écran (NDC) iPhone et iPad,
     /// échelle compensée par le FOV pour une taille écran cohérente.
     private func makeViewmodel(eye: SIMD3<Float>, aspect: Float,
                                fovY: Float) -> [BoxInstance] {
@@ -2502,13 +2976,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                color: color, emissive: emissive)
         }
 
-        // Palette commune à tous les outils.
-        let steel = SIMD4<Float>(0.46, 0.49, 0.54, 1)
-        let darkSteel = SIMD4<Float>(0.24, 0.26, 0.30, 1)
-        let wood = SIMD4<Float>(0.58, 0.40, 0.21, 1)
-        let grip = SIMD4<Float>(0.32, 0.22, 0.13, 1)
-        let accent = SIMD4<Float>(1, 0.45, 0.12, 1)
-        let red = SIMD4<Float>(0.85, 0.18, 0.14, 1)
+        // Palette « Plan de casse » commune à tous les outils :
+        // acier, encre, blanc papier, orange sécurité. Aucune autre
+        // teinte (le cube matériau est désaturé vers l'acier, plus bas).
+        let steel = SIMD4<Float>(0.541, 0.573, 0.600, 1)
+        let darkSteel = SIMD4<Float>(0.165, 0.184, 0.200, 1)
+        let ink = SIMD4<Float>(0.043, 0.051, 0.055, 1)
+        let paper = SIMD4<Float>(0.957, 0.957, 0.941, 1)
+        let grip = ink
+        let accent = SIMD4<Float>(1, 0.353, 0, 1)
 
         switch currentKind {
         case .sledge:
@@ -2516,21 +2992,20 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             // massive à deux faces et bande accent centrale.
             return [
                 part(0, -0.14, -0.08, 0.07, 0.18, 0.07, grip),
-                part(0, -0.08, 0.04, 0.055, 0.055, 0.22, wood),
-                part(0, -0.02, 0.20, 0.055, 0.055, 0.22, wood),
-                part(0, 0.04, 0.36, 0.055, 0.055, 0.18, wood),
-                part(0, 0.08, 0.44, 0.26, 0.15, 0.15, steel),
+                part(0, -0.08, 0.04, 0.055, 0.055, 0.22, darkSteel),
+                part(0, -0.02, 0.20, 0.055, 0.055, 0.22, darkSteel),
+                part(0, 0.04, 0.36, 0.055, 0.055, 0.18, darkSteel),
+                part(0, 0.08, 0.44, 0.26, 0.15, 0.15, paper),
                 part(-0.135, 0.08, 0.44, 0.05, 0.17, 0.17, darkSteel),
                 part(0.135, 0.08, 0.44, 0.05, 0.17, 0.17, darkSteel),
                 part(0, 0.08, 0.44, 0.07, 0.16, 0.16, accent)
             ]
         case .torch:
-            // Bouteille bleue, col, lance droite, buse ; flamme en
-            // couches quand on coupe, veilleuse sinon.
+            // Bouteille acier à bande orange, col, lance droite, buse ;
+            // flamme orange/blanc quand on coupe, veilleuse sinon.
             var parts = [
                 part(0.04, -0.14, -0.06, 0.07, 0.18, 0.07, grip),
-                part(-0.06, -0.06, 0.02, 0.12, 0.30, 0.12,
-                     SIMD4(0.18, 0.42, 0.72, 1)),
+                part(-0.06, -0.06, 0.02, 0.12, 0.30, 0.12, steel),
                 part(-0.06, -0.06, 0.02, 0.13, 0.05, 0.13, accent),
                 part(-0.06, 0.12, 0.02, 0.06, 0.07, 0.06, darkSteel),
                 part(-0.02, 0.10, 0.16, 0.05, 0.05, 0.24, darkSteel),
@@ -2540,12 +3015,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             if actionHeld {
                 let flicker = 0.9 + 0.25 * sin(elapsed * 47)
                 parts.append(part(0, 0.10, 0.60, 0.10, 0.10, 0.26 * flicker,
-                                  SIMD4(1, 0.52, 0.10, 0.80), emissive: 1.8))
+                                  SIMD4(1, 0.353, 0, 0.80), emissive: 1.8))
                 parts.append(part(0, 0.10, 0.55, 0.06, 0.06, 0.18 * flicker,
-                                  SIMD4(1, 0.85, 0.35, 0.90), emissive: 2.2))
+                                  SIMD4(0.957, 0.957, 0.941, 0.90), emissive: 2.2))
             } else {
                 parts.append(part(0, 0.10, 0.52, 0.035, 0.035, 0.06,
-                                  SIMD4(0.35, 0.65, 1, 0.9), emissive: 1.4))
+                                  SIMD4(1, 0.353, 0, 0.9), emissive: 1.4))
             }
             return parts
         case .charge:
@@ -2553,29 +3028,27 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let blink: Float = sin(elapsed * 6) > 0 ? 1.6 : 0.3
             return [
                 part(0, -0.16, 0.02, 0.16, 0.06, 0.16, grip),
-                part(0, 0.02, 0.14, 0.26, 0.20, 0.26, red),
-                part(0, 0.02, 0.14, 0.28, 0.05, 0.28, darkSteel),
+                part(0, 0.02, 0.14, 0.26, 0.20, 0.26, ink),
+                part(0, 0.02, 0.14, 0.28, 0.05, 0.28, accent),
                 part(0, 0.02, 0.14, 0.05, 0.22, 0.28, darkSteel),
                 part(0.03, 0.06, 0.285, 0.12, 0.07, 0.03,
-                     SIMD4(0.15, 0.95, 0.45, 1), emissive: blink),
+                     accent, emissive: blink),
                 part(-0.08, 0.20, 0.04, 0.02, 0.16, 0.02, darkSteel),
                 part(-0.08, 0.29, 0.04, 0.045, 0.045, 0.045,
-                     SIMD4(1, 0.2, 0.15, 1), emissive: blink)
+                     accent, emissive: blink)
             ]
         case .rocket:
             // Tube épaule dans la même enveloppe que les autres outils :
             // bouche, anneaux, ogive, viseur, deux poignées.
             return [
-                part(0, 0.04, 0.16, 0.17, 0.17, 0.68,
-                     SIMD4(0.32, 0.44, 0.28, 1)),
+                part(0, 0.04, 0.16, 0.17, 0.17, 0.68, steel),
                 part(0, 0.04, 0.46, 0.21, 0.21, 0.09, darkSteel),
-                part(0, 0.04, -0.14, 0.20, 0.20, 0.10,
-                     SIMD4(0.26, 0.36, 0.23, 1)),
+                part(0, 0.04, -0.14, 0.20, 0.20, 0.10, darkSteel),
                 part(0, 0.04, 0.10, 0.19, 0.19, 0.06, accent),
-                part(0, 0.04, 0.55, 0.11, 0.11, 0.12, red, emissive: 0.25),
+                part(0, 0.04, 0.55, 0.11, 0.11, 0.12, accent, emissive: 0.25),
                 part(-0.06, 0.16, 0.28, 0.04, 0.09, 0.16, darkSteel),
                 part(-0.06, 0.21, 0.35, 0.03, 0.04, 0.03,
-                     SIMD4(1, 0.3, 0.2, 1), emissive: 0.9),
+                     accent, emissive: 0.9),
                 part(0, -0.12, 0.02, 0.06, 0.16, 0.06, grip),
                 part(0, -0.11, 0.36, 0.055, 0.14, 0.055, grip)
             ]
@@ -2583,20 +3056,23 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             // Cube matériau tenu en main, arêtes soulignées par des
             // liserés solidaires du même groupe.
             let material = currentKind.material ?? Mat.concrete
-            let c = Mat.color(material)
-            var light = c
-            light.x = min(1, light.x * 1.25 + 0.08)
-            light.y = min(1, light.y * 1.25 + 0.08)
-            light.z = min(1, light.z * 1.25 + 0.08)
+            // Couleur matière désaturée à 65 % vers l'acier du plan :
+            // la teinte reste reconnaissable, la DA tient. Faces
+            // papier et liseré orange solidaires du même groupe rigide.
+            let raw = Mat.color(material)
+            var c = raw
+            c.x = raw.x * 0.35 + steel.x * 0.65
+            c.y = raw.y * 0.35 + steel.y * 0.65
+            c.z = raw.z * 0.35 + steel.z * 0.65
             var parts = [
                 part(0, -0.16, 0.06, 0.14, 0.06, 0.14, grip),
                 part(0, 0.02, 0.16, 0.27, 0.27, 0.27, c, emissive: 0.05),
-                part(0, 0.165, 0.16, 0.28, 0.03, 0.28, light, emissive: 0.08),
-                part(0, 0.02, 0.30, 0.28, 0.28, 0.02, light, emissive: 0.05)
+                part(0, 0.165, 0.16, 0.28, 0.03, 0.28, paper, emissive: 0.08),
+                part(0, 0.02, 0.30, 0.28, 0.28, 0.02, paper, emissive: 0.05),
+                part(0, -0.125, 0.16, 0.28, 0.03, 0.28, accent, emissive: 0.05)
             ]
             if currentKind == .matBrick {
-                parts.append(part(0, 0.02, 0.16, 0.28, 0.035, 0.28,
-                                  SIMD4(0.92, 0.88, 0.82, 1)))
+                parts.append(part(0, 0.02, 0.16, 0.28, 0.035, 0.28, paper))
             }
             return parts
         }

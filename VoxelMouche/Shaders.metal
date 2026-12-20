@@ -4,9 +4,13 @@
 //
 // IMPORTANT — axes de la texture 3D : la grille CPU est indexée
 // (y*depth+z)*width+x, donc la texture est créée avec
-//   width = X (240), height = Z (180), depth = Y (90)
+//   width = X (704), height = Z (544), depth = Y (128)
 // pour que le blit buffer->texture corresponde à l'ordre mémoire.
 // Ici on lit donc tex.read(uint3(voxel.x, voxel.z, voxel.y)).
+// Même convention pour les textures d'occupation (briques 8^3 et
+// super-briques 32^3) qui permettent de sauter le vide d'un coup :
+// sur une carte de 70 m, marcher voxel par voxel dans le ciel
+// coûterait des centaines de pas par pixel.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -23,7 +27,9 @@ struct Uniforms {
     float4 sunDirAlarm;        // xyz = direction VERS le soleil, w = alarme 0/1
     float4 viewportNearFar;    // x,y = drawable (px), z = near, w = far
     float4 gridDims;           // x = W, y = H, z = D (voxels), w = voxelSize (m)
-    float4 misc;               // x = nombre de lumières de feu (0..8)
+    float4 misc;               // x = nb lumières de feu, y = distance
+                               // de vue (m), z = distance d'ombre (m),
+                               // w = palier qualité
     float4x4 viewProj;
 };
 
@@ -252,30 +258,34 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p) {
 // ---------------------------------------------------------------------------
 // Éclairage partagé
 // ---------------------------------------------------------------------------
+// Direction artistique « Plan de casse » : papier blanc, encre,
+// gris bleutés sobres ; l'orange est réservé au gameplay (alarme,
+// feu, sélection côté contrôleur). Aucun dégradé tape-à-l'œil.
 float3 sunLightColor(constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
-    float3 day   = float3(1.00, 0.96, 0.88) * 1.15;
-    float3 night = float3(0.25, 0.35, 0.60) * 0.35; // lune faible et bleutée
+    float3 day   = float3(1.00, 0.97, 0.92) * 1.10;
+    float3 night = float3(0.30, 0.38, 0.55) * 0.32; // lune faible
     return mix(night, day, daylight);
 }
 
 float3 ambientLight(float3 n, constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
     float hemi = n.y * 0.5 + 0.5;
-    float3 skyAmb    = float3(0.35, 0.42, 0.52);
-    float3 groundAmb = float3(0.25, 0.22, 0.18);
+    float3 skyAmb    = float3(0.38, 0.42, 0.48);
+    float3 groundAmb = float3(0.28, 0.26, 0.23);
     float3 amb = mix(groundAmb, skyAmb, hemi);
     return amb * mix(0.15, 1.0, daylight);
 }
 
 float3 horizonColor(constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
-    return mix(float3(0.05, 0.07, 0.12), float3(0.75, 0.85, 0.95), daylight);
+    // Papier le jour, encre la nuit : le fog s'y referme.
+    return mix(float3(0.07, 0.08, 0.11), float3(0.93, 0.93, 0.90), daylight);
 }
 
 float3 skyColor(float3 rd, constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
-    float3 zenith = mix(float3(0.01, 0.02, 0.06), float3(0.20, 0.45, 0.85), daylight);
+    float3 zenith = mix(float3(0.02, 0.03, 0.05), float3(0.72, 0.80, 0.88), daylight);
     float3 horizon = horizonColor(u);
     float t = smoothstep(-0.10, 0.50, rd.y);
     float3 col = mix(horizon, zenith, t);
@@ -284,7 +294,7 @@ float3 skyColor(float3 rd, constant Uniforms &u) {
     float sunAmount = max(dot(rd, sunDir), 0.0);
     float3 sunCol = mix(float3(0.60, 0.70, 1.00), float3(1.00, 0.95, 0.85), daylight);
     float disc = smoothstep(0.9993, 0.9997, sunAmount);
-    float glow = pow(sunAmount, 350.0) * 0.30 + pow(sunAmount, 8.0) * 0.08;
+    float glow = pow(sunAmount, 350.0) * 0.12 + pow(sunAmount, 8.0) * 0.03;
     col += sunCol * (disc * mix(0.25, 1.20, daylight) + glow * mix(0.30, 1.0, daylight));
     return col;
 }
@@ -313,7 +323,83 @@ struct TraceResult {
     bool   hasTrans;
 };
 
+bool occupancyEmpty(texture3d<uint, access::read> occ, int3 voxel,
+                    int shift) {
+    int3 b = int3(voxel.x >> shift, voxel.y >> shift, voxel.z >> shift);
+    return occ.read(uint3(uint(b.x), uint(b.z), uint(b.y))).x == 0u;
+}
+
+// Avance l'état DDA jusqu'à la sortie d'un bloc vide aligné
+// [blockMin, blockMin + blockSize). Recalcule voxel, t, normale et
+// tMax depuis ro/rd : pas de dérive accumulée d'un saut à l'autre.
+void skipEmptyBlock(float3 ro, float3 rd, int3 blockMin, int blockSize,
+                    thread int3 &voxel, thread float3 &tMax,
+                    float3 tDelta, thread float &t,
+                    thread float3 &normal) {
+    float3 bMin = float3(float(blockMin.x), float(blockMin.y),
+                         float(blockMin.z));
+    float3 bMax = bMin + float(blockSize);
+    float3 tExitAxis = float3(
+        rd.x > 0.0 ? (bMax.x - ro.x) * tDelta.x
+            : (rd.x < 0.0 ? (ro.x - bMin.x) * tDelta.x : 1.0e30f),
+        rd.y > 0.0 ? (bMax.y - ro.y) * tDelta.y
+            : (rd.y < 0.0 ? (ro.y - bMin.y) * tDelta.y : 1.0e30f),
+        rd.z > 0.0 ? (bMax.z - ro.z) * tDelta.z
+            : (rd.z < 0.0 ? (ro.z - bMin.z) * tDelta.z : 1.0e30f));
+    float tExit = min(tExitAxis.x, min(tExitAxis.y, tExitAxis.z));
+    if (tExit <= t) {
+        // Rayon exactement sur un plan du bloc (origine sur une
+        // frontière de brique, direction quasi parallèle) : la sortie
+        // calculée est derrière nous et sauter ferait osciller le
+        // DDA. Un pas voxel simple garantit la progression.
+        if (tMax.x <= tMax.y && tMax.x <= tMax.z) {
+            voxel.x += rd.x > 0.0 ? 1 : -1;
+            normal = float3(rd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+            tMax.x += tDelta.x;
+        } else if (tMax.y <= tMax.z) {
+            voxel.y += rd.y > 0.0 ? 1 : -1;
+            normal = float3(0.0, rd.y > 0.0 ? -1.0 : 1.0, 0.0);
+            tMax.y += tDelta.y;
+        } else {
+            voxel.z += rd.z > 0.0 ? 1 : -1;
+            normal = float3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
+            tMax.z += tDelta.z;
+        }
+        return;
+    }
+    float3 p = ro + rd * (tExit + 0.001f);
+    voxel = int3(int(floor(p.x)), int(floor(p.y)), int(floor(p.z)));
+    // L'arrondi flottant peut placer le voxel d'atterrissage un cran
+    // hors du bloc sur un axe non-sortie (rayon rasant un plan) :
+    // on le ramène dans l'emprise du bloc avant de forcer l'axe de
+    // sortie, sinon le saut suivant peut repartir en arrière.
+    voxel = clamp(voxel, blockMin, blockMin + blockSize - 1);
+    if (tExitAxis.x <= tExitAxis.y && tExitAxis.x <= tExitAxis.z) {
+        voxel.x = rd.x > 0.0 ? blockMin.x + blockSize : blockMin.x - 1;
+        normal = float3(rd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+    } else if (tExitAxis.y <= tExitAxis.z) {
+        voxel.y = rd.y > 0.0 ? blockMin.y + blockSize : blockMin.y - 1;
+        normal = float3(0.0, rd.y > 0.0 ? -1.0 : 1.0, 0.0);
+    } else {
+        voxel.z = rd.z > 0.0 ? blockMin.z + blockSize : blockMin.z - 1;
+        normal = float3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
+    }
+    t = tExit;
+    tMax = float3(
+        rd.x == 0.0 ? 1.0e30f
+            : ((rd.x > 0.0 ? (float(voxel.x) + 1.0 - ro.x)
+                           : (ro.x - float(voxel.x))) * tDelta.x),
+        rd.y == 0.0 ? 1.0e30f
+            : ((rd.y > 0.0 ? (float(voxel.y) + 1.0 - ro.y)
+                           : (ro.y - float(voxel.y))) * tDelta.y),
+        rd.z == 0.0 ? 1.0e30f
+            : ((rd.z > 0.0 ? (float(voxel.z) + 1.0 - ro.z)
+                           : (ro.z - float(voxel.z))) * tDelta.z));
+}
+
 TraceResult traceVoxels(texture3d<uint, access::read> tex,
+                               texture3d<uint, access::read> brickOcc,
+                               texture3d<uint, access::read> superOcc,
                                float3 ro, float3 rd, float maxDist,
                                int maxSteps, bool shadowMode,
                                constant Uniforms &u) {
@@ -401,7 +487,25 @@ TraceResult traceVoxels(texture3d<uint, access::read> tex,
     uint prevMat = 0u;
     int layers = 0;
 
-    for (int i = 0; i < 900; i++) {
+    // Caméra hors du monde (orbite menu) : on démarre à l'entrée de
+    // la boîte au lieu de marcher voxel par voxel dans le vide.
+    if (tEnter > 0.0) {
+        float3 p = ro + rd * (tEnter + 0.001f);
+        voxel = int3(int(floor(p.x)), int(floor(p.y)), int(floor(p.z)));
+        t = tEnter;
+        tMax = float3(
+            rd.x == 0.0 ? 1.0e30f
+                : ((rd.x > 0.0 ? (float(voxel.x) + 1.0 - ro.x)
+                               : (ro.x - float(voxel.x))) * tDelta.x),
+            rd.y == 0.0 ? 1.0e30f
+                : ((rd.y > 0.0 ? (float(voxel.y) + 1.0 - ro.y)
+                               : (ro.y - float(voxel.y))) * tDelta.y),
+            rd.z == 0.0 ? 1.0e30f
+                : ((rd.z > 0.0 ? (float(voxel.z) + 1.0 - ro.z)
+                               : (ro.z - float(voxel.z))) * tDelta.z));
+    }
+
+    for (int i = 0; i < 1600; i++) {
         if (i >= maxSteps) break;
         if (t > limit) break;
 
@@ -409,6 +513,28 @@ TraceResult traceVoxels(texture3d<uint, access::read> tex,
                    && voxel.y >= 0 && voxel.y < dims.y
                    && voxel.z >= 0 && voxel.z < dims.z;
         if (inside) {
+            // Hiérarchie d'occupation : super-brique vide (3,2 m)
+            // puis brique vide (0,8 m) sautées d'un coup. L'occupation
+            // compte tout voxel non-air, verre/eau/feu compris, donc
+            // aucun matériau visible ne peut être sauté.
+            if (occupancyEmpty(superOcc, voxel, 5)) {
+                int3 blockMin = int3((voxel.x >> 5) << 5,
+                                     (voxel.y >> 5) << 5,
+                                     (voxel.z >> 5) << 5);
+                skipEmptyBlock(ro, rd, blockMin, 32, voxel, tMax, tDelta,
+                               t, normal);
+                prevMat = 0u;
+                continue;
+            }
+            if (occupancyEmpty(brickOcc, voxel, 3)) {
+                int3 blockMin = int3((voxel.x >> 3) << 3,
+                                     (voxel.y >> 3) << 3,
+                                     (voxel.z >> 3) << 3);
+                skipEmptyBlock(ro, rd, blockMin, 8, voxel, tMax, tDelta,
+                               t, normal);
+                prevMat = 0u;
+                continue;
+            }
             // Texture créée en (X, Z, Y) : voir en-tête du fichier.
             uint m = tex.read(uint3(uint(voxel.x), uint(voxel.z), uint(voxel.y))).x;
             if (m != 0u) {
@@ -495,7 +621,9 @@ struct RaymarchOut {
 fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
                                       constant Uniforms &u [[buffer(0)]],
                                       constant float4 *fireLights [[buffer(1)]],
-                                      texture3d<uint, access::read> grid [[texture(0)]]) {
+                                      texture3d<uint, access::read> grid [[texture(0)]],
+                                      texture3d<uint, access::read> brickOcc [[texture(1)]],
+                                      texture3d<uint, access::read> superOcc [[texture(2)]]) {
     float voxelSize = u.gridDims.w;
     float nearZ = u.viewportNearFar.z;
     float farZ = u.viewportNearFar.w;
@@ -513,7 +641,9 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
         + u.camUpAspect.xyz * (ndcY * tanHalf));
     float3 ro = u.cameraPosTime.xyz / voxelSize; // en voxels
 
-    TraceResult hit = traceVoxels(grid, ro, rd, farZ / voxelSize, 900, false, u);
+    float viewDistance = min(farZ, u.misc.y);
+    TraceResult hit = traceVoxels(grid, brickOcc, superOcc, ro, rd,
+                                  viewDistance / voxelSize, 1600, false, u);
 
     float3 behind;
     float depthDistMeters;
@@ -536,13 +666,16 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
                                  float3(1.0, 0.75, 0.20), flicker);
             col = fireCol * (1.30 + 0.70 * flicker);
         } else {
-            // Ombre portée : second DDA vers le soleil, max ~18 m.
+            // Ombre portée : second DDA hiérarchique vers le soleil,
+            // distance bornée par le palier qualité (10/13/16 m).
             float shadow = 1.0;
             float diffuse = max(dot(n, sunDir), 0.0);
             if (diffuse > 0.0) {
                 float3 shadowRo = hitPosVox + n * 0.6 + sunDir * 0.1;
-                TraceResult occ = traceVoxels(grid, shadowRo, sunDir,
-                                              18.0 / voxelSize, 220, true, u);
+                TraceResult occ = traceVoxels(grid, brickOcc, superOcc,
+                                              shadowRo, sunDir,
+                                              u.misc.z / voxelSize, 360,
+                                              true, u);
                 if (occ.hit) shadow = 0.20;
             }
             col = base * (ambientLight(n, u)
@@ -570,19 +703,36 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
                 col += base * 0.25;
             } else if (baseMaterial(hit.mat) == 19u) {   // emerald
                 col += base * 0.35;
-            } else if (hit.mat == 20u) {   // alarm
+            } else if (hit.mat == 20u) {   // alarm : orange gameplay
                 if (u.sunDirAlarm.w > 0.5) {
                     float pulse = 0.5 + 0.5 * sin(time * 6.0);
-                    col += float3(1.0, 0.08, 0.05) * (0.40 + 1.20 * pulse);
+                    col += float3(1.0, 0.45, 0.08) * (0.40 + 1.20 * pulse);
                 } else {
                     col += base * 0.10;
                 }
             }
         }
 
-        // Fog de distance vers la couleur d'horizon.
-        float fog = 1.0 - exp(-distMeters * 0.008);
-        fog *= mix(0.55, 1.0, daylight);
+        // Liseré encre « plan » sur les arêtes de voxel, uniquement à
+        // courte distance (au-delà, il ne ferait que scintiller).
+        if (hit.mat != 27u) {
+            float2 euv = faceUV(hitPosVox, n);
+            float ex = fract1(euv.x);
+            float ey = fract1(euv.y);
+            float edgeDist = min(min(ex, 1.0 - ex), min(ey, 1.0 - ey));
+            float lineFade = 1.0 - smoothstep(6.0, 16.0, distMeters);
+            float ink = mix(1.0,
+                            mix(0.86, 1.0, smoothstep(0.0, 0.07, edgeDist)),
+                            lineFade);
+            col *= ink;
+        }
+
+        // Fog papier/encre qui se referme exactement à la distance de
+        // vue du palier qualité : la baisse de distance ne montre
+        // jamais un bord de monde, seulement du brouillard de plan.
+        float fog = smoothstep(viewDistance * 0.45, viewDistance,
+                               distMeters) * 0.92;
+        fog *= mix(0.70, 1.0, daylight);
         behind = mix(col, horizonColor(u), clamp(fog, 0.0, 1.0));
         depthDistMeters = distMeters;
     } else {

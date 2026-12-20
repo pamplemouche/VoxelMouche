@@ -16,7 +16,10 @@ private struct VMUniforms {
     var sunDirAlarm: SIMD4<Float> = .zero         // xyz vers le soleil, w alarme
     var viewportNearFar: SIMD4<Float> = .zero     // w,h drawable, near, far
     var gridDims: SIMD4<Float> = .zero            // W,H,D voxels, voxelSize
-    var misc: SIMD4<Float> = .zero                // x = nb lumières de feu
+    var misc: SIMD4<Float> = .zero                // x = nb lumières de feu,
+                                                  // y = distance de vue (m),
+                                                  // z = distance d'ombre (m),
+                                                  // w = palier qualité 0/1/2
     var viewProj: simd_float4x4 = matrix_identity_float4x4
 }
 
@@ -47,6 +50,19 @@ private struct VMConeVertexGPU {
 /// c'est le seul ordre pour lequel un blit buffer->texture correspond
 /// directement à l'ordre mémoire de la grille. Le shader lit donc
 /// tex.read(uint3(x, z, y)).
+///
+/// Deux textures d'occupation r8Uint (briques 8^3, super-briques 32^3,
+/// mêmes axes) permettent au shader de sauter le vide d'un coup :
+/// sans elles, une carte de 70 m coûterait des centaines de pas DDA
+/// par pixel dans le ciel. Elles sont dérivées des compteurs CPU du
+/// monde et ré-uploadées uniquement pour les zones sales.
+///
+/// Qualité adaptative : le temps GPU réel de chaque frame (timestamps
+/// du command buffer) ajuste un palier qui borne la distance de vue,
+/// la distance d'ombre et le plafond de particules. L'A15 démarre au
+/// palier haut, l'A13 de l'iPad 9 au palier moyen ; les deux peuvent
+/// monter ou descendre selon la charge mesurée, pas selon un modèle
+/// d'appareil codé en dur.
 final class Renderer {
 
     // Capacités des buffers dynamiques préalloués (par frame en vol).
@@ -57,14 +73,22 @@ final class Renderer {
     private static let maxFireLights = 8
     private static let framesInFlight = 3
     private static let nearZ: Float = 0.05
-    private static let farZ: Float = 120
-    /// Au-delà, un upload dirty part en upload complet.
-    private static let fullUploadThreshold = 1_500_000
+    /// Plan far de projection ; la distance de vue effective (palier
+    /// qualité) est toujours inférieure ou égale.
+    private static let farZ: Float = 96
+    /// Distances de vue / d'ombre par palier qualité (0 bas, 1 moyen,
+    /// 2 haut). Le fog du shader se referme exactement à la distance
+    /// de vue, donc aucun bord de monde visible quand elle baisse.
+    private static let viewDistances: [Float] = [52, 68, 88]
+    private static let shadowDistances: [Float] = [10, 13, 16]
+    private static let particleCaps = [4096, 6144, 8192]
 
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let world: World
     private let gridTexture: MTLTexture
+    private let brickTexture: MTLTexture
+    private let superTexture: MTLTexture
 
     private let raymarchPipeline: MTLRenderPipelineState
     private let boxPipeline: MTLRenderPipelineState
@@ -83,6 +107,14 @@ final class Renderer {
 
     private let inFlightSemaphore = DispatchSemaphore(value: Renderer.framesInFlight)
     private var frameIndex = 0
+    private var frameCount = 0
+
+    /// Palier qualité adaptatif, lu/écrit sous verrou (le handler de
+    /// complétion GPU tourne sur une autre file).
+    private let qualityLock = NSLock()
+    private var qualityTier = 1
+    private var gpuTimeEMA: Double = 1.0 / 60.0
+    private var lastTierChangeFrame = 0
 
     init?(mtkView: MTKView, world: World) {
         guard let device = mtkView.device ?? MTLCreateSystemDefaultDevice() else {
@@ -136,14 +168,38 @@ final class Renderer {
         let textureDescriptor = MTLTextureDescriptor()
         textureDescriptor.textureType = .type3D
         textureDescriptor.pixelFormat = .r8Uint
-        textureDescriptor.width = World.width    // X = 240
-        textureDescriptor.height = World.depth   // Z = 180
-        textureDescriptor.depth = World.height   // Y = 90
+        textureDescriptor.width = World.width    // X = 704
+        textureDescriptor.height = World.depth   // Z = 544
+        textureDescriptor.depth = World.height   // Y = 128
         textureDescriptor.mipmapLevelCount = 1
         // shaderWrite : requis pour les copies blit buffer -> texture.
         textureDescriptor.usage = [.shaderRead, .shaderWrite]
         textureDescriptor.storageMode = .private
         guard let gridTexture = device.makeTexture(descriptor: textureDescriptor) else {
+            return nil
+        }
+
+        // Textures d'occupation : briques 88 x 68 x 16 et
+        // super-briques 22 x 17 x 4 (axes X, Z, Y comme la grille).
+        func makeOccupancyTexture(width: Int, height: Int,
+                                  depth: Int) -> MTLTexture? {
+            let desc = MTLTextureDescriptor()
+            desc.textureType = .type3D
+            desc.pixelFormat = .r8Uint
+            desc.width = width
+            desc.height = height
+            desc.depth = depth
+            desc.mipmapLevelCount = 1
+            desc.usage = [.shaderRead, .shaderWrite]
+            desc.storageMode = .private
+            return device.makeTexture(descriptor: desc)
+        }
+        guard let brickTexture = makeOccupancyTexture(
+                width: World.brickWidth, height: World.brickDepth,
+                depth: World.brickHeight),
+              let superTexture = makeOccupancyTexture(
+                width: World.superWidth, height: World.superDepth,
+                depth: World.superHeight) else {
             return nil
         }
 
@@ -163,10 +219,15 @@ final class Renderer {
             return nil
         }
 
-        // Upload initial complet de la grille.
+        // Upload initial complet de la grille et de l'occupation.
         guard Renderer.uploadFullGrid(device: device, commandQueue: commandQueue,
                                       texture: gridTexture, world: world,
-                                      waitUntilCompleted: true) else {
+                                      waitUntilCompleted: true),
+              Renderer.uploadFullOccupancy(device: device,
+                                           commandQueue: commandQueue,
+                                           brickTexture: brickTexture,
+                                           superTexture: superTexture,
+                                           world: world) else {
             return nil
         }
 
@@ -174,6 +235,11 @@ final class Renderer {
         self.commandQueue = commandQueue
         self.world = world
         self.gridTexture = gridTexture
+        self.brickTexture = brickTexture
+        self.superTexture = superTexture
+        // A15 (Apple8) et plus : palier haut d'emblée. A13/A14 :
+        // palier moyen, l'adaptation mesurée fera le reste.
+        self.qualityTier = device.supportsFamily(.apple8) ? 2 : 1
         self.raymarchPipeline = raymarchPipeline
         self.boxPipeline = boxPipeline
         self.particlePipeline = particlePipeline
@@ -251,8 +317,14 @@ final class Renderer {
                                          Renderer.nearZ, Renderer.farZ)
         uniforms.gridDims = SIMD4(Float(World.width), Float(World.height),
                                   Float(World.depth), World.voxelSize)
+        qualityLock.lock()
+        let tier = qualityTier
+        qualityLock.unlock()
+        frameCount += 1
         uniforms.misc = SIMD4(Float(min(fireLights.count, Renderer.maxFireLights)),
-                              0, 0, 0)
+                              Renderer.viewDistances[tier],
+                              Renderer.shadowDistances[tier],
+                              Float(tier))
         uniforms.viewProj = Renderer.perspective(fovY: fovY, aspect: aspect,
                                                  near: Renderer.nearZ,
                                                  far: Renderer.farZ)
@@ -272,7 +344,8 @@ final class Renderer {
                                        viewmodelFlag: 1)
         let particleOffset = slot * Renderer.maxParticles
             * MemoryLayout<VMParticleGPU>.stride
-        let particleCount = fillParticles(particles, offset: particleOffset)
+        let particleCount = fillParticles(particles, offset: particleOffset,
+                                          maxCount: Renderer.particleCaps[tier])
         let coneOffset = slot * Renderer.maxConeVertices
             * MemoryLayout<VMConeVertexGPU>.stride
         let coneVertexCount = fillCones(cones, offset: coneOffset)
@@ -300,6 +373,8 @@ final class Renderer {
             }
         }
         encoder.setFragmentTexture(gridTexture, index: 0)
+        encoder.setFragmentTexture(brickTexture, index: 1)
+        encoder.setFragmentTexture(superTexture, index: 2)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
         // 2. Cônes de vision des caméras.
@@ -353,8 +428,28 @@ final class Renderer {
         encoder.endEncoding()
         commandBuffer.present(drawable)
         let semaphore = inFlightSemaphore
-        commandBuffer.addCompletedHandler { _ in
+        let lock = qualityLock
+        let frame = frameCount
+        commandBuffer.addCompletedHandler { [weak self] buffer in
             semaphore.signal()
+            guard let self = self else { return }
+            let gpuTime = buffer.gpuEndTime - buffer.gpuStartTime
+            if gpuTime <= 0 || gpuTime > 0.25 { return }
+            lock.lock()
+            self.gpuTimeEMA = self.gpuTimeEMA * 0.92 + gpuTime * 0.08
+            // Changement de palier au plus toutes les 90 frames, avec
+            // hystérésis : descente si la frame GPU dépasse ~19 ms,
+            // remontée seulement sous ~10,5 ms.
+            if frame - self.lastTierChangeFrame >= 90 {
+                if self.gpuTimeEMA > 0.019 && self.qualityTier > 0 {
+                    self.qualityTier -= 1
+                    self.lastTierChangeFrame = frame
+                } else if self.gpuTimeEMA < 0.0105 && self.qualityTier < 2 {
+                    self.qualityTier += 1
+                    self.lastTierChangeFrame = frame
+                }
+            }
+            lock.unlock()
         }
         commandBuffer.commit()
     }
@@ -406,92 +501,284 @@ final class Renderer {
         return true
     }
 
-    /// Si le monde a une zone modifiée, l'upload dans le command buffer de
-    /// la frame (avant la passe de rendu), puis clearDirty().
-    /// dirtyBox est interprété en bornes inclusives ; si le monde le
-    /// fournissait en borne max exclusive, on uploaderait une couche de
-    /// plus avec les données courantes, ce qui reste correct.
-    private func encodeDirtyUpload(in commandBuffer: MTLCommandBuffer) {
-        guard let dirty = world.dirtyBox else { return }
+    /// Octets d'occupation 0/1 dérivés des compteurs CPU.
+    private static func occupancyBytes(_ counts: [UInt16]) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: counts.count)
+        for i in counts.indices where counts[i] > 0 {
+            bytes[i] = 1
+        }
+        return bytes
+    }
 
-        let minX = max(dirty.min.0, 0)
-        let minY = max(dirty.min.1, 0)
-        let minZ = max(dirty.min.2, 0)
-        let maxX = min(dirty.max.0, World.width - 1)
-        let maxY = min(dirty.max.1, World.height - 1)
-        let maxZ = min(dirty.max.2, World.depth - 1)
-        guard maxX >= minX, maxY >= minY, maxZ >= minZ else {
+    /// Upload initial des deux textures d'occupation.
+    private static func uploadFullOccupancy(device: MTLDevice,
+                                            commandQueue: MTLCommandQueue,
+                                            brickTexture: MTLTexture,
+                                            superTexture: MTLTexture,
+                                            world: World) -> Bool {
+        let uploads: [(texture: MTLTexture, bytes: [UInt8], size: MTLSize)] = [
+            (brickTexture, occupancyBytes(world.brickCounts),
+             MTLSize(width: World.brickWidth, height: World.brickDepth,
+                     depth: World.brickHeight)),
+            (superTexture, occupancyBytes(world.superCounts),
+             MTLSize(width: World.superWidth, height: World.superDepth,
+                     depth: World.superHeight)),
+        ]
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+            return false
+        }
+        var stagings: [MTLBuffer] = []
+        for upload in uploads {
+            guard let staging = device.makeBuffer(
+                    length: max(1, upload.bytes.count),
+                    options: .storageModeShared) else {
+                return false
+            }
+            upload.bytes.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    staging.contents().copyMemory(from: base,
+                                                  byteCount: upload.bytes.count)
+                }
+            }
+            stagings.append(staging)
+        }
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            return false
+        }
+        for (upload, staging) in zip(uploads, stagings) {
+            blit.copy(from: staging, sourceOffset: 0,
+                      sourceBytesPerRow: upload.size.width,
+                      sourceBytesPerImage: upload.size.width * upload.size.height,
+                      sourceSize: upload.size,
+                      to: upload.texture, destinationSlice: 0,
+                      destinationLevel: 0,
+                      destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        }
+        blit.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        return true
+    }
+
+    /// Upload des zones sales du monde dans le command buffer de la
+    /// frame, avant la passe de rendu, puis clearDirty().
+    ///
+    /// Le monde fournit des zones séparées (dirtyBoxes) : deux dégâts
+    /// éloignés n'uploadent que leurs propres boîtes, pas l'immense
+    /// boîte englobante presque vide entre eux. L'occupation
+    /// (briques/super-briques touchées) suit les mêmes zones. Upload
+    /// complet seulement si le volume sale dépasse 40 % de la grille
+    /// (construction, chargement, migration).
+    private func encodeDirtyUpload(in commandBuffer: MTLCommandBuffer) {
+        let boxes = world.dirtyBoxes
+        if boxes.isEmpty { return }
+
+        var clamped: [(min: (Int, Int, Int), max: (Int, Int, Int))] = []
+        var totalVolume = 0
+        for box in boxes {
+            let lo = (max(box.min.0, 0), max(box.min.1, 0), max(box.min.2, 0))
+            let hi = (min(box.max.0, World.width - 1),
+                      min(box.max.1, World.height - 1),
+                      min(box.max.2, World.depth - 1))
+            if hi.0 < lo.0 || hi.1 < lo.1 || hi.2 < lo.2 { continue }
+            clamped.append((min: lo, max: hi))
+            totalVolume += (hi.0 - lo.0 + 1) * (hi.1 - lo.1 + 1)
+                * (hi.2 - lo.2 + 1)
+        }
+        if clamped.isEmpty {
             world.clearDirty()
             return
         }
-        let boxW = maxX - minX + 1  // X
-        let boxH = maxY - minY + 1  // Y
-        let boxD = maxZ - minZ + 1  // Z
-        let voxelCount = boxW * boxH * boxD
 
-        if voxelCount > Renderer.fullUploadThreshold {
-            // Énorme zone : upload complet dans ce même command buffer.
-            let total = World.width * World.height * World.depth
-            guard let staging = device.makeBuffer(length: total,
-                                                  options: .storageModeShared),
-                  let blit = commandBuffer.makeBlitCommandEncoder() else {
-                return  // dirty conservé, nouvel essai à la frame suivante
-            }
-            _ = staging.contents().initializeMemory(as: UInt8.self, repeating: 0,
-                                                count: total)
-            let copyCount = min(total, world.grid.count)
-            if copyCount > 0 {
-                world.grid.withUnsafeBytes { raw in
-                    if let base = raw.baseAddress {
-                        staging.contents().copyMemory(from: base, byteCount: copyCount)
+        let gridTotal = World.width * World.height * World.depth
+        if totalVolume > gridTotal * 2 / 5 {
+            encodeFullUpload(in: commandBuffer)
+            return
+        }
+
+        // Préparation des uploads partiels : grille par zone, puis
+        // occupation sur l'union des briques/super-briques touchées.
+        var uploads: [(texture: MTLTexture, bytes: [UInt8],
+                       size: MTLSize, origin: MTLOrigin)] = []
+        for box in clamped {
+            let boxW = box.max.0 - box.min.0 + 1
+            let boxH = box.max.1 - box.min.1 + 1
+            let boxD = box.max.2 - box.min.2 + 1
+            var bytes = [UInt8](repeating: 0, count: boxW * boxH * boxD)
+            let grid = world.grid
+            bytes.withUnsafeMutableBytes { dstRaw in
+                grid.withUnsafeBytes { srcRaw in
+                    guard let dst = dstRaw.baseAddress,
+                          let src = srcRaw.baseAddress else { return }
+                    for yy in 0..<boxH {
+                        for zz in 0..<boxD {
+                            let srcOffset = ((box.min.1 + yy) * World.depth
+                                + (box.min.2 + zz)) * World.width + box.min.0
+                            let dstOffset = (yy * boxD + zz) * boxW
+                            dst.advanced(by: dstOffset).copyMemory(
+                                from: src.advanced(by: srcOffset),
+                                byteCount: boxW)
+                        }
                     }
                 }
             }
+            uploads.append((gridTexture, bytes,
+                            MTLSize(width: boxW, height: boxD, depth: boxH),
+                            MTLOrigin(x: box.min.0, y: box.min.2,
+                                      z: box.min.1)))
+        }
+        uploads.append(occupancyUpload(
+            counts: world.brickCounts, shift: 3,
+            dims: (World.brickWidth, World.brickHeight, World.brickDepth),
+            boxes: clamped, texture: brickTexture))
+        uploads.append(occupancyUpload(
+            counts: world.superCounts, shift: 5,
+            dims: (World.superWidth, World.superHeight, World.superDepth),
+            boxes: clamped, texture: superTexture))
+
+        encodeUploads(uploads, in: commandBuffer)
+    }
+
+    /// Sous-boîte d'occupation couvrant les zones sales, extraite des
+    /// compteurs CPU dans l'ordre texture (x, z, y).
+    private func occupancyUpload(
+        counts: [UInt16], shift: Int, dims: (Int, Int, Int),
+        boxes: [(min: (Int, Int, Int), max: (Int, Int, Int))],
+        texture: MTLTexture
+    ) -> (texture: MTLTexture, bytes: [UInt8], size: MTLSize,
+          origin: MTLOrigin) {
+        var lo = (Int.max, Int.max, Int.max)
+        var hi = (Int.min, Int.min, Int.min)
+        for box in boxes {
+            lo = (min(lo.0, box.min.0 >> shift),
+                  min(lo.1, box.min.1 >> shift),
+                  min(lo.2, box.min.2 >> shift))
+            hi = (max(hi.0, box.max.0 >> shift),
+                  max(hi.1, box.max.1 >> shift),
+                  max(hi.2, box.max.2 >> shift))
+        }
+        let sizeX = hi.0 - lo.0 + 1
+        let sizeY = hi.1 - lo.1 + 1
+        let sizeZ = hi.2 - lo.2 + 1
+        var bytes = [UInt8](repeating: 0, count: sizeX * sizeY * sizeZ)
+        for yy in 0..<sizeY {
+            for zz in 0..<sizeZ {
+                let srcRow = ((lo.1 + yy) * dims.2 + (lo.2 + zz)) * dims.0
+                    + lo.0
+                let dstRow = (yy * sizeZ + zz) * sizeX
+                for xx in 0..<sizeX {
+                    bytes[dstRow + xx] = counts[srcRow + xx] > 0 ? 1 : 0
+                }
+            }
+        }
+        return (texture, bytes,
+                MTLSize(width: sizeX, height: sizeZ, depth: sizeY),
+                MTLOrigin(x: lo.0, y: lo.2, z: lo.1))
+    }
+
+    /// Alloue les stagings, encode les blits, nettoie les zones
+    /// sales. En cas d'échec d'allocation, les zones sont conservées
+    /// et réessayées à la frame suivante.
+    private func encodeUploads(
+        _ uploads: [(texture: MTLTexture, bytes: [UInt8],
+                     size: MTLSize, origin: MTLOrigin)],
+        in commandBuffer: MTLCommandBuffer) {
+        var stagings: [MTLBuffer] = []
+        for upload in uploads {
+            guard let staging = device.makeBuffer(
+                    length: max(1, upload.bytes.count),
+                    options: .storageModeShared) else {
+                return
+            }
+            upload.bytes.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    staging.contents().copyMemory(from: base,
+                                                  byteCount: upload.bytes.count)
+                }
+            }
+            stagings.append(staging)
+        }
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            return
+        }
+        for (upload, staging) in zip(uploads, stagings) {
             blit.copy(from: staging, sourceOffset: 0,
-                      sourceBytesPerRow: World.width,
-                      sourceBytesPerImage: World.width * World.depth,
-                      sourceSize: MTLSize(width: World.width, height: World.depth,
-                                          depth: World.height),
-                      to: gridTexture, destinationSlice: 0, destinationLevel: 0,
-                      destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-            blit.endEncoding()
-            world.clearDirty()
+                      sourceBytesPerRow: upload.size.width,
+                      sourceBytesPerImage: upload.size.width * upload.size.height,
+                      sourceSize: upload.size,
+                      to: upload.texture, destinationSlice: 0,
+                      destinationLevel: 0,
+                      destinationOrigin: upload.origin)
+        }
+        blit.endEncoding()
+        world.clearDirty()
+    }
+
+    /// Upload complet grille + occupation dans le command buffer de la
+    /// frame (construction, chargement de sauvegarde, migration).
+    private func encodeFullUpload(in commandBuffer: MTLCommandBuffer) {
+        let total = World.width * World.height * World.depth
+        guard let staging = device.makeBuffer(length: total,
+                                              options: .storageModeShared) else {
             return
         }
-
-        // Extraction CPU de la sous-boîte dans l'ordre texture (X, Z, Y) :
-        // pour chaque y, pour chaque z, une ligne x contiguë.
-        var bytes = [UInt8](repeating: 0, count: voxelCount)
-        let grid = world.grid
-        for yy in 0..<boxH {
-            for zz in 0..<boxD {
-                let src = ((minY + yy) * World.depth + (minZ + zz)) * World.width + minX
-                let dst = (yy * boxD + zz) * boxW
-                guard src + boxW <= grid.count else {
-                    return  // grille incohérente, dirty conservé
-                }
-                for xx in 0..<boxW {
-                    bytes[dst + xx] = grid[src + xx]
+        _ = staging.contents().initializeMemory(as: UInt8.self, repeating: 0,
+                                                count: total)
+        let copyCount = min(total, world.grid.count)
+        if copyCount > 0 {
+            world.grid.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    staging.contents().copyMemory(from: base,
+                                                  byteCount: copyCount)
                 }
             }
         }
-
-        guard let staging = device.makeBuffer(length: voxelCount,
-                                              options: .storageModeShared),
-              let blit = commandBuffer.makeBlitCommandEncoder() else {
-            return
-        }
-        bytes.withUnsafeBytes { raw in
-            if let base = raw.baseAddress {
-                staging.contents().copyMemory(from: base, byteCount: voxelCount)
+        let occupancy: [(texture: MTLTexture, bytes: [UInt8],
+                         size: MTLSize, origin: MTLOrigin)] = [
+            (brickTexture, Renderer.occupancyBytes(world.brickCounts),
+             MTLSize(width: World.brickWidth, height: World.brickDepth,
+                     depth: World.brickHeight),
+             MTLOrigin(x: 0, y: 0, z: 0)),
+            (superTexture, Renderer.occupancyBytes(world.superCounts),
+             MTLSize(width: World.superWidth, height: World.superDepth,
+                     depth: World.superHeight),
+             MTLOrigin(x: 0, y: 0, z: 0)),
+        ]
+        var stagings: [MTLBuffer] = []
+        for upload in occupancy {
+            guard let occStaging = device.makeBuffer(
+                    length: max(1, upload.bytes.count),
+                    options: .storageModeShared) else {
+                return
             }
+            upload.bytes.withUnsafeBytes { raw in
+                if let base = raw.baseAddress {
+                    occStaging.contents().copyMemory(
+                        from: base, byteCount: upload.bytes.count)
+                }
+            }
+            stagings.append(occStaging)
+        }
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            return
         }
         blit.copy(from: staging, sourceOffset: 0,
-                  sourceBytesPerRow: boxW,
-                  sourceBytesPerImage: boxW * boxD,
-                  sourceSize: MTLSize(width: boxW, height: boxD, depth: boxH),
+                  sourceBytesPerRow: World.width,
+                  sourceBytesPerImage: World.width * World.depth,
+                  sourceSize: MTLSize(width: World.width,
+                                      height: World.depth,
+                                      depth: World.height),
                   to: gridTexture, destinationSlice: 0, destinationLevel: 0,
-                  destinationOrigin: MTLOrigin(x: minX, y: minZ, z: minY))
+                  destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        for (upload, occStaging) in zip(occupancy, stagings) {
+            blit.copy(from: occStaging, sourceOffset: 0,
+                      sourceBytesPerRow: upload.size.width,
+                      sourceBytesPerImage: upload.size.width * upload.size.height,
+                      sourceSize: upload.size,
+                      to: upload.texture, destinationSlice: 0,
+                      destinationLevel: 0,
+                      destinationOrigin: upload.origin)
+        }
         blit.endEncoding()
         world.clearDirty()
     }
@@ -525,12 +812,13 @@ final class Renderer {
         return count
     }
 
-    private func fillParticles(_ particles: [Particle], offset: Int) -> Int {
+    private func fillParticles(_ particles: [Particle], offset: Int,
+                               maxCount: Int) -> Int {
         let pointer = particleBuffer.contents().advanced(by: offset)
             .bindMemory(to: VMParticleGPU.self, capacity: Renderer.maxParticles)
         var count = 0
         for particle in particles {
-            if count >= Renderer.maxParticles { break }
+            if count >= maxCount { break }
             guard particle.life > 0, particle.size > 0 else { continue }
             let lifeRatio = particle.maxLife > 0
                 ? clampf(particle.life / particle.maxLife, 0, 1) : 0

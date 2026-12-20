@@ -2,8 +2,9 @@
 """Génère l'icône 1024x1024 de VoxelMouche, Python stdlib uniquement.
 
 Aucune dépendance (pas de PIL) : le PNG est écrit à la main avec
-zlib + struct. Le dessin : fond dégradé sombre, cube voxel isométrique
-(3 faces), fissure orange, quelques voxels détachés.
+zlib + struct. DA « Plan de casse » : fond encre plate, grille de plan
+blanche fine, cube voxel isométrique papier/acier, fissure orange
+sécurité unique, angles droits, aucun dégradé ni ombre.
 
 Usage : python3 scripts/make_icon.py
 Sortie : VoxelMouche/Assets.xcassets/AppIcon.appiconset/icon-1024.png
@@ -15,18 +16,20 @@ from pathlib import Path
 
 SIZE = 1024
 
-# Palette
-BG_TOP = (10, 14, 30)
-BG_BOTTOM = (34, 22, 52)
-GLOW = (58, 44, 92)
-FACE_TOP = (128, 216, 204)
-FACE_LEFT = (64, 146, 152)
-FACE_RIGHT = (32, 86, 108)
-EDGE = (16, 42, 56)
-GRID = (24, 70, 84)
-CRACK = (255, 122, 26)
-CRACK_CORE = (255, 196, 64)
-SHADOW = (6, 8, 18)
+# Palette « Plan de casse » : encre, papier, acier, un seul orange.
+BG_TOP = (11, 13, 14)        # #0B0D0E encre
+BG_BOTTOM = (11, 13, 14)     # aplat, pas de dégradé
+GLOW = (21, 24, 26)
+FACE_TOP = (244, 244, 240)   # #F4F4F0 papier
+FACE_LEFT = (138, 146, 153)  # #8A9299 acier
+FACE_RIGHT = (42, 47, 51)    # #2A2F33 acier sombre
+EDGE = (11, 13, 14)
+GRID = (70, 76, 80)
+CRACK = (255, 90, 0)         # #FF5A00 orange sécurité
+CRACK_CORE = (255, 90, 0)
+SHADOW = (11, 13, 14)
+PLAN_LINE = (52, 58, 62)
+PAPER = (244, 244, 240)
 
 
 class Canvas:
@@ -165,38 +168,41 @@ def draw_cube(canvas, cx, cy, half_width, face_height,
 
 def draw_icon():
     canvas = Canvas(SIZE, SIZE)
-    canvas.vertical_gradient(BG_TOP, BG_BOTTOM)
+    canvas.vertical_gradient(BG_TOP, BG_BOTTOM)  # aplat encre
 
-    # Halo derrière le cube + ombre au sol.
-    canvas.ellipse(512, 470, 430, 400, GLOW, alpha=0.55)
-    canvas.ellipse(512, 470, 320, 300, GLOW, alpha=0.35)
-    canvas.ellipse(512, 845, 330, 58, SHADOW, alpha=0.65)
+    # Grille de plan : lignes fines tous les 64 px, maîtresses tous 256.
+    for i in range(0, SIZE + 1, 64):
+        w = 3 if i % 256 == 0 else 1
+        canvas.line((i, 0), (i, SIZE), w, PLAN_LINE)
+        canvas.line((0, i), (SIZE, i), w, PLAN_LINE)
+    # Cadre cartouche et repères d'angle orange.
+    canvas.polyline([(48, 48), (976, 48), (976, 976), (48, 976), (48, 48)],
+                    4, PAPER)
+    for cx, cy, dx, dy in [(48, 48, 1, 1), (976, 48, -1, 1),
+                           (976, 976, -1, -1), (48, 976, 1, -1)]:
+        canvas.line((cx, cy), (cx + dx * 72, cy), 10, CRACK)
+        canvas.line((cx, cy), (cx, cy + dy * 72), 10, CRACK)
 
-    # Cube principal.
+    # Cube principal papier/acier, quadrillage voxel fin.
     top, right, center, left, bottom = draw_cube(
         canvas, 512, 335, 262, 300, grid=True)
 
-    # Fissure orange en zigzag, du dessus vers la face droite.
+    # Fissure orange unique, trait franc sans cœur clair.
     crack = [(468, 268), (540, 330), (505, 405), (590, 470),
              (560, 560), (640, 640), (615, 725)]
-    canvas.polyline(crack, 22, CRACK)
-    canvas.polyline(crack, 9, CRACK_CORE)
-    # Ramification vers la face gauche.
+    canvas.polyline(crack, 20, CRACK)
     branch = [(505, 405), (430, 455), (445, 545)]
-    canvas.polyline(branch, 14, CRACK)
-    canvas.polyline(branch, 6, CRACK_CORE)
+    canvas.polyline(branch, 12, CRACK)
 
-    # Éclats / voxels détachés.
+    # Voxels détachés, même palette.
     draw_cube(canvas, 168, 742, 62, 72)
     draw_cube(canvas, 852, 716, 48, 56)
     draw_cube(canvas, 836, 238, 40, 46)
-    draw_cube(canvas, 176, 252, 34, 40)
 
-    # Étincelles orange autour de la fissure.
-    for x, y, r in [(700, 420, 13), (745, 545, 10), (660, 300, 9),
-                    (372, 585, 10), (770, 650, 8), (300, 430, 8)]:
-        canvas.disc(x, y, r, CRACK)
-        canvas.disc(x, y, max(2, r // 2), CRACK_CORE)
+    # Croix de repérage de plan, orange.
+    for x, y in [(700, 420), (372, 585), (300, 430)]:
+        canvas.line((x - 22, y), (x + 22, y), 6, CRACK)
+        canvas.line((x, y - 22), (x, y + 22), 6, CRACK)
 
     return canvas
 
