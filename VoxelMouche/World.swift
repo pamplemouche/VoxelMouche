@@ -847,21 +847,13 @@ final class World {
 
     // MARK: - Gravats persistants
 
-    /// Matériau déposé pour un morceau : surtout gravats génériques,
-    /// parfois la matière d'origine pour garder la couleur du tas.
+    /// Matériau déposé pour un morceau tombé. Non brûlé : variante
+    /// gravats à texture d'origine, pour TOUS les matériaux (brique,
+    /// béton, bois, marbre, verre...), pas seulement quelques-uns.
+    /// Brûlé (feu/cendre) : cendre. La variante garde le motif shader
+    /// de l'original mais dureté 1 et jamais inflammable.
     private func depositedMaterial(for original: UInt8) -> UInt8 {
-        switch original {
-        case Mat.wood, Mat.woodDark, Mat.trunk:
-            return Float.random(in: 0...1) < 0.45 ? Mat.woodDark : Mat.rubble
-        case Mat.brick, Mat.terracotta, Mat.roof:
-            return Float.random(in: 0...1) < 0.35 ? Mat.brick : Mat.rubble
-        case Mat.ash, Mat.fire:
-            return Mat.ash
-        case Mat.grass, Mat.dirt, Mat.sand:
-            return Float.random(in: 0...1) < 0.4 ? original : Mat.rubble
-        default:
-            return Mat.rubble
-        }
+        return Mat.rubbleVariant(for: original)
     }
 
     /// Hauteur de pose dans une colonne : premier voxel libre au-dessus
@@ -1054,7 +1046,9 @@ final class World {
             let run = Int(bytes[pos + 1]) | (Int(bytes[pos + 2]) << 8)
             pos += 3
             if run <= 0 || filled + run > total { return false }
-            if value > Mat.ash { return false }
+            // Anciennes sauvegardes (<= 37) et nouvelles variantes
+            // gravats texturées (38...72) acceptées.
+            if value > Mat.maxMaterial { return false }
             let stored = value == Mat.fire ? Mat.air : value
             for k in 0..<run {
                 newGrid[filled + k] = stored

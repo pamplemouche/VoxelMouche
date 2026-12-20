@@ -508,10 +508,18 @@ final class Renderer {
         for i in 0..<count {
             let box = boxes[i]
             var gpu = VMBoxInstanceGPU()
-            gpu.model = Renderer.modelMatrix(center: box.center, size: box.size,
-                                             yaw: box.yaw, pitch: box.pitch)
+            if let basis = box.basis {
+                gpu.model = Renderer.modelMatrix(center: box.center,
+                                                 size: box.size, basis: basis)
+            } else {
+                gpu.model = Renderer.modelMatrix(center: box.center, size: box.size,
+                                                 yaw: box.yaw, pitch: box.pitch)
+            }
             gpu.color = box.color
-            gpu.params = SIMD4(box.emissive, viewmodelFlag, 0, 0)
+            // params.z = matériau texturé (-1 = couleur unie),
+            // params.w = graine du motif (stable par morceau).
+            gpu.params = SIMD4(box.emissive, viewmodelFlag,
+                               box.textureMaterial, box.textureSeed)
             pointer[i] = gpu
         }
         return count
@@ -699,6 +707,23 @@ final class Renderer {
         m.columns.0 *= size.x
         m.columns.1 *= size.y
         m.columns.2 *= size.z
+        m.columns.3 = SIMD4(center.x, center.y, center.z, 1)
+        return m
+    }
+
+    /// Modèle boîte à base explicite : T(center) * basis * S(size).
+    /// Le viewmodel fournit une base de groupe unique (caméra ×
+    /// animation × rotation locale de la pièce), donc toutes ses pièces
+    /// partagent exactement la même rotation rigide.
+    private static func modelMatrix(center: SIMD3<Float>, size: SIMD3<Float>,
+                                    basis: simd_float3x3) -> simd_float4x4 {
+        var m = matrix_identity_float4x4
+        let cx = basis.columns.0 * size.x
+        let cy = basis.columns.1 * size.y
+        let cz = basis.columns.2 * size.z
+        m.columns.0 = SIMD4(cx.x, cx.y, cx.z, 0)
+        m.columns.1 = SIMD4(cy.x, cy.y, cy.z, 0)
+        m.columns.2 = SIMD4(cz.x, cz.y, cz.z, 0)
         m.columns.3 = SIMD4(center.x, center.y, center.z, 1)
         return m
     }

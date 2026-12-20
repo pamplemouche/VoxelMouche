@@ -41,11 +41,47 @@ enum Mat {
     static let yellow: UInt8 = 33
     static let stone: UInt8 = 34
     static let hedge: UInt8 = 35
-    /// Gravats posés au sol après destruction/effondrement. Solide,
-    /// facile à dégager à la masse, jamais inflammable.
+    /// Gravats génériques (anciennes sauvegardes). Solide, facile à
+    /// dégager à la masse, jamais inflammable.
     static let rubble: UInt8 = 36
     /// Cendre laissée par le feu quand le voxel brûlé était soutenu.
     static let ash: UInt8 = 37
+    /// Variantes gravats à texture d'origine : un voxel non brûlé qui
+    /// tombe puis se pose garde le rendu de son matériau d'origine
+    /// (motif procédural du shader), mais avec les propriétés des
+    /// gravats (dureté 1, jamais inflammable). Variante = original + 37,
+    /// donc ids 38...72 pour les originaux 1...35. Les indices existants
+    /// ne bougent pas : anciennes sauvegardes compatibles.
+    static let rubbleVariantOffset: UInt8 = 37
+    static let maxMaterial: UInt8 = 72
+
+    static func isRubbleVariant(_ m: UInt8) -> Bool {
+        return m > ash && m <= maxMaterial
+    }
+
+    /// Matériau d'origine d'une variante gravats (identité sinon).
+    static func originalMaterial(for m: UInt8) -> UInt8 {
+        return isRubbleVariant(m) ? m - rubbleVariantOffset : m
+    }
+
+    /// Matériau déposé au sol pour un morceau tombé. Non brûlé : variante
+    /// à texture d'origine. Brûlé (feu/cendre) : cendre. Une variante
+    /// retombée reste elle-même, les gravats génériques restent génériques.
+    static func rubbleVariant(for original: UInt8) -> UInt8 {
+        if isRubbleVariant(original) { return original }
+        switch original {
+        case fire, ash:
+            return ash
+        case rubble:
+            return rubble
+        case air, water:
+            return rubble
+        default:
+            return original >= grass && original <= hedge
+                ? original + rubbleVariantOffset
+                : rubble
+        }
+    }
 
     /// Solide pour les collisions et la connectivité structurelle.
     /// L'eau et le feu se traversent.
@@ -65,6 +101,9 @@ enum Mat {
     /// Dureté : un outil ne détruit que les matériaux de dureté <= sa limite.
     /// 9 = pratiquement indestructible (métal, or).
     static func hardness(_ m: UInt8) -> Int {
+        // Un tas de gravats se dégage facilement, même en brique/béton
+        // d'origine : ce n'est plus un mur.
+        if isRubbleVariant(m) { return 1 }
         switch m {
         case air, water, fire:
             return 0
@@ -87,6 +126,8 @@ enum Mat {
     /// Couleur approximative côté CPU (particules, objets posés).
     /// Le rendu voxel utilise la palette du shader, qui doit rester proche.
     static func color(_ m: UInt8) -> SIMD4<Float> {
+        // Variante gravats : couleur exacte du matériau d'origine.
+        if isRubbleVariant(m) { return color(originalMaterial(for: m)) }
         switch m {
         case grass: return SIMD4(0.30, 0.62, 0.25, 1)
         case dirt: return SIMD4(0.42, 0.30, 0.19, 1)
@@ -159,6 +200,9 @@ struct RubbleChunk {
     var spinPitch: Float = 0     // rad/s
     var bounces: Int = 0
     var age: Float = 0
+    /// Graine du motif procédural pendant la chute : stable pour ce
+    /// morceau, la texture ne nage pas pendant qu'il tombe/tourne.
+    var textureSeed: Float = Float.random(in: 0...64)
 }
 
 struct Particle {
@@ -178,8 +222,17 @@ struct BoxInstance {
     var size: SIMD3<Float>
     var yaw: Float = 0
     var pitch: Float = 0
+    /// Base d'orientation explicite (colonnes = axes locaux x/y/z dans
+    /// le monde). Utilisée par le viewmodel : toutes les pièces partagent
+    /// la même transform de groupe caméra, donc elles tournent comme un
+    /// seul objet rigide. Nil = orientation yaw/pitch classique du monde.
+    var basis: simd_float3x3? = nil
     var color: SIMD4<Float> = SIMD4(1, 1, 1, 1)
     var emissive: Float = 0
+    /// Matériau dont le shader applique la texture procédurale d'origine
+    /// (morceaux de débris en chute). -1 = couleur unie.
+    var textureMaterial: Float = -1
+    var textureSeed: Float = 0
 }
 
 /// Cône de vision d'une caméra de surveillance.

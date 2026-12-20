@@ -2309,16 +2309,20 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
         }
 
-        // Morceaux de débris en vol : cubes aux couleurs du matériau,
-        // légèrement assombris pour les distinguer du mur intact.
+        // Morceaux de débris en vol : texture procédurale du matériau
+        // d'origine, sans assombrissement, exactement comme le voxel
+        // intact puis comme le tas une fois posé. Brûlé = cendre.
         for chunk in rubbleChunks {
-            var c = Mat.color(chunk.material)
-            c.x *= 0.82; c.y *= 0.82; c.z *= 0.82; c.w = 1
+            let original = Mat.originalMaterial(for: chunk.material)
+            var c = Mat.color(original)
+            c.w = original == Mat.glass ? 0.55 : 1
             boxes.append(BoxInstance(
                 center: chunk.pos,
                 size: SIMD3(chunk.size, chunk.size * 0.82, chunk.size),
                 yaw: chunk.yaw, pitch: chunk.pitch,
-                color: c, emissive: 0))
+                color: c, emissive: 0,
+                textureMaterial: Float(original),
+                textureSeed: chunk.textureSeed))
         }
 
         // Aperçu de pose en sandbox : cube fantôme à l'endroit visé.
@@ -2341,7 +2345,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // Outil en main
         var viewmodel: [BoxInstance] = []
         if screen == .playing || screen == .paused {
-            viewmodel = makeViewmodel(eye: cameraPos)
+            viewmodel = makeViewmodel(eye: cameraPos, aspect: aspect, fovY: fovY)
         }
 
         var fireLights = world.fireLightPositions(limit: 7)
@@ -2355,15 +2359,74 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                         fireLights: fireLights)
     }
 
-    /// Outil en main : modèles voxel composés de boîtes, reconnaissables
-    /// par outil, avec bob de marche, sway de visée, animation
-    /// d'équipement et animation d'usage propre à chaque outil.
-    private func makeViewmodel(eye: SIMD3<Float>) -> [BoxInstance] {
+    /// Outil en main : UN groupe rigide en espace caméra.
+    ///
+    /// Cause du bug corrigé ici : les centres des pièces suivaient la
+    /// base caméra (right/up/forward), mais l'orientation de chaque
+    /// boîte passait par BoxInstance yaw/pitch, converti en
+    /// Ry(+yaw) * Rx(pitch) par le renderer. Or avec la convention du
+    /// moteur (forwardVector : yaw 0 = -Z, x = sin(yaw)), la rotation
+    /// qui aligne une boîte sur la caméra est Ry(-yaw) * Rx(pitch) :
+    /// chaque pièce tournait donc en sens inverse du yaw caméra pendant
+    /// que son centre tournait dans le bon sens, d'où l'outil « cassé »
+    /// dès qu'on tournait la tête.
+    ///
+    /// Nouveau modèle : une seule transform de groupe par frame.
+    ///   monde = base caméra (right, up, -forward)
+    ///         × animation de groupe (swing/recul/équipement/bob/sway)
+    ///         × pièce locale (centre + rotation propre éventuelle)
+    /// Les centres ET les orientations passent par cette même matrice,
+    /// donc les morceaux ne peuvent ni se désynchroniser ni prendre de
+    /// retard les uns sur les autres, à n'importe quelle vitesse de
+    /// rotation. Coordonnées pièce : x droite, y haut, z avant ; la
+    /// géométrie boîte utilise z arrière, d'où le centre local
+    /// (x, y, -z) avant application du groupe.
+    ///
+    /// Uniformité : tous les outils vivent dans la même enveloppe
+    /// locale (x ±0,17, y ±0,22, z -0,18…0,50), même palette
+    /// acier/bois/accent, même ancrage écran (NDC) iPhone et iPad,
+    /// échelle compensée par le FOV pour une taille écran cohérente.
+    private func makeViewmodel(eye: SIMD3<Float>, aspect: Float,
+                               fovY: Float) -> [BoxInstance] {
+        // Base caméra complète yaw + pitch (pas de roll dans ce moteur).
         let fwd = forwardVector(yaw: yaw, pitch: pitch)
         var right = simd_cross(fwd, SIMD3<Float>(0, 1, 0))
-        if simd_length(right) < 0.01 { right = SIMD3(1, 0, 0) }
+        if simd_length(right) < 0.01 {
+            // Pitch extrême : right déduit du yaw seul, comme le renderer.
+            right = SIMD3(cos(yaw), 0, sin(yaw))
+        }
         right = simd_normalize(right)
         let up = simd_cross(right, fwd)
+        var cameraBasis = matrix_identity_float3x3
+        cameraBasis.columns.0 = right
+        cameraBasis.columns.1 = up
+        cameraBasis.columns.2 = -fwd
+
+        // Rotations locales élémentaires, convention géométrie boîte
+        // (x droite, y haut, z arrière) : Ry positif tourne la pointe
+        // de l'outil vers la gauche (vers le centre de l'écran pour un
+        // outil tenu à droite), Rx positif lève la pointe.
+        func rotationX(_ a: Float) -> simd_float3x3 {
+            var m = matrix_identity_float3x3
+            m.columns.0 = SIMD3(1, 0, 0)
+            m.columns.1 = SIMD3(0, cos(a), sin(a))
+            m.columns.2 = SIMD3(0, -sin(a), cos(a))
+            return m
+        }
+        func rotationY(_ a: Float) -> simd_float3x3 {
+            var m = matrix_identity_float3x3
+            m.columns.0 = SIMD3(cos(a), 0, -sin(a))
+            m.columns.1 = SIMD3(0, 1, 0)
+            m.columns.2 = SIMD3(sin(a), 0, cos(a))
+            return m
+        }
+        func rotationZ(_ a: Float) -> simd_float3x3 {
+            var m = matrix_identity_float3x3
+            m.columns.0 = SIMD3(cos(a), sin(a), 0)
+            m.columns.1 = SIMD3(-sin(a), cos(a), 0)
+            m.columns.2 = SIMD3(0, 0, 1)
+            return m
+        }
 
         let swingPhase: Float = swingTimer > 0
             ? sin((0.25 - swingTimer) / 0.25 * Float.pi) : 0
@@ -2372,130 +2435,170 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             ? sin(recoilTimer / 0.28 * Float.pi) : 0
         let bobX = sin(bobPhase) * 0.012
         let bobY = abs(cos(bobPhase)) * 0.014
-        // Base commune bas-droite, abaissée pendant l'équipement,
-        // reculée pendant le tir de roquette.
-        let base = eye + fwd * (0.60 - recoilPhase * 0.14)
-            + right * (0.31 + bobX - lookSway.x)
-            + up * (-0.28 + bobY + lookSway.y - equipPhase * 0.30)
 
-        // Boîte placée en coordonnées outil : x droite, y haut, z avant.
+        // Ancrage écran constant : même position NDC sur iPhone
+        // panoramique et iPad 4:3, au lieu d'offsets monde fixes qui
+        // déplaçaient l'outil selon l'écran. Distance 0,70 m : la pièce
+        // la plus arrière (z -0,18, échelle comprise, recul maximal)
+        // reste à plus de 0,35 m de l'œil, loin du near plane 0,05 m ;
+        // le viewmodel est dessiné en profondeur toujours-visible,
+        // donc aucun clipping cassé contre un mur proche.
+        let distance: Float = 0.70
+        let tanY = tan(clampf(fovY, 0.1, 2.8) * 0.5)
+        let tanX = tanY * max(aspect, 0.5)
+        // Taille écran cohérente malgré le FOV iPad plus large,
+        // compensation plafonnée pour ne pas gonfler l'outil.
+        let scale = clampf(tanY / tan(Float(1.25) * 0.5), 0.92, 1.18)
+
+        // Animation de GROUPE uniquement : orientation de repos commune
+        // (pointe légèrement vers le centre et vers le bas), puis
+        // swing/recul/équipement/sway appliqués à tout l'outil d'un bloc.
+        var groupPitch: Float = -0.10 - equipPhase * 0.55
+        var groupYaw: Float = 0.16 + lookSway.x * 1.4
+        var groupRoll: Float = bobX * 1.6 + lookSway.x * 0.8
+        var lift: Float = 0
+        var push: Float = 0
+        switch currentKind {
+        case .sledge:
+            groupPitch += swingPhase * 0.50
+            groupRoll += swingPhase * 0.14
+            push += swingPhase * 0.07
+        case .torch:
+            groupPitch += swingPhase * 0.10
+            push += swingPhase * 0.03
+        case .charge:
+            groupPitch += swingPhase * 0.35
+            lift += swingPhase * 0.10
+        case .rocket:
+            groupPitch += recoilPhase * 0.20
+            groupRoll += recoilPhase * 0.05
+        case .matConcrete, .matWood, .matBrick, .matGlass:
+            groupYaw += 0.22
+            lift += swingPhase * 0.06
+            push += swingPhase * 0.04
+        }
+        let groupBasis = cameraBasis
+            * rotationY(groupYaw)
+            * rotationX(groupPitch)
+            * rotationZ(groupRoll)
+
+        let base = eye
+            + fwd * (distance - recoilPhase * 0.10 + push)
+            + right * (0.34 * distance * tanX + bobX - lookSway.x)
+            + up * (-0.60 * distance * tanY + bobY + lookSway.y
+                    - equipPhase * 0.30 + lift)
+
+        // Pièce locale -> monde, par la transform de groupe unique.
         func part(_ x: Float, _ y: Float, _ z: Float,
-                  _ sx: Float, _ sy: Float, _ sz: Float,
-                  _ color: SIMD4<Float>, emissive: Float = 0,
-                  extraPitch: Float = 0, extraYaw: Float = 0) -> BoxInstance {
-            BoxInstance(center: base + right * x + up * y + fwd * z,
-                        size: SIMD3(sx, sy, sz),
-                        yaw: yaw + extraYaw, pitch: pitch + extraPitch,
-                        color: color, emissive: emissive)
+                   _ sx: Float, _ sy: Float, _ sz: Float,
+                   _ color: SIMD4<Float>, emissive: Float = 0,
+                   extraPitch: Float = 0, extraYaw: Float = 0) -> BoxInstance {
+            let localCenter = SIMD3<Float>(x, y, -z) * scale
+            let center = base + groupBasis * localCenter
+            let basis = groupBasis * rotationY(extraYaw) * rotationX(extraPitch)
+            return BoxInstance(center: center,
+                               size: SIMD3(sx, sy, sz) * scale,
+                               basis: basis,
+                               color: color, emissive: emissive)
         }
 
+        // Palette commune à tous les outils.
         let steel = SIMD4<Float>(0.46, 0.49, 0.54, 1)
         let darkSteel = SIMD4<Float>(0.24, 0.26, 0.30, 1)
         let wood = SIMD4<Float>(0.58, 0.40, 0.21, 1)
-        let darkWood = SIMD4<Float>(0.40, 0.27, 0.15, 1)
+        let grip = SIMD4<Float>(0.32, 0.22, 0.13, 1)
+        let accent = SIMD4<Float>(1, 0.45, 0.12, 1)
+        let red = SIMD4<Float>(0.85, 0.18, 0.14, 1)
 
         switch currentKind {
         case .sledge:
-            // Manche incliné, poignée, tête massive à deux faces.
-            let arc = -swingPhase * 0.85
+            // Manche en escalier voxel du grip vers la tête, tête
+            // massive à deux faces et bande accent centrale.
             return [
-                part(0, -0.02, 0.10, 0.05, 0.05, 0.56, wood, extraPitch: -0.42 + arc),
-                part(0, -0.10, -0.10, 0.065, 0.065, 0.20, darkWood, extraPitch: -0.42 + arc),
-                part(0, 0.10 + swingPhase * 0.05, 0.34 + swingPhase * 0.10,
-                     0.27, 0.14, 0.14, steel, extraPitch: -0.42 + arc),
-                part(-0.12, 0.10 + swingPhase * 0.05, 0.34 + swingPhase * 0.10,
-                     0.05, 0.16, 0.16, darkSteel, extraPitch: -0.42 + arc),
-                part(0.12, 0.10 + swingPhase * 0.05, 0.34 + swingPhase * 0.10,
-                     0.05, 0.16, 0.16, darkSteel, extraPitch: -0.42 + arc)
+                part(0, -0.14, -0.08, 0.07, 0.18, 0.07, grip),
+                part(0, -0.08, 0.04, 0.055, 0.055, 0.22, wood),
+                part(0, -0.02, 0.20, 0.055, 0.055, 0.22, wood),
+                part(0, 0.04, 0.36, 0.055, 0.055, 0.18, wood),
+                part(0, 0.08, 0.44, 0.26, 0.15, 0.15, steel),
+                part(-0.135, 0.08, 0.44, 0.05, 0.17, 0.17, darkSteel),
+                part(0.135, 0.08, 0.44, 0.05, 0.17, 0.17, darkSteel),
+                part(0, 0.08, 0.44, 0.07, 0.16, 0.16, accent)
             ]
         case .torch:
-            // Bouteille bleue, poignée, lance, buse ; flamme en couches
-            // quand on coupe, veilleuse sinon.
+            // Bouteille bleue, col, lance droite, buse ; flamme en
+            // couches quand on coupe, veilleuse sinon.
             var parts = [
-                part(-0.03, -0.10, -0.02, 0.11, 0.30, 0.11,
+                part(0.04, -0.14, -0.06, 0.07, 0.18, 0.07, grip),
+                part(-0.06, -0.06, 0.02, 0.12, 0.30, 0.12,
                      SIMD4(0.18, 0.42, 0.72, 1)),
-                part(-0.03, 0.08, -0.02, 0.06, 0.08, 0.06, darkSteel),
-                part(0.02, 0.02, 0.16, 0.045, 0.045, 0.36, darkSteel,
-                     extraPitch: -0.10),
-                part(0.02, 0.04, 0.36, 0.07, 0.07, 0.09, steel,
-                     extraPitch: -0.10),
-                part(0.05, -0.08, 0.02, 0.05, 0.16, 0.05, darkWood,
-                     extraPitch: 0.25)
+                part(-0.06, -0.06, 0.02, 0.13, 0.05, 0.13, accent),
+                part(-0.06, 0.12, 0.02, 0.06, 0.07, 0.06, darkSteel),
+                part(-0.02, 0.10, 0.16, 0.05, 0.05, 0.24, darkSteel),
+                part(0, 0.10, 0.34, 0.045, 0.045, 0.20, steel),
+                part(0, 0.10, 0.46, 0.07, 0.07, 0.08, darkSteel)
             ]
             if actionHeld {
                 let flicker = 0.9 + 0.25 * sin(elapsed * 47)
-                parts.append(part(0.02, 0.05, 0.52, 0.10, 0.10, 0.30 * flicker,
-                                  SIMD4(1, 0.52, 0.10, 0.80), emissive: 1.8,
-                                  extraPitch: -0.10))
-                parts.append(part(0.02, 0.05, 0.46, 0.06, 0.06, 0.20 * flicker,
-                                  SIMD4(1, 0.85, 0.35, 0.90), emissive: 2.2,
-                                  extraPitch: -0.10))
+                parts.append(part(0, 0.10, 0.60, 0.10, 0.10, 0.26 * flicker,
+                                  SIMD4(1, 0.52, 0.10, 0.80), emissive: 1.8))
+                parts.append(part(0, 0.10, 0.55, 0.06, 0.06, 0.18 * flicker,
+                                  SIMD4(1, 0.85, 0.35, 0.90), emissive: 2.2))
             } else {
-                parts.append(part(0.02, 0.05, 0.43, 0.035, 0.035, 0.07,
-                                  SIMD4(0.35, 0.65, 1, 0.9), emissive: 1.4,
-                                  extraPitch: -0.10))
+                parts.append(part(0, 0.10, 0.52, 0.035, 0.035, 0.06,
+                                  SIMD4(0.35, 0.65, 1, 0.9), emissive: 1.4))
             }
             return parts
         case .charge:
             // Pain d'explosif sanglé, écran minuteur clignotant, antenne.
-            let toss = swingPhase * 0.10
             let blink: Float = sin(elapsed * 6) > 0 ? 1.6 : 0.3
             return [
-                part(0, toss, 0.08, 0.22, 0.16, 0.22,
-                     SIMD4(0.85, 0.18, 0.14, 1), extraPitch: -0.25, extraYaw: 0.4),
-                part(0, toss, 0.08, 0.24, 0.05, 0.24, darkSteel,
-                     extraPitch: -0.25, extraYaw: 0.4),
-                part(0.03, 0.07 + toss, 0.16, 0.11, 0.06, 0.03,
-                     SIMD4(0.15, 0.95, 0.45, 1), emissive: blink,
-                     extraPitch: -0.25, extraYaw: 0.4),
-                part(-0.07, 0.16 + toss, 0.02, 0.02, 0.18, 0.02, darkSteel,
-                     extraPitch: 0.3),
-                part(-0.07, 0.26 + toss, -0.01, 0.045, 0.045, 0.045,
+                part(0, -0.16, 0.02, 0.16, 0.06, 0.16, grip),
+                part(0, 0.02, 0.14, 0.26, 0.20, 0.26, red),
+                part(0, 0.02, 0.14, 0.28, 0.05, 0.28, darkSteel),
+                part(0, 0.02, 0.14, 0.05, 0.22, 0.28, darkSteel),
+                part(0.03, 0.06, 0.285, 0.12, 0.07, 0.03,
+                     SIMD4(0.15, 0.95, 0.45, 1), emissive: blink),
+                part(-0.08, 0.20, 0.04, 0.02, 0.16, 0.02, darkSteel),
+                part(-0.08, 0.29, 0.04, 0.045, 0.045, 0.045,
                      SIMD4(1, 0.2, 0.15, 1), emissive: blink)
             ]
         case .rocket:
-            // Tube épaule : bouche, anneaux, viseur, poignée, ogive.
+            // Tube épaule dans la même enveloppe que les autres outils :
+            // bouche, anneaux, ogive, viseur, deux poignées.
             return [
-                part(0.03, 0.02, 0.18, 0.16, 0.16, 0.92,
+                part(0, 0.04, 0.16, 0.17, 0.17, 0.68,
                      SIMD4(0.32, 0.44, 0.28, 1)),
-                part(0.03, 0.02, 0.62, 0.20, 0.20, 0.10, darkSteel),
-                part(0.03, 0.02, -0.24, 0.19, 0.19, 0.12,
+                part(0, 0.04, 0.46, 0.21, 0.21, 0.09, darkSteel),
+                part(0, 0.04, -0.14, 0.20, 0.20, 0.10,
                      SIMD4(0.26, 0.36, 0.23, 1)),
-                part(0.03, 0.02, 0.70, 0.11, 0.11, 0.16,
-                     SIMD4(0.85, 0.25, 0.18, 1), emissive: 0.25),
-                part(-0.05, 0.14, 0.30, 0.04, 0.10, 0.16, darkSteel),
-                part(-0.05, 0.20, 0.38, 0.03, 0.05, 0.03,
+                part(0, 0.04, 0.10, 0.19, 0.19, 0.06, accent),
+                part(0, 0.04, 0.55, 0.11, 0.11, 0.12, red, emissive: 0.25),
+                part(-0.06, 0.16, 0.28, 0.04, 0.09, 0.16, darkSteel),
+                part(-0.06, 0.21, 0.35, 0.03, 0.04, 0.03,
                      SIMD4(1, 0.3, 0.2, 1), emissive: 0.9),
-                part(0.03, -0.14, 0.05, 0.055, 0.17, 0.055, darkWood,
-                     extraPitch: 0.2),
-                part(0.03, -0.13, 0.42, 0.05, 0.14, 0.05, darkWood,
-                     extraPitch: 0.15)
+                part(0, -0.12, 0.02, 0.06, 0.16, 0.06, grip),
+                part(0, -0.11, 0.36, 0.055, 0.14, 0.055, grip)
             ]
         case .matConcrete, .matWood, .matBrick, .matGlass:
-            // Cube matériau tenu en main, arêtes soulignées, petit
-            // rebond à la pose.
+            // Cube matériau tenu en main, arêtes soulignées par des
+            // liserés solidaires du même groupe.
             let material = currentKind.material ?? Mat.concrete
             let c = Mat.color(material)
-            let lift = swingPhase * 0.05
-            var parts = [
-                part(0, lift, 0.10, 0.24, 0.24, 0.24, c, emissive: 0.05,
-                     extraPitch: -0.3, extraYaw: 0.55)
-            ]
-            // Liseré supérieur plus clair pour lire la forme.
             var light = c
             light.x = min(1, light.x * 1.25 + 0.08)
             light.y = min(1, light.y * 1.25 + 0.08)
             light.z = min(1, light.z * 1.25 + 0.08)
-            parts.append(part(0, 0.115 + lift, 0.10, 0.25, 0.03, 0.25,
-                              light, emissive: 0.08,
-                              extraPitch: -0.3, extraYaw: 0.55))
+            var parts = [
+                part(0, -0.16, 0.06, 0.14, 0.06, 0.14, grip),
+                part(0, 0.02, 0.16, 0.27, 0.27, 0.27, c, emissive: 0.05),
+                part(0, 0.165, 0.16, 0.28, 0.03, 0.28, light, emissive: 0.08),
+                part(0, 0.02, 0.30, 0.28, 0.28, 0.02, light, emissive: 0.05)
+            ]
             if currentKind == .matBrick {
-                parts.append(part(0, lift, 0.10, 0.25, 0.035, 0.25,
-                                  SIMD4(0.92, 0.88, 0.82, 1),
-                                  extraPitch: -0.3, extraYaw: 0.55))
+                parts.append(part(0, 0.02, 0.16, 0.28, 0.035, 0.28,
+                                  SIMD4(0.92, 0.88, 0.82, 1)))
             }
             return parts
         }
     }
-
 }

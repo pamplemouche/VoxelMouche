@@ -91,9 +91,15 @@ float3 materialColor(uint m) {
 }
 
 float materialAlpha(uint m) {
-    if (m == 8u)  return 0.35; // glass
+    if (m == 8u || m == 45u) return 0.35; // glass + éclats de verre
     if (m == 14u) return 0.55; // water
     return 1.0;
+}
+
+// Variantes gravats texturées : id = original + 37 (38...72, voir
+// Types.swift). Le rendu utilise toujours le matériau d'origine.
+uint baseMaterial(uint m) {
+    return (m > 37u && m <= 72u) ? (m - 37u) : m;
 }
 
 // Hash entier des coordonnées voxel -> 0..1 (variation de teinte, feu).
@@ -104,6 +110,143 @@ float hash01(int3 p) {
     h = (h ^ (h >> 13)) * 1274126177u;
     h = h ^ (h >> 16);
     return float(h & 1023u) / 1023.0;
+}
+
+float fract1(float x) { return x - floor(x); }
+
+// UV de face en unités voxel, depuis une position voxel et une normale.
+float2 faceUV(float3 p, float3 n) {
+    float3 a = fabs(n);
+    if (a.y >= a.x && a.y >= a.z) return p.xz;
+    if (a.x >= a.z) return p.zy;
+    return p.xy;
+}
+
+// Texture procédurale d'un matériau : motif reconnaissable (mortier de
+// brique, grain du bois, tuiles, veines du marbre, dalles, dos de
+// livres...), pas seulement la couleur moyenne. Même fonction pour le
+// voxel intact, le morceau en chute et le gravat posé : un voxel non
+// brûlé garde donc exactement sa texture du début à la fin.
+float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p) {
+    uint m = baseMaterial(mRaw);
+    float3 base = materialColor(m);
+    float voxelNoise = hash01(int3(floor(p)));
+    float fineNoise = hash01(int3(floor(p * 3.0)));
+    float shade = 0.92 + 0.16 * voxelNoise;
+
+    switch (m) {
+        case 1u: // grass : brins clairs/foncés
+            return base * (0.78 + 0.45 * fineNoise);
+        case 2u: // dirt : terre + cailloux
+            return fineNoise > 0.86 ? base * 1.45 : base * (0.82 + 0.36 * fineNoise);
+        case 3u: // concrete : mouchetis + joints de panneau
+            if (fract1(uv.x / 4.0) < 0.03 || fract1(uv.y / 4.0) < 0.03)
+                return base * 0.72;
+            return base * (0.88 + 0.24 * fineNoise);
+        case 5u: { // brick : rangées + mortier décalé
+            float row = floor(uv.y * 2.0);
+            float offset = fract1(row * 0.5) < 0.25 ? 0.0 : 0.5;
+            if (fract1(uv.y * 2.0) < 0.14
+                || fract1(uv.x + offset) < 0.08)
+                return float3(0.78, 0.74, 0.68);
+            return base * (0.85 + 0.30 * hash01(int3(int(uv.x + offset),
+                                                     int(row), 7)));
+        }
+        case 6u: // wood : grain horizontal
+        case 7u: {
+            float grain = 0.5 + 0.5 * sin((uv.y * 9.0 + fineNoise * 2.0) * 3.14159);
+            return base * (0.78 + 0.38 * grain);
+        }
+        case 8u: { // glass : reflet diagonal
+            float streak = smoothstep(0.42, 0.50, fract1((uv.x + uv.y) * 0.35))
+                         - smoothstep(0.58, 0.66, fract1((uv.x + uv.y) * 0.35));
+            return base + float3(0.35) * streak;
+        }
+        case 9u: { // roof : rangées de tuiles décalées
+            float row = floor(uv.y * 2.0);
+            float offset = fract1(row * 0.5) < 0.25 ? 0.0 : 0.5;
+            if (fract1(uv.y * 2.0) < 0.16 || fract1(uv.x * 1.5 + offset) < 0.07)
+                return base * 0.62;
+            return base * (0.88 + 0.24 * fineNoise);
+        }
+        case 10u: { // marble : veines
+            float vein = fabs(sin((uv.x * 1.7 + uv.y * 2.9
+                                   + fineNoise * 3.0) * 3.14159));
+            return vein < 0.10 ? base * 0.62 : base * (0.96 + 0.07 * fineNoise);
+        }
+        case 11u: // gold : éclats
+            return fineNoise > 0.92 ? base * 1.45 : base * shade;
+        case 12u: // metal : panneaux + rivets
+            if (fract1(uv.x / 2.0) < 0.04 || fract1(uv.y / 2.0) < 0.04)
+                return base * 0.66;
+            return base * (0.90 + 0.18 * fineNoise);
+        case 13u: // leaves : masses de feuillage
+            return base * (0.65 + 0.70 * hash01(int3(floor(p * 2.0))));
+        case 14u: { // water : ondulations
+            float wave = 0.5 + 0.5 * sin((uv.x * 2.0 + uv.y * 3.0) * 3.14159);
+            return base * (0.85 + 0.35 * wave);
+        }
+        case 15u: { // carpet : losanges
+            float diamond = fabs(fract1(uv.x) - 0.5) + fabs(fract1(uv.y) - 0.5);
+            return diamond < 0.22 ? base * 1.35 : base * shade;
+        }
+        case 16u: // asphalt : granulats clairs
+            return fineNoise > 0.88 ? base * 1.90 : base * (0.85 + 0.30 * fineNoise);
+        case 17u: // sand
+            return base * (0.90 + 0.20 * fineNoise);
+        case 18u: // terracotta : bandes
+            return fract1(uv.y) < 0.18 ? base * 0.78 : base * shade;
+        case 19u: { // emerald : facettes
+            float facet = fract1(uv.x + uv.y) < 0.5 ? 1.18 : 0.82;
+            return base * facet;
+        }
+        case 20u: // alarm : bande sombre
+            return fract1(uv.y * 2.0) < 0.30 ? base * 0.55 : base;
+        case 22u: { // fabric : tissage
+            float weave = fract1(uv.x * 6.0) < 0.5 ? 1.08 : 0.92;
+            weave *= fract1(uv.y * 6.0) < 0.5 ? 1.05 : 0.95;
+            return base * weave;
+        }
+        case 24u: // pavement : dalles
+            if (fract1(uv.x / 2.0) < 0.05 || fract1(uv.y / 2.0) < 0.05)
+                return base * 0.70;
+            return base * (0.90 + 0.18 * fineNoise);
+        case 25u: { // poolTile : carreaux bleus variés + joints
+            if (fract1(uv.x * 2.0) < 0.08 || fract1(uv.y * 2.0) < 0.08)
+                return float3(0.90, 0.95, 0.97);
+            float tile = hash01(int3(int(floor(uv.x * 2.0)),
+                                     int(floor(uv.y * 2.0)), 3));
+            return base * (0.82 + 0.36 * tile);
+        }
+        case 26u: { // books : dos verticaux colorés
+            float spine = hash01(int3(int(floor(uv.x * 3.0)), 5, 9));
+            float3 palette = mix(float3(0.65, 0.25, 0.22),
+                                 float3(0.25, 0.40, 0.70), spine);
+            palette = mix(palette, float3(0.30, 0.55, 0.35),
+                          step(0.66, spine));
+            if (fract1(uv.x * 3.0) < 0.10) return palette * 0.55;
+            return palette * (0.85 + 0.25 * fineNoise);
+        }
+        case 28u: { // trunk : écorce verticale
+            float bark = 0.5 + 0.5 * sin((uv.x * 7.0 + fineNoise * 2.0) * 3.14159);
+            return base * (0.70 + 0.50 * bark);
+        }
+        case 34u: { // stone : blocs décalés
+            float row = floor(uv.y);
+            float offset = fract1(row * 0.5) < 0.25 ? 0.0 : 0.5;
+            if (fract1(uv.y) < 0.07 || fract1(uv.x / 1.5 + offset) < 0.05)
+                return base * 0.68;
+            return base * (0.88 + 0.22 * fineNoise);
+        }
+        case 35u: // hedge
+            return base * (0.62 + 0.75 * hash01(int3(floor(p * 2.0))));
+        case 36u: // rubble générique : éclats mélangés
+            return fineNoise > 0.80 ? base * 1.40 : base * (0.75 + 0.45 * fineNoise);
+        case 37u: // ash : cendre mouchetée
+            return fineNoise > 0.82 ? base * 1.55 : base * (0.78 + 0.38 * fineNoise);
+        default:
+            return base * shade;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -269,7 +412,7 @@ TraceResult traceVoxels(texture3d<uint, access::read> tex,
             // Texture créée en (X, Z, Y) : voir en-tête du fichier.
             uint m = tex.read(uint3(uint(voxel.x), uint(voxel.z), uint(voxel.y))).x;
             if (m != 0u) {
-                bool isGlassOrWater = (m == 8u || m == 14u);
+                bool isGlassOrWater = (baseMaterial(m) == 8u || m == 14u);
                 if (shadowMode) {
                     if (!isGlassOrWater && m != 27u) {
                         res.hit = true;
@@ -287,8 +430,9 @@ TraceResult traceVoxels(texture3d<uint, access::read> tex,
                             res.transDist = t;
                         }
                         float alpha = materialAlpha(m);
-                        float3 base = materialColor(m)
-                            * (0.92 + 0.16 * hash01(voxel));
+                        float3 hitP = ro + rd * t;
+                        float3 base = texturedMaterialColor(
+                            m, faceUV(hitP, normal), hitP);
                         float diffuse = max(dot(normal, sunDir), 0.0);
                         float3 shaded = base * (ambientLight(normal, u)
                             + sunLightColor(u) * diffuse * 0.6)
@@ -376,7 +520,11 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
     if (hit.hit) {
         float distMeters = hit.dist * voxelSize;
         float3 n = hit.normal;
-        float3 base = materialColor(hit.mat) * (0.92 + 0.16 * hash01(hit.voxel));
+        float3 hitPosVox = ro + rd * hit.dist;
+        // Texture d'origine, intact ou gravat posé : même fonction.
+        float3 base = texturedMaterialColor(hit.mat,
+                                            faceUV(hitPosVox, n),
+                                            hitPosVox);
         float3 sunDir = normalize(u.sunDirAlarm.xyz);
         float3 col;
 
@@ -392,7 +540,6 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
             float shadow = 1.0;
             float diffuse = max(dot(n, sunDir), 0.0);
             if (diffuse > 0.0) {
-                float3 hitPosVox = ro + rd * hit.dist;
                 float3 shadowRo = hitPosVox + n * 0.6 + sunDir * 0.1;
                 TraceResult occ = traceVoxels(grid, shadowRo, sunDir,
                                               18.0 / voxelSize, 220, true, u);
@@ -417,10 +564,11 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
                 }
             }
 
-            // Émissifs légers.
-            if (hit.mat == 11u) {          // gold
+            // Émissifs légers (or/émeraude aussi en gravats, alarme
+            // seulement intacte : un tas ne pulse pas).
+            if (baseMaterial(hit.mat) == 11u) {          // gold
                 col += base * 0.25;
-            } else if (hit.mat == 19u) {   // emerald
+            } else if (baseMaterial(hit.mat) == 19u) {   // emerald
                 col += base * 0.35;
             } else if (hit.mat == 20u) {   // alarm
                 if (u.sunDirAlarm.w > 0.5) {
@@ -508,6 +656,9 @@ struct BoxVarying {
     float4 color;
     float emissive;
     float viewmodelFlag;
+    float3 localPos;
+    float textureMaterial;
+    float textureSeed;
 };
 
 vertex BoxVarying boxVertex(uint vid [[vertex_id]],
@@ -526,6 +677,9 @@ vertex BoxVarying boxVertex(uint vid [[vertex_id]],
     out.color = inst.color;
     out.emissive = inst.params.x;
     out.viewmodelFlag = inst.params.y;
+    out.localPos = kCubePositions[vid];
+    out.textureMaterial = inst.params.z;
+    out.textureSeed = inst.params.w;
     return out;
 }
 
@@ -541,7 +695,23 @@ fragment float4 boxFragment(BoxVarying in [[stage_in]],
     } else {
         lighting = ambientLight(n, u) + sunLightColor(u) * diffuse;
     }
-    float3 col = in.color.rgb * lighting + in.color.rgb * in.emissive;
+    float3 baseColor = in.color.rgb;
+    if (in.textureMaterial >= 0.0) {
+        // Morceau en chute : même texture procédurale que le voxel
+        // d'origine, en coordonnées locales (stable pendant la chute,
+        // graine propre au morceau), répétée ~3 fois sur la face.
+        float3 lp = in.localPos;
+        float3 a = fabs(lp);
+        float2 uv;
+        if (a.z >= a.x && a.z >= a.y) uv = lp.xy;
+        else if (a.x >= a.y) uv = lp.zy;
+        else uv = lp.xz;
+        float2 texUV = (uv + 0.5) * 3.0 + in.textureSeed;
+        baseColor = texturedMaterialColor(
+            uint(in.textureMaterial + 0.5), texUV,
+            float3(texUV, in.textureSeed));
+    }
+    float3 col = baseColor * lighting + baseColor * in.emissive;
     return float4(col, in.color.a);
 }
 
