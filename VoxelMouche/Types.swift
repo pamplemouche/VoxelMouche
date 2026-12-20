@@ -212,7 +212,14 @@ struct Particle {
     var maxLife: Float
     var size: Float            // mètres
     var color: SIMD4<Float>
-    var gravity: Float         // m/s², 0 = flotte (fumée, flammes)
+    var gravity: Float         // m/s², négatif = monte (fumée, flammes)
+    /// Freinage aérodynamique (1/s) : la poussière et la fumée
+    /// ralentissent puis dérivent avec le vent au lieu de filer en
+    /// ligne droite. 0 = éclat balistique classique.
+    var drag: Float = 0
+    /// Gonflement (m/s) : un nuage de poussière/fumée s'élargit en
+    /// vieillissant pendant que son alpha retombe.
+    var growth: Float = 0
 }
 
 /// Boîte rendue par le pipeline instancié (butin, caméras, charges,

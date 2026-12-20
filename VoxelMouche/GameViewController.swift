@@ -2643,7 +2643,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     * Float.random(in: 0.8...1.8)
                 particles.append(Particle(
                     pos: eyePos + dir * 0.35 + lateral * 0.18,
-                    vel: dir * Float.random(in: -2.4...-1.2) + lateral
+                    vel: dir * Float.random(in: -2.4 ... -1.2) + lateral
                         + SIMD3(0, Float.random(in: 0.2...0.9), 0),
                     life: Float.random(in: 0.5...1.0), maxLife: 1.0,
                     size: Float.random(in: 0.16...0.30),
