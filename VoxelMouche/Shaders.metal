@@ -1,0 +1,604 @@
+// Shaders.metal — VoxelMouche
+// Ray-marching voxel (DDA Amanatides & Woo) dans une texture 3D r8Uint,
+// plus boîtes instanciées, particules billboard et cônes de caméras.
+//
+// IMPORTANT — axes de la texture 3D : la grille CPU est indexée
+// (y*depth+z)*width+x, donc la texture est créée avec
+//   width = X (240), height = Z (180), depth = Y (90)
+// pour que le blit buffer->texture corresponde à l'ordre mémoire.
+// Ici on lit donc tex.read(uint3(voxel.x, voxel.z, voxel.y)).
+
+#include <metal_stdlib>
+using namespace metal;
+
+// ---------------------------------------------------------------------------
+// Structures partagées avec Renderer.swift (que des float4 / float4x4,
+// alignement 16, layout identique des deux côtés).
+// ---------------------------------------------------------------------------
+struct Uniforms {
+    float4 cameraPosTime;      // xyz = caméra (mètres), w = temps (s)
+    float4 camRightTan;        // xyz = right, w = tan(fovY/2)
+    float4 camUpAspect;        // xyz = up, w = aspect (largeur/hauteur)
+    float4 camForwardDaylight; // xyz = forward, w = daylight 0..1
+    float4 sunDirAlarm;        // xyz = direction VERS le soleil, w = alarme 0/1
+    float4 viewportNearFar;    // x,y = drawable (px), z = near, w = far
+    float4 gridDims;           // x = W, y = H, z = D (voxels), w = voxelSize (m)
+    float4 misc;               // x = nombre de lumières de feu (0..8)
+    float4x4 viewProj;
+};
+
+struct BoxInstanceGPU {
+    float4x4 model;
+    float4 color;              // rgb, a
+    float4 params;             // x = émissif, y = 1 si viewmodel
+};
+
+struct ParticleGPU {
+    float4 posSize;            // xyz = position (mètres), w = taille (mètres)
+    float4 color;              // rgb, a (alpha déjà calculé côté CPU)
+};
+
+struct ConeVertexGPU {
+    float4 position;           // xyz mètres, w = 1
+    float4 color;
+};
+
+// ---------------------------------------------------------------------------
+// Palette des matériaux (indices = Mat dans Types.swift, couleurs reprises
+// de Mat.color). Ne jamais réordonner.
+// ---------------------------------------------------------------------------
+float3 materialColor(uint m) {
+    switch (m) {
+        case 1:  return float3(0.30, 0.62, 0.25); // grass
+        case 2:  return float3(0.42, 0.30, 0.19); // dirt
+        case 3:  return float3(0.62, 0.62, 0.64); // concrete
+        case 4:  return float3(0.92, 0.90, 0.85); // wallWhite
+        case 5:  return float3(0.62, 0.30, 0.22); // brick
+        case 6:  return float3(0.72, 0.52, 0.32); // wood
+        case 7:  return float3(0.45, 0.30, 0.17); // woodDark
+        case 8:  return float3(0.65, 0.85, 0.95); // glass
+        case 9:  return float3(0.55, 0.28, 0.20); // roof
+        case 10: return float3(0.88, 0.87, 0.84); // marble
+        case 11: return float3(1.00, 0.78, 0.25); // gold
+        case 12: return float3(0.45, 0.48, 0.52); // metal
+        case 13: return float3(0.22, 0.50, 0.22); // leaves
+        case 14: return float3(0.15, 0.45, 0.85); // water
+        case 15: return float3(0.65, 0.16, 0.20); // carpet
+        case 16: return float3(0.22, 0.22, 0.24); // asphalt
+        case 17: return float3(0.85, 0.75, 0.52); // sand
+        case 18: return float3(0.72, 0.42, 0.28); // terracotta
+        case 19: return float3(0.15, 0.85, 0.45); // emerald
+        case 20: return float3(0.90, 0.15, 0.12); // alarm
+        case 21: return float3(0.12, 0.12, 0.14); // cameraDark
+        case 22: return float3(0.45, 0.35, 0.55); // fabric
+        case 23: return float3(0.85, 0.78, 0.66); // plaster
+        case 24: return float3(0.70, 0.70, 0.68); // pavement
+        case 25: return float3(0.35, 0.75, 0.85); // poolTile
+        case 26: return float3(0.55, 0.35, 0.60); // books
+        case 27: return float3(1.00, 0.50, 0.10); // fire
+        case 28: return float3(0.38, 0.26, 0.15); // trunk
+        case 29: return float3(0.96, 0.96, 0.96); // white
+        case 30: return float3(0.08, 0.08, 0.09); // black
+        case 31: return float3(0.80, 0.18, 0.16); // red
+        case 32: return float3(0.18, 0.32, 0.75); // blue
+        case 33: return float3(0.95, 0.80, 0.22); // yellow
+        case 34: return float3(0.52, 0.52, 0.55); // stone
+        case 35: return float3(0.16, 0.42, 0.20); // hedge
+        default: return float3(1.0, 0.0, 1.0);
+    }
+}
+
+float materialAlpha(uint m) {
+    if (m == 8u)  return 0.35; // glass
+    if (m == 14u) return 0.55; // water
+    return 1.0;
+}
+
+// Hash entier des coordonnées voxel -> 0..1 (variation de teinte, feu).
+float hash01(int3 p) {
+    uint h = uint(p.x) * 374761393u
+           + uint(p.y) * 668265263u
+           + uint(p.z) * 1274126177u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h = h ^ (h >> 16);
+    return float(h & 1023u) / 1023.0;
+}
+
+// ---------------------------------------------------------------------------
+// Éclairage partagé
+// ---------------------------------------------------------------------------
+float3 sunLightColor(constant Uniforms &u) {
+    float daylight = u.camForwardDaylight.w;
+    float3 day   = float3(1.00, 0.96, 0.88) * 1.15;
+    float3 night = float3(0.25, 0.35, 0.60) * 0.35; // lune faible et bleutée
+    return mix(night, day, daylight);
+}
+
+float3 ambientLight(float3 n, constant Uniforms &u) {
+    float daylight = u.camForwardDaylight.w;
+    float hemi = n.y * 0.5 + 0.5;
+    float3 skyAmb    = float3(0.35, 0.42, 0.52);
+    float3 groundAmb = float3(0.25, 0.22, 0.18);
+    float3 amb = mix(groundAmb, skyAmb, hemi);
+    return amb * mix(0.15, 1.0, daylight);
+}
+
+float3 horizonColor(constant Uniforms &u) {
+    float daylight = u.camForwardDaylight.w;
+    return mix(float3(0.05, 0.07, 0.12), float3(0.75, 0.85, 0.95), daylight);
+}
+
+float3 skyColor(float3 rd, constant Uniforms &u) {
+    float daylight = u.camForwardDaylight.w;
+    float3 zenith = mix(float3(0.01, 0.02, 0.06), float3(0.20, 0.45, 0.85), daylight);
+    float3 horizon = horizonColor(u);
+    float t = smoothstep(-0.10, 0.50, rd.y);
+    float3 col = mix(horizon, zenith, t);
+
+    float3 sunDir = normalize(u.sunDirAlarm.xyz);
+    float sunAmount = max(dot(rd, sunDir), 0.0);
+    float3 sunCol = mix(float3(0.60, 0.70, 1.00), float3(1.00, 0.95, 0.85), daylight);
+    float disc = smoothstep(0.9993, 0.9997, sunAmount);
+    float glow = pow(sunAmount, 350.0) * 0.30 + pow(sunAmount, 8.0) * 0.08;
+    col += sunCol * (disc * mix(0.25, 1.20, daylight) + glow * mix(0.30, 1.0, daylight));
+    return col;
+}
+
+// ---------------------------------------------------------------------------
+// DDA voxel (Amanatides & Woo).
+// ro / rd / dist sont en unités voxel (rd normalisé, échelle uniforme donc
+// même direction qu'en mètres). distMeters = dist * voxelSize.
+//
+// Mode normal : traverse verre/eau en accumulant jusqu'à 3 couches
+// semi-transparentes (une couche = une entrée dans le matériau, les voxels
+// contigus du même matériau ne comptent qu'une fois), s'arrête au premier
+// voxel opaque (feu inclus).
+// Mode ombre (shadowMode) : ignore verre/eau/feu, s'arrête au premier
+// voxel opaque, n'accumule rien.
+// ---------------------------------------------------------------------------
+struct TraceResult {
+    bool   hit;
+    uint   mat;
+    int3   voxel;
+    float3 normal;
+    float  dist;          // distance d'entrée dans le voxel opaque (voxels)
+    float3 transColor;    // couleur accumulée des couches transparentes
+    float  transmittance; // 1 = rien traversé, 0 = tout absorbé
+    float  transDist;     // distance de la 1re couche transparente (voxels)
+    bool   hasTrans;
+};
+
+TraceResult traceVoxels(texture3d<uint, access::read> tex,
+                               float3 ro, float3 rd, float maxDist,
+                               int maxSteps, bool shadowMode,
+                               constant Uniforms &u) {
+    TraceResult res;
+    res.hit = false;
+    res.mat = 0u;
+    res.voxel = int3(0, 0, 0);
+    res.normal = float3(0.0, 1.0, 0.0);
+    res.dist = maxDist;
+    res.transColor = float3(0.0, 0.0, 0.0);
+    res.transmittance = 1.0;
+    res.transDist = maxDist;
+    res.hasTrans = false;
+
+    int3 dims = int3(int(u.gridDims.x), int(u.gridDims.y), int(u.gridDims.z));
+    float3 dimsF = float3(float(dims.x), float(dims.y), float(dims.z));
+
+    // Intersection dalle avec la boîte du monde [0, dims] : borne la marche
+    // et rejette les rayons qui manquent le monde.
+    float tEnter = 0.0;
+    float tExit = maxDist;
+    // Axe X
+    if (rd.x == 0.0) {
+        if (ro.x < 0.0 || ro.x > dimsF.x) return res;
+    } else {
+        float t1 = (0.0 - ro.x) / rd.x;
+        float t2 = (dimsF.x - ro.x) / rd.x;
+        tEnter = max(tEnter, min(t1, t2));
+        tExit = min(tExit, max(t1, t2));
+    }
+    // Axe Y
+    if (rd.y == 0.0) {
+        if (ro.y < 0.0 || ro.y > dimsF.y) return res;
+    } else {
+        float t1 = (0.0 - ro.y) / rd.y;
+        float t2 = (dimsF.y - ro.y) / rd.y;
+        tEnter = max(tEnter, min(t1, t2));
+        tExit = min(tExit, max(t1, t2));
+    }
+    // Axe Z
+    if (rd.z == 0.0) {
+        if (ro.z < 0.0 || ro.z > dimsF.z) return res;
+    } else {
+        float t1 = (0.0 - ro.z) / rd.z;
+        float t2 = (dimsF.z - ro.z) / rd.z;
+        tEnter = max(tEnter, min(t1, t2));
+        tExit = min(tExit, max(t1, t2));
+    }
+    if (tExit < tEnter || tExit < 0.0) return res;
+    float limit = min(maxDist, tExit);
+
+    int3 voxel = int3(int(floor(ro.x)), int(floor(ro.y)), int(floor(ro.z)));
+    int3 step = int3(rd.x > 0.0 ? 1 : -1,
+                     rd.y > 0.0 ? 1 : -1,
+                     rd.z > 0.0 ? 1 : -1);
+    float3 tDelta = float3(rd.x == 0.0 ? 1.0e30f : fabs(1.0 / rd.x),
+                           rd.y == 0.0 ? 1.0e30f : fabs(1.0 / rd.y),
+                           rd.z == 0.0 ? 1.0e30f : fabs(1.0 / rd.z));
+    float3 tMax = float3(
+        rd.x == 0.0 ? 1.0e30f
+            : ((rd.x > 0.0 ? (float(voxel.x) + 1.0 - ro.x)
+                           : (ro.x - float(voxel.x))) * tDelta.x),
+        rd.y == 0.0 ? 1.0e30f
+            : ((rd.y > 0.0 ? (float(voxel.y) + 1.0 - ro.y)
+                           : (ro.y - float(voxel.y))) * tDelta.y),
+        rd.z == 0.0 ? 1.0e30f
+            : ((rd.z > 0.0 ? (float(voxel.z) + 1.0 - ro.z)
+                           : (ro.z - float(voxel.z))) * tDelta.z));
+
+    // Normale initiale (caméra dans un voxel solide) : face dominante.
+    float3 normal = float3(0.0, 1.0, 0.0);
+    float ax = fabs(rd.x);
+    float ay = fabs(rd.y);
+    float az = fabs(rd.z);
+    if (ax >= ay && ax >= az) {
+        normal = float3(rd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
+    } else if (ay >= az) {
+        normal = float3(0.0, rd.y > 0.0 ? -1.0 : 1.0, 0.0);
+    } else {
+        normal = float3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
+    }
+
+    float3 sunDir = normalize(u.sunDirAlarm.xyz);
+    float t = 0.0;
+    uint prevMat = 0u;
+    int layers = 0;
+
+    for (int i = 0; i < 900; i++) {
+        if (i >= maxSteps) break;
+        if (t > limit) break;
+
+        bool inside = voxel.x >= 0 && voxel.x < dims.x
+                   && voxel.y >= 0 && voxel.y < dims.y
+                   && voxel.z >= 0 && voxel.z < dims.z;
+        if (inside) {
+            // Texture créée en (X, Z, Y) : voir en-tête du fichier.
+            uint m = tex.read(uint3(uint(voxel.x), uint(voxel.z), uint(voxel.y))).x;
+            if (m != 0u) {
+                bool isGlassOrWater = (m == 8u || m == 14u);
+                if (shadowMode) {
+                    if (!isGlassOrWater && m != 27u) {
+                        res.hit = true;
+                        res.mat = m;
+                        res.voxel = voxel;
+                        res.normal = normal;
+                        res.dist = t;
+                        return res;
+                    }
+                } else if (isGlassOrWater) {
+                    if (m != prevMat && layers < 3) {
+                        layers += 1;
+                        if (!res.hasTrans) {
+                            res.hasTrans = true;
+                            res.transDist = t;
+                        }
+                        float alpha = materialAlpha(m);
+                        float3 base = materialColor(m)
+                            * (0.92 + 0.16 * hash01(voxel));
+                        float diffuse = max(dot(normal, sunDir), 0.0);
+                        float3 shaded = base * (ambientLight(normal, u)
+                            + sunLightColor(u) * diffuse * 0.6)
+                            + base * 0.15;
+                        res.transColor += res.transmittance * alpha * shaded;
+                        res.transmittance *= (1.0 - alpha);
+                    }
+                } else {
+                    res.hit = true;
+                    res.mat = m;
+                    res.voxel = voxel;
+                    res.normal = normal;
+                    res.dist = t;
+                    return res;
+                }
+            }
+            prevMat = m;
+        } else {
+            prevMat = 0u;
+        }
+
+        // Avance vers le voxel suivant (plus petit tMax).
+        if (tMax.x < tMax.y && tMax.x < tMax.z) {
+            voxel.x += step.x;
+            t = tMax.x;
+            tMax.x += tDelta.x;
+            normal = float3(step.x > 0 ? -1.0 : 1.0, 0.0, 0.0);
+        } else if (tMax.y < tMax.z) {
+            voxel.y += step.y;
+            t = tMax.y;
+            tMax.y += tDelta.y;
+            normal = float3(0.0, step.y > 0 ? -1.0 : 1.0, 0.0);
+        } else {
+            voxel.z += step.z;
+            t = tMax.z;
+            tMax.z += tDelta.z;
+            normal = float3(0.0, 0.0, step.z > 0 ? -1.0 : 1.0);
+        }
+    }
+    return res;
+}
+
+// ---------------------------------------------------------------------------
+// Passe ray-marching plein écran
+// ---------------------------------------------------------------------------
+constant float2 kFullscreenCorners[3] = {
+    float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0)
+};
+
+vertex float4 raymarchVertex(uint vid [[vertex_id]]) {
+    float2 p = kFullscreenCorners[vid];
+    return float4(p.x, p.y, 0.0, 1.0);
+}
+
+struct RaymarchOut {
+    float4 color [[color(0)]];
+    float depth [[depth(any)]];
+};
+
+fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
+                                      constant Uniforms &u [[buffer(0)]],
+                                      constant float4 *fireLights [[buffer(1)]],
+                                      texture3d<uint, access::read> grid [[texture(0)]]) {
+    float voxelSize = u.gridDims.w;
+    float nearZ = u.viewportNearFar.z;
+    float farZ = u.viewportNearFar.w;
+    float time = u.cameraPosTime.w;
+    float daylight = u.camForwardDaylight.w;
+
+    float2 uv = fragPos.xy / u.viewportNearFar.xy;
+    float ndcX = uv.x * 2.0 - 1.0;
+    float ndcY = 1.0 - uv.y * 2.0;
+    float tanHalf = u.camRightTan.w;
+    float aspect = u.camUpAspect.w;
+    float3 forward = normalize(u.camForwardDaylight.xyz);
+    float3 rd = normalize(forward
+        + u.camRightTan.xyz * (ndcX * aspect * tanHalf)
+        + u.camUpAspect.xyz * (ndcY * tanHalf));
+    float3 ro = u.cameraPosTime.xyz / voxelSize; // en voxels
+
+    TraceResult hit = traceVoxels(grid, ro, rd, farZ / voxelSize, 900, false, u);
+
+    float3 behind;
+    float depthDistMeters;
+    if (hit.hit) {
+        float distMeters = hit.dist * voxelSize;
+        float3 n = hit.normal;
+        float3 base = materialColor(hit.mat) * (0.92 + 0.16 * hash01(hit.voxel));
+        float3 sunDir = normalize(u.sunDirAlarm.xyz);
+        float3 col;
+
+        if (hit.mat == 27u) {
+            // Feu : émissif orange scintillant (hash voxel + temps).
+            int tick = int(time * 8.0);
+            float flicker = hash01(hit.voxel + int3(tick, tick * 3, 0));
+            float3 fireCol = mix(float3(1.0, 0.35, 0.05),
+                                 float3(1.0, 0.75, 0.20), flicker);
+            col = fireCol * (1.30 + 0.70 * flicker);
+        } else {
+            // Ombre portée : second DDA vers le soleil, max ~18 m.
+            float shadow = 1.0;
+            float diffuse = max(dot(n, sunDir), 0.0);
+            if (diffuse > 0.0) {
+                float3 hitPosVox = ro + rd * hit.dist;
+                float3 shadowRo = hitPosVox + n * 0.6 + sunDir * 0.1;
+                TraceResult occ = traceVoxels(grid, shadowRo, sunDir,
+                                              18.0 / voxelSize, 220, true, u);
+                if (occ.hit) shadow = 0.20;
+            }
+            col = base * (ambientLight(n, u)
+                        + sunLightColor(u) * diffuse * shadow);
+
+            // Lumières de feu (max 8, xyz mètres, w intensité).
+            float3 hitPosMeters = (ro + rd * hit.dist) * voxelSize;
+            int lightCount = int(u.misc.x + 0.5);
+            for (int i = 0; i < 8; i++) {
+                if (i >= lightCount) break;
+                float4 light = fireLights[i];
+                float3 toLight = light.xyz - hitPosMeters;
+                float d = length(toLight);
+                if (d > 0.0001 && d < 6.0) {
+                    float atten = clamp(1.0 - d / 6.0, 0.0, 1.0);
+                    atten = atten * atten * light.w;
+                    float diff = max(dot(n, toLight / d), 0.0);
+                    col += float3(1.0, 0.45, 0.12) * atten * diff * 1.5;
+                }
+            }
+
+            // Émissifs légers.
+            if (hit.mat == 11u) {          // gold
+                col += base * 0.25;
+            } else if (hit.mat == 19u) {   // emerald
+                col += base * 0.35;
+            } else if (hit.mat == 20u) {   // alarm
+                if (u.sunDirAlarm.w > 0.5) {
+                    float pulse = 0.5 + 0.5 * sin(time * 6.0);
+                    col += float3(1.0, 0.08, 0.05) * (0.40 + 1.20 * pulse);
+                } else {
+                    col += base * 0.10;
+                }
+            }
+        }
+
+        // Fog de distance vers la couleur d'horizon.
+        float fog = 1.0 - exp(-distMeters * 0.008);
+        fog *= mix(0.55, 1.0, daylight);
+        behind = mix(col, horizonColor(u), clamp(fog, 0.0, 1.0));
+        depthDistMeters = distMeters;
+    } else {
+        behind = skyColor(rd, u);
+        depthDistMeters = hit.hasTrans ? hit.transDist * voxelSize : farZ;
+    }
+
+    float3 finalColor = hit.transColor + hit.transmittance * behind;
+
+    // Profondeur NDC Metal (z 0..1) depuis la distance vue.
+    // Ciel pur : z = 1 exactement, sinon aux coins de l'écran
+    // viewZ = far * dot(rd, forward) < far masquerait les boîtes lointaines.
+    float z;
+    if (!hit.hit && !hit.hasTrans) {
+        z = 1.0;
+    } else {
+        float viewZ = clamp(depthDistMeters * dot(rd, forward), nearZ, farZ);
+        z = farZ / (farZ - nearZ)
+          - (farZ * nearZ / (farZ - nearZ)) / viewZ;
+    }
+
+    RaymarchOut out;
+    out.color = float4(finalColor, 1.0);
+    out.depth = clamp(z, 0.0, 1.0);
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Boîtes instanciées (butin, caméras, charges, outil en main).
+// Cube unité [-0.5, 0.5]^3 généré via vertex_id, 36 sommets.
+// ---------------------------------------------------------------------------
+constant float3 kCubePositions[36] = {
+    // +Z
+    float3(-0.5, -0.5,  0.5), float3( 0.5, -0.5,  0.5), float3( 0.5,  0.5,  0.5),
+    float3(-0.5, -0.5,  0.5), float3( 0.5,  0.5,  0.5), float3(-0.5,  0.5,  0.5),
+    // -Z
+    float3( 0.5, -0.5, -0.5), float3(-0.5, -0.5, -0.5), float3(-0.5,  0.5, -0.5),
+    float3( 0.5, -0.5, -0.5), float3(-0.5,  0.5, -0.5), float3( 0.5,  0.5, -0.5),
+    // +X
+    float3( 0.5, -0.5,  0.5), float3( 0.5, -0.5, -0.5), float3( 0.5,  0.5, -0.5),
+    float3( 0.5, -0.5,  0.5), float3( 0.5,  0.5, -0.5), float3( 0.5,  0.5,  0.5),
+    // -X
+    float3(-0.5, -0.5, -0.5), float3(-0.5, -0.5,  0.5), float3(-0.5,  0.5,  0.5),
+    float3(-0.5, -0.5, -0.5), float3(-0.5,  0.5,  0.5), float3(-0.5,  0.5, -0.5),
+    // +Y
+    float3(-0.5,  0.5,  0.5), float3( 0.5,  0.5,  0.5), float3( 0.5,  0.5, -0.5),
+    float3(-0.5,  0.5,  0.5), float3( 0.5,  0.5, -0.5), float3(-0.5,  0.5, -0.5),
+    // -Y
+    float3(-0.5, -0.5, -0.5), float3( 0.5, -0.5, -0.5), float3( 0.5, -0.5,  0.5),
+    float3(-0.5, -0.5, -0.5), float3( 0.5, -0.5,  0.5), float3(-0.5, -0.5,  0.5)
+};
+
+constant float3 kCubeNormals[36] = {
+    float3(0.0, 0.0, 1.0),  float3(0.0, 0.0, 1.0),  float3(0.0, 0.0, 1.0),
+    float3(0.0, 0.0, 1.0),  float3(0.0, 0.0, 1.0),  float3(0.0, 0.0, 1.0),
+    float3(0.0, 0.0, -1.0), float3(0.0, 0.0, -1.0), float3(0.0, 0.0, -1.0),
+    float3(0.0, 0.0, -1.0), float3(0.0, 0.0, -1.0), float3(0.0, 0.0, -1.0),
+    float3(1.0, 0.0, 0.0),  float3(1.0, 0.0, 0.0),  float3(1.0, 0.0, 0.0),
+    float3(1.0, 0.0, 0.0),  float3(1.0, 0.0, 0.0),  float3(1.0, 0.0, 0.0),
+    float3(-1.0, 0.0, 0.0), float3(-1.0, 0.0, 0.0), float3(-1.0, 0.0, 0.0),
+    float3(-1.0, 0.0, 0.0), float3(-1.0, 0.0, 0.0), float3(-1.0, 0.0, 0.0),
+    float3(0.0, 1.0, 0.0),  float3(0.0, 1.0, 0.0),  float3(0.0, 1.0, 0.0),
+    float3(0.0, 1.0, 0.0),  float3(0.0, 1.0, 0.0),  float3(0.0, 1.0, 0.0),
+    float3(0.0, -1.0, 0.0), float3(0.0, -1.0, 0.0), float3(0.0, -1.0, 0.0),
+    float3(0.0, -1.0, 0.0), float3(0.0, -1.0, 0.0), float3(0.0, -1.0, 0.0)
+};
+
+struct BoxVarying {
+    float4 position [[position]];
+    float3 normal;
+    float4 color;
+    float emissive;
+    float viewmodelFlag;
+};
+
+vertex BoxVarying boxVertex(uint vid [[vertex_id]],
+                            uint iid [[instance_id]],
+                            constant Uniforms &u [[buffer(0)]],
+                            constant BoxInstanceGPU *boxes [[buffer(1)]]) {
+    BoxInstanceGPU inst = boxes[iid];
+    float4 world = inst.model * float4(kCubePositions[vid], 1.0);
+    float3 n = (inst.model * float4(kCubeNormals[vid], 0.0)).xyz;
+    float nLen = length(n);
+    n = nLen > 0.0001 ? n / nLen : float3(0.0, 1.0, 0.0);
+
+    BoxVarying out;
+    out.position = u.viewProj * world;
+    out.normal = n;
+    out.color = inst.color;
+    out.emissive = inst.params.x;
+    out.viewmodelFlag = inst.params.y;
+    return out;
+}
+
+fragment float4 boxFragment(BoxVarying in [[stage_in]],
+                            constant Uniforms &u [[buffer(0)]]) {
+    float3 n = normalize(in.normal);
+    float3 sunDir = normalize(u.sunDirAlarm.xyz);
+    float diffuse = max(dot(n, sunDir), 0.0);
+    float3 lighting;
+    if (in.viewmodelFlag > 0.5) {
+        // Outil en main : toujours lisible, même la nuit.
+        lighting = float3(0.85, 0.85, 0.85) + float3(0.30, 0.30, 0.30) * diffuse;
+    } else {
+        lighting = ambientLight(n, u) + sunLightColor(u) * diffuse;
+    }
+    float3 col = in.color.rgb * lighting + in.color.rgb * in.emissive;
+    return float4(col, in.color.a);
+}
+
+// ---------------------------------------------------------------------------
+// Particules : quads billboard instanciés, 6 sommets via vertex_id.
+// ---------------------------------------------------------------------------
+struct ParticleVarying {
+    float4 position [[position]];
+    float4 color;
+    float2 local;
+};
+
+constant float2 kParticleCorners[6] = {
+    float2(-1.0, -1.0), float2(1.0, -1.0), float2(1.0, 1.0),
+    float2(-1.0, -1.0), float2(1.0,  1.0), float2(-1.0, 1.0)
+};
+
+vertex ParticleVarying particleVertex(uint vid [[vertex_id]],
+                                      uint iid [[instance_id]],
+                                      constant Uniforms &u [[buffer(0)]],
+                                      constant ParticleGPU *particles [[buffer(1)]]) {
+    ParticleGPU p = particles[iid];
+    float2 corner = kParticleCorners[vid];
+    float halfSize = p.posSize.w * 0.5;
+    float3 world = p.posSize.xyz
+        + u.camRightTan.xyz * (corner.x * halfSize)
+        + u.camUpAspect.xyz * (corner.y * halfSize);
+
+    ParticleVarying out;
+    out.position = u.viewProj * float4(world, 1.0);
+    out.color = p.color;
+    out.local = corner;
+    return out;
+}
+
+fragment float4 particleFragment(ParticleVarying in [[stage_in]]) {
+    float m = max(fabs(in.local.x), fabs(in.local.y));
+    float edge = 1.0 - smoothstep(0.85, 1.0, m);
+    return float4(in.color.rgb, in.color.a * edge);
+}
+
+// ---------------------------------------------------------------------------
+// Cônes de vision des caméras : géométrie générée côté CPU chaque frame.
+// ---------------------------------------------------------------------------
+struct ConeVarying {
+    float4 position [[position]];
+    float4 color;
+};
+
+vertex ConeVarying coneVertex(uint vid [[vertex_id]],
+                              constant Uniforms &u [[buffer(0)]],
+                              constant ConeVertexGPU *verts [[buffer(1)]]) {
+    ConeVertexGPU v = verts[vid];
+    ConeVarying out;
+    out.position = u.viewProj * v.position;
+    out.color = v.color;
+    return out;
+}
+
+fragment float4 coneFragment(ConeVarying in [[stage_in]]) {
+    return in.color;
+}

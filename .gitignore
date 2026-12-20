@@ -1,0 +1,18 @@
+# Build Xcode / XcodeGen (le .xcodeproj est régénéré depuis project.yml)
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+*.xcuserstate
+
+# Packaging IPA
+Payload/
+*.ipa
+build.log
+ipa-contents.txt
+release-notes.md
+
+# Icône générée par scripts/make_icon.py (en CI, pas dans le repo)
+VoxelMouche/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+
+# Divers
+.DS_Store

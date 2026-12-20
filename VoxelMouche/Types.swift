@@ -1,0 +1,188 @@
+import Foundation
+import simd
+
+/// Matériaux voxel. L'indice est stocké tel quel dans la grille (UInt8)
+/// et dans la texture 3D lue par le shader Metal. Ne jamais réordonner :
+/// les sauvegardes sandbox dépendent de ces valeurs.
+enum Mat {
+    static let air: UInt8 = 0
+    static let grass: UInt8 = 1
+    static let dirt: UInt8 = 2
+    static let concrete: UInt8 = 3
+    static let wallWhite: UInt8 = 4
+    static let brick: UInt8 = 5
+    static let wood: UInt8 = 6
+    static let woodDark: UInt8 = 7
+    static let glass: UInt8 = 8
+    static let roof: UInt8 = 9
+    static let marble: UInt8 = 10
+    static let gold: UInt8 = 11
+    static let metal: UInt8 = 12
+    static let leaves: UInt8 = 13
+    static let water: UInt8 = 14
+    static let carpet: UInt8 = 15
+    static let asphalt: UInt8 = 16
+    static let sand: UInt8 = 17
+    static let terracotta: UInt8 = 18
+    static let emerald: UInt8 = 19
+    static let alarm: UInt8 = 20
+    static let cameraDark: UInt8 = 21
+    static let fabric: UInt8 = 22
+    static let plaster: UInt8 = 23
+    static let pavement: UInt8 = 24
+    static let poolTile: UInt8 = 25
+    static let books: UInt8 = 26
+    static let fire: UInt8 = 27
+    static let trunk: UInt8 = 28
+    static let white: UInt8 = 29
+    static let black: UInt8 = 30
+    static let red: UInt8 = 31
+    static let blue: UInt8 = 32
+    static let yellow: UInt8 = 33
+    static let stone: UInt8 = 34
+    static let hedge: UInt8 = 35
+
+    /// Solide pour les collisions et la connectivité structurelle.
+    /// L'eau et le feu se traversent.
+    static func isSolid(_ m: UInt8) -> Bool {
+        return m != air && m != water && m != fire
+    }
+
+    static func isFlammable(_ m: UInt8) -> Bool {
+        switch m {
+        case wood, woodDark, leaves, carpet, fabric, books, trunk, hedge:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Dureté : un outil ne détruit que les matériaux de dureté <= sa limite.
+    /// 9 = pratiquement indestructible (métal, or).
+    static func hardness(_ m: UInt8) -> Int {
+        switch m {
+        case air, water, fire:
+            return 0
+        case grass, dirt, leaves, glass, carpet, fabric, sand, hedge, books:
+            return 1
+        case wood, woodDark, plaster, trunk, terracotta, roof, white, red, blue, yellow:
+            return 2
+        case brick, pavement, poolTile, black, alarm, cameraDark:
+            return 3
+        case concrete, wallWhite, marble, stone, asphalt:
+            return 4
+        case metal, gold, emerald:
+            return 9
+        default:
+            return 2
+        }
+    }
+
+    /// Couleur approximative côté CPU (particules, objets posés).
+    /// Le rendu voxel utilise la palette du shader, qui doit rester proche.
+    static func color(_ m: UInt8) -> SIMD4<Float> {
+        switch m {
+        case grass: return SIMD4(0.30, 0.62, 0.25, 1)
+        case dirt: return SIMD4(0.42, 0.30, 0.19, 1)
+        case concrete: return SIMD4(0.62, 0.62, 0.64, 1)
+        case wallWhite: return SIMD4(0.92, 0.90, 0.85, 1)
+        case brick: return SIMD4(0.62, 0.30, 0.22, 1)
+        case wood: return SIMD4(0.72, 0.52, 0.32, 1)
+        case woodDark: return SIMD4(0.45, 0.30, 0.17, 1)
+        case glass: return SIMD4(0.65, 0.85, 0.95, 0.35)
+        case roof: return SIMD4(0.55, 0.28, 0.20, 1)
+        case marble: return SIMD4(0.88, 0.87, 0.84, 1)
+        case gold: return SIMD4(1.00, 0.78, 0.25, 1)
+        case metal: return SIMD4(0.45, 0.48, 0.52, 1)
+        case leaves: return SIMD4(0.22, 0.50, 0.22, 1)
+        case water: return SIMD4(0.15, 0.45, 0.85, 0.55)
+        case carpet: return SIMD4(0.65, 0.16, 0.20, 1)
+        case asphalt: return SIMD4(0.22, 0.22, 0.24, 1)
+        case sand: return SIMD4(0.85, 0.75, 0.52, 1)
+        case terracotta: return SIMD4(0.72, 0.42, 0.28, 1)
+        case emerald: return SIMD4(0.15, 0.85, 0.45, 1)
+        case alarm: return SIMD4(0.90, 0.15, 0.12, 1)
+        case cameraDark: return SIMD4(0.12, 0.12, 0.14, 1)
+        case fabric: return SIMD4(0.45, 0.35, 0.55, 1)
+        case plaster: return SIMD4(0.85, 0.78, 0.66, 1)
+        case pavement: return SIMD4(0.70, 0.70, 0.68, 1)
+        case poolTile: return SIMD4(0.35, 0.75, 0.85, 1)
+        case books: return SIMD4(0.55, 0.35, 0.60, 1)
+        case fire: return SIMD4(1.00, 0.50, 0.10, 1)
+        case trunk: return SIMD4(0.38, 0.26, 0.15, 1)
+        case white: return SIMD4(0.96, 0.96, 0.96, 1)
+        case black: return SIMD4(0.08, 0.08, 0.09, 1)
+        case red: return SIMD4(0.80, 0.18, 0.16, 1)
+        case blue: return SIMD4(0.18, 0.32, 0.75, 1)
+        case yellow: return SIMD4(0.95, 0.80, 0.22, 1)
+        case stone: return SIMD4(0.52, 0.52, 0.55, 1)
+        case hedge: return SIMD4(0.16, 0.42, 0.20, 1)
+        default: return SIMD4(1, 0, 1, 1)
+        }
+    }
+}
+
+struct LootItem {
+    var pos: SIMD3<Float>      // mètres, centre de l'objet
+    var name: String
+    var value: Int             // euros
+    var taken: Bool = false
+}
+
+struct CameraUnit {
+    var pos: SIMD3<Float>      // mètres
+    var baseYaw: Float         // radians, 0 = regarde vers -Z
+    var phase: Float
+    var alive: Bool = true
+}
+
+struct Particle {
+    var pos: SIMD3<Float>
+    var vel: SIMD3<Float>
+    var life: Float
+    var maxLife: Float
+    var size: Float            // mètres
+    var color: SIMD4<Float>
+    var gravity: Float         // m/s², 0 = flotte (fumée, flammes)
+}
+
+/// Boîte rendue par le pipeline instancié (butin, caméras, charges,
+/// roquettes, zone de fuite, outil en main).
+struct BoxInstance {
+    var center: SIMD3<Float>
+    var size: SIMD3<Float>
+    var yaw: Float = 0
+    var pitch: Float = 0
+    var color: SIMD4<Float> = SIMD4(1, 1, 1, 1)
+    var emissive: Float = 0
+}
+
+/// Cône de vision d'une caméra de surveillance.
+struct ConeMesh {
+    var apex: SIMD3<Float>
+    var direction: SIMD3<Float>  // normalisée
+    var length: Float
+    var radius: Float
+    var color: SIMD4<Float>
+}
+
+struct RenderParams {
+    var cameraPos: SIMD3<Float>  // mètres (œil)
+    var yaw: Float
+    var pitch: Float
+    var time: Float
+    var daylight: Float          // 1 = plein jour, 0 = nuit
+    var sunDirection: SIMD3<Float>
+    var fovY: Float              // radians
+    var alarmActive: Bool
+}
+
+/// Direction regardée pour un yaw/pitch donnés. yaw 0 = -Z, pitch > 0 = haut.
+func forwardVector(yaw: Float, pitch: Float) -> SIMD3<Float> {
+    let cp = cos(pitch)
+    return SIMD3(sin(yaw) * cp, sin(pitch), -cos(yaw) * cp)
+}
+
+func clampf(_ v: Float, _ lo: Float, _ hi: Float) -> Float {
+    return min(max(v, lo), hi)
+}
