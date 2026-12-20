@@ -609,8 +609,7 @@ final class Renderer {
         descriptor.fragmentFunction = fragment
         descriptor.colorAttachments[0].pixelFormat = colorFormat
         descriptor.depthAttachmentPixelFormat = depthFormat
-        if blend {
-            let attachment = descriptor.colorAttachments[0]
+        if blend, let attachment = descriptor.colorAttachments[0] {
             attachment.isBlendingEnabled = true
             attachment.rgbBlendOperation = .add
             attachment.alphaBlendOperation = .add
