@@ -1,0 +1,100 @@
+name: Build VoxelMouche IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Versions Xcode et Swift
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Installer XcodeGen
+        run: brew install xcodegen
+
+      - name: Générer l'icône de l'app
+        run: python3 scripts/make_icon.py
+
+      - name: Générer le projet Xcode
+        run: |
+          xcodegen generate
+          ls -la
+
+      - name: Compiler (Release, iphoneos, sans signature)
+        run: |
+          set -o pipefail
+          xcodebuild -project VoxelMouche.xcodeproj \
+            -scheme VoxelMouche \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build.log
+
+      - name: Packager l'IPA non signée
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "VoxelMouche.app" -print -quit)
+          echo "App trouvée : $APP_PATH"
+          test -n "$APP_PATH"
+          test -f "$APP_PATH/Info.plist"
+          test -x "$APP_PATH/VoxelMouche"
+          rm -rf Payload VoxelMouche-0.1.0-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry VoxelMouche-0.1.0-unsigned.ipa Payload
+          ls -lh VoxelMouche-0.1.0-unsigned.ipa
+          shasum -a 256 VoxelMouche-0.1.0-unsigned.ipa
+          unzip -l VoxelMouche-0.1.0-unsigned.ipa > ipa-contents.txt
+          head -n 50 ipa-contents.txt
+          grep -q "Payload/VoxelMouche.app/Info.plist" ipa-contents.txt
+          grep -qE "Payload/VoxelMouche\.app/VoxelMouche$" ipa-contents.txt
+          echo "IPA vérifiée : Info.plist et exécutable présents."
+
+      - name: Publier l'artefact
+        uses: actions/upload-artifact@v7
+        with:
+          name: VoxelMouche-ipa
+          path: VoxelMouche-0.1.0-unsigned.ipa
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publier la release GitHub
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > release-notes.md <<'EOF'
+          ## VoxelMouche 0.1.0
+
+          IPA **non signée** : à signer soi-même avec son propre certificat
+          de développeur avant installation (aucun certificat n'est dans le repo).
+
+          ### Contenu de la V1
+          - Mode histoire : 3 missions de casse dans une villa de luxe
+          - Mode sandbox : tout débloqué, sauvegardes multiples
+          - Destruction voxel fine, feu, effondrements, caméras et alarmes
+
+          Paysage uniquement, iOS 17 minimum, iPhone.
+          EOF
+          gh release delete v0.1.0 --yes --cleanup-tag || true
+          gh release create v0.1.0 VoxelMouche-0.1.0-unsigned.ipa \
+            --title "VoxelMouche 0.1.0 (IPA non signée)" \
+            --notes-file release-notes.md
