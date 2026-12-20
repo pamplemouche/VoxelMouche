@@ -247,8 +247,11 @@ final class World {
     @discardableResult
     func destroySphere(centerVoxel: SIMD3<Float>, radius: Float,
                        maxHardness: Int, power: Float,
-                       igniteRim: Bool) -> (destroyed: Int, particles: [Particle]) {
-        if !radius.isFinite || radius <= 0 { return (destroyed: 0, particles: []) }
+                       igniteRim: Bool)
+        -> (destroyed: Int, particles: [Particle], chunks: [RubbleChunk]) {
+        if !radius.isFinite || radius <= 0 {
+            return (destroyed: 0, particles: [], chunks: [])
+        }
         let radius = min(radius, 400)
         let centerVoxel = SIMD3(clampf(centerVoxel.x, -1000, 1000),
                                 clampf(centerVoxel.y, -1000, 1000),
@@ -260,7 +263,9 @@ final class World {
         let y1 = min(World.height - 1, Int((centerVoxel.y + reach + 1).rounded(.up)))
         let z0 = max(0, Int((centerVoxel.z - reach - 1).rounded(.down)))
         let z1 = min(World.depth - 1, Int((centerVoxel.z + reach + 1).rounded(.up)))
-        if x0 > x1 || y0 > y1 || z0 > z1 { return (destroyed: 0, particles: []) }
+        if x0 > x1 || y0 > y1 || z0 > z1 {
+            return (destroyed: 0, particles: [], chunks: [])
+        }
 
         var destroyedIdx: [Int] = []
         var destroyedMat: [UInt8] = []
@@ -301,17 +306,27 @@ final class World {
         }
 
         let destroyed = destroyedIdx.count
-        if destroyed == 0 { return (destroyed: 0, particles: []) }
+        if destroyed == 0 { return (destroyed: 0, particles: [], chunks: []) }
         markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
 
-        // Échantillon régulier (avec décalage aléatoire) des débris.
-        let wanted = min(400, destroyed)
+        // Morceaux dynamiques : ils retombent et deviennent des gravats
+        // persistants. Plafonds : 150 morceaux, ~4200 voxels déposés,
+        // compaction 0,55 (un tas est plus dense que le mur d'origine).
+        let wantedChunks = min(150, max(6, destroyed / 14))
+        let depositTotal = destroyed <= 400
+            ? destroyed
+            : min(4200, Int(Float(destroyed) * 0.55))
+        let perChunk = max(1, depositTotal / wantedChunks)
+        var chunks: [RubbleChunk] = []
+        chunks.reserveCapacity(wantedChunks)
+        // Poussière d'impact aux couleurs du matériau, sobre et courte.
+        let wantedDust = min(180, destroyed / 3 + 12)
         var particles: [Particle] = []
-        particles.reserveCapacity(wanted)
-        let strideF = Float(destroyed) / Float(wanted)
+        particles.reserveCapacity(wantedDust)
+        let strideF = Float(destroyed) / Float(max(wantedChunks, wantedDust))
         var cursor = Float.random(in: 0...max(0.0, strideF - 1.0))
         var produced = 0
-        while produced < wanted {
+        while produced < max(wantedChunks, wantedDust) {
             var pick = Int(cursor)
             if pick >= destroyed { pick = destroyed - 1 }
             let i = destroyedIdx[pick]
@@ -328,24 +343,41 @@ final class World {
             } else {
                 radial = SIMD3(0, 1, 0)
             }
-            let speed = power * Float.random(in: 0.45...1.25)
-            var vel = radial * speed
-            vel.x += Float.random(in: -0.3...0.3) * power
-            vel.y += Float.random(in: 0.0...0.45) * power
-            vel.z += Float.random(in: -0.3...0.3) * power
-            let life = Float.random(in: 0.6...1.4)
-            particles.append(Particle(
-                pos: center * World.voxelSize,
-                vel: vel,
-                life: life,
-                maxLife: life,
-                size: Float.random(in: 0.06...0.14),
-                color: Mat.color(m),
-                gravity: 12))
+            if produced < wantedChunks {
+                var vel = radial * (power * Float.random(in: 0.35...0.95))
+                vel.x += Float.random(in: -0.22...0.22) * power
+                vel.y += Float.random(in: 0.05...0.40) * power
+                vel.z += Float.random(in: -0.22...0.22) * power
+                chunks.append(RubbleChunk(
+                    pos: center * World.voxelSize,
+                    vel: vel,
+                    material: m,
+                    size: clampf(0.10 * pow(Float(perChunk), 1.0 / 3.0) * 1.35,
+                                 0.13, 0.38),
+                    voxelCount: perChunk,
+                    yaw: Float.random(in: 0...6.28),
+                    pitch: Float.random(in: 0...6.28),
+                    spinYaw: Float.random(in: -4...4),
+                    spinPitch: Float.random(in: -4...4)))
+            }
+            if produced < wantedDust {
+                var dustColor = Mat.color(m)
+                dustColor.w = 0.55
+                let life = Float.random(in: 0.35...0.9)
+                particles.append(Particle(
+                    pos: center * World.voxelSize,
+                    vel: radial * (power * Float.random(in: 0.25...0.7))
+                        + SIMD3(0, Float.random(in: 0.2...0.9), 0),
+                    life: life,
+                    maxLife: life,
+                    size: Float.random(in: 0.04...0.10),
+                    color: dustColor,
+                    gravity: 5))
+            }
             cursor += strideF
             produced += 1
         }
-        return (destroyed: destroyed, particles: particles)
+        return (destroyed: destroyed, particles: particles, chunks: chunks)
     }
 
     @discardableResult
@@ -566,7 +598,11 @@ final class World {
 
             let left = (fireTimers[i] ?? 0) - tickDt
             if left <= 0 {
-                grid[i] = Mat.air
+                // Cendre persistante si le voxel brûlé était soutenu,
+                // sinon le feu consume tout (rien à déposer en l'air).
+                let belowSolid = vy > 0 && Mat.isSolid(grid[i - World.width * World.depth])
+                grid[i] = (belowSolid && Float.random(in: 0...1) < 0.38)
+                    ? Mat.ash : Mat.air
                 fireTimers.removeValue(forKey: i)
                 markDirty(vx, vy, vz)
                 burnedOut += 1
@@ -617,7 +653,7 @@ final class World {
     // MARK: - Effondrement structurel
 
     @discardableResult
-    func collapse() -> (removed: Int, particles: [Particle]) {
+    func collapse() -> (removed: Int, particles: [Particle], chunks: [RubbleChunk]) {
         visitGeneration += 1
         if visitGeneration == Int32.max {
             visited = [Int32](repeating: 0, count: visited.count)
@@ -734,32 +770,212 @@ final class World {
             }
         }
 
-        if removed == 0 { return (removed: 0, particles: []) }
+        if removed == 0 { return (removed: 0, particles: [], chunks: []) }
         markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
 
-        var particles: [Particle] = []
-        particles.reserveCapacity(sampleIdx.count)
-        for s in 0..<sampleIdx.count {
-            let i = sampleIdx[s]
+        // Les morceaux effondrés tombent puis restent en tas de gravats.
+        // Plafonds : 260 morceaux dynamiques, ~9000 voxels déposés,
+        // compaction 0,5 pour raser la villa sans noyer la grille.
+        let wantedChunks = min(260, max(12, removed / 90), sampleIdx.count)
+        let depositTotal = removed <= 600
+            ? removed
+            : min(9000, Int(Float(removed) * 0.5))
+        let perChunk = max(1, depositTotal / max(1, wantedChunks))
+        var chunks: [RubbleChunk] = []
+        chunks.reserveCapacity(wantedChunks)
+        let chunkStride = Float(sampleIdx.count) / Float(max(1, wantedChunks))
+        var chunkCursor: Float = 0
+        for _ in 0..<wantedChunks {
+            var pick = Int(chunkCursor)
+            if pick >= sampleIdx.count { pick = sampleIdx.count - 1 }
+            let i = sampleIdx[pick]
             let vx = i % w
             let tmp = i / w
             let vz = tmp % d
             let vy = tmp / d
-            let life = Float.random(in: 1.5...3.0)
+            chunks.append(RubbleChunk(
+                pos: SIMD3((Float(vx) + 0.5) * World.voxelSize,
+                           (Float(vy) + 0.5) * World.voxelSize,
+                           (Float(vz) + 0.5) * World.voxelSize),
+                vel: SIMD3(Float.random(in: -0.45...0.45),
+                           Float.random(in: -0.6...0.1),
+                           Float.random(in: -0.45...0.45)),
+                material: sampleMat[pick],
+                size: clampf(0.10 * pow(Float(perChunk), 1.0 / 3.0) * 1.35,
+                             0.14, 0.42),
+                voxelCount: perChunk,
+                yaw: Float.random(in: 0...6.28),
+                pitch: Float.random(in: 0...6.28),
+                spinYaw: Float.random(in: -2.5...2.5),
+                spinPitch: Float.random(in: -2.5...2.5)))
+            chunkCursor += chunkStride
+        }
+
+        // Poussière d'effondrement, plafonnée et courte.
+        let wantedDust = min(320, removed / 40 + 20, sampleIdx.count)
+        var particles: [Particle] = []
+        particles.reserveCapacity(wantedDust)
+        let dustStride = Float(sampleIdx.count) / Float(max(1, wantedDust))
+        var dustCursor: Float = 0
+        for _ in 0..<wantedDust {
+            var pick = Int(dustCursor)
+            if pick >= sampleIdx.count { pick = sampleIdx.count - 1 }
+            let i = sampleIdx[pick]
+            let vx = i % w
+            let tmp = i / w
+            let vz = tmp % d
+            let vy = tmp / d
+            var dustColor = Mat.color(sampleMat[pick])
+            dustColor.w = 0.5
+            let life = Float.random(in: 0.8...1.8)
             particles.append(Particle(
                 pos: SIMD3((Float(vx) + 0.5) * World.voxelSize,
                            (Float(vy) + 0.5) * World.voxelSize,
                            (Float(vz) + 0.5) * World.voxelSize),
-                vel: SIMD3(Float.random(in: -0.35...0.35),
-                           Float.random(in: -0.25...0.3),
-                           Float.random(in: -0.35...0.35)),
+                vel: SIMD3(Float.random(in: -0.5...0.5),
+                           Float.random(in: -0.2...0.6),
+                           Float.random(in: -0.5...0.5)),
                 life: life,
                 maxLife: life,
-                size: Float.random(in: 0.07...0.15),
-                color: Mat.color(sampleMat[s]),
-                gravity: 14))
+                size: Float.random(in: 0.08...0.20),
+                color: dustColor,
+                gravity: 3.5))
+            dustCursor += dustStride
         }
-        return (removed: removed, particles: particles)
+        return (removed: removed, particles: particles, chunks: chunks)
+    }
+
+    // MARK: - Gravats persistants
+
+    /// Matériau déposé pour un morceau : surtout gravats génériques,
+    /// parfois la matière d'origine pour garder la couleur du tas.
+    private func depositedMaterial(for original: UInt8) -> UInt8 {
+        switch original {
+        case Mat.wood, Mat.woodDark, Mat.trunk:
+            return Float.random(in: 0...1) < 0.45 ? Mat.woodDark : Mat.rubble
+        case Mat.brick, Mat.terracotta, Mat.roof:
+            return Float.random(in: 0...1) < 0.35 ? Mat.brick : Mat.rubble
+        case Mat.ash, Mat.fire:
+            return Mat.ash
+        case Mat.grass, Mat.dirt, Mat.sand:
+            return Float.random(in: 0...1) < 0.4 ? original : Mat.rubble
+        default:
+            return Mat.rubble
+        }
+    }
+
+    /// Hauteur de pose dans une colonne : premier voxel libre au-dessus
+    /// du solide le plus haut, en cherchant depuis `fromY` vers le bas
+    /// (pour déposer sur un toit si le morceau y a atterri, pas dessous).
+    private func depositSurfaceY(x: Int, z: Int, fromY: Int) -> Int? {
+        if x < 0 || x >= World.width || z < 0 || z >= World.depth { return nil }
+        var y = min(fromY, World.height - 2)
+        while y >= 0 {
+            if Mat.isSolid(grid[index(x, y, z)]) {
+                return y + 1
+            }
+            y -= 1
+        }
+        return 0
+    }
+
+    /// Dépose un tas de gravats autour du point d'atterrissage. Le score
+    /// favorise le centre mais pénalise la hauteur : le tas monte en
+    /// cône, s'étale quand il devient haut, sans tapis plat ni colonne.
+    /// Évite le corps du joueur, la zone de fuite et le butin non pris.
+    @discardableResult
+    func depositRubble(center: SIMD3<Float>, material: UInt8,
+                       voxelCount: Int, avoidingPlayer: SIMD3<Float>) -> Int {
+        if voxelCount <= 0 { return 0 }
+        if !center.x.isFinite || !center.y.isFinite || !center.z.isFinite {
+            return 0
+        }
+        let c = voxelCoord(center)
+        let landingY = clampf(Float(c.1), 0, Float(World.height - 2))
+        let fromY = Int(landingY) + 3
+        var placed = 0
+        var loX = World.width - 1, loY = World.height - 1, loZ = World.depth - 1
+        var hiX = 0, hiY = 0, hiZ = 0
+
+        for _ in 0..<voxelCount {
+            var best: (x: Int, y: Int, z: Int)? = nil
+            var bestScore = Float.greatestFiniteMagnitude
+            // 28 candidats : centre + anneaux aléatoires pondérés.
+            for candidate in 0..<28 {
+                let dx: Int
+                let dz: Int
+                if candidate == 0 {
+                    dx = 0; dz = 0
+                } else {
+                    let r = Float.random(in: 0...1)
+                    let radius = r < 0.5 ? 1 : (r < 0.85 ? 2 : 4)
+                    dx = Int.random(in: -radius...radius)
+                    dz = Int.random(in: -radius...radius)
+                }
+                let x = c.0 + dx
+                let z = c.2 + dz
+                guard let y = depositSurfaceY(x: x, z: z, fromY: fromY) else {
+                    continue
+                }
+                if y < 2 || y >= World.height - 1 { continue }
+                if Float(y) > landingY + 18 { continue }
+                let existing = grid[index(x, y, z)]
+                if existing != Mat.air && existing != Mat.water
+                    && existing != Mat.fire {
+                    continue
+                }
+                // Pas dans le joueur (pieds + hauteur 1,8 m).
+                let px = Float(x) * World.voxelSize
+                let py = Float(y) * World.voxelSize
+                let pz = Float(z) * World.voxelSize
+                if px < avoidingPlayer.x + 0.34
+                    && px + World.voxelSize > avoidingPlayer.x - 0.34
+                    && py < avoidingPlayer.y + 1.85
+                    && py + World.voxelSize > avoidingPlayer.y - 0.05
+                    && pz < avoidingPlayer.z + 0.34
+                    && pz + World.voxelSize > avoidingPlayer.z - 0.34 {
+                    continue
+                }
+                // Pas sur la zone de fuite ni sur un butin au sol.
+                let escDx = px + 0.05 - escapeCenter.x
+                let escDz = pz + 0.05 - escapeCenter.z
+                if escDx * escDx + escDz * escDz < 4.0 && y < 14 { continue }
+                var onLoot = false
+                for item in loot where !item.taken {
+                    let lx = px + 0.05 - item.pos.x
+                    let lz = pz + 0.05 - item.pos.z
+                    if lx * lx + lz * lz < 0.64
+                        && abs(py - item.pos.y) < 1.2 {
+                        onLoot = true
+                        break
+                    }
+                }
+                if onLoot { continue }
+                // Coefficients calibrés par simulation : tas en cône
+                // (masse ~0,3 m, explosion ~0,5 m, gros effondrement
+                // ~1,5 m) sans colonne ni tapis plat.
+                let dist = sqrt(Float(dx * dx + dz * dz))
+                let score = Float(y) * 0.7 + dist * 1.2
+                    + Float.random(in: 0...1.0)
+                if score < bestScore {
+                    bestScore = score
+                    best = (x, y, z)
+                }
+            }
+            guard let spot = best else { continue }
+            grid[index(spot.x, spot.y, spot.z)] = depositedMaterial(for: material)
+            placed += 1
+            if spot.x < loX { loX = spot.x }
+            if spot.y < loY { loY = spot.y }
+            if spot.z < loZ { loZ = spot.z }
+            if spot.x > hiX { hiX = spot.x }
+            if spot.y > hiY { hiY = spot.y }
+            if spot.z > hiZ { hiZ = spot.z }
+        }
+        if placed > 0 {
+            markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
+        }
+        return placed
     }
 
     // MARK: - Ligne de vue
@@ -838,7 +1054,7 @@ final class World {
             let run = Int(bytes[pos + 1]) | (Int(bytes[pos + 2]) << 8)
             pos += 3
             if run <= 0 || filled + run > total { return false }
-            if value > Mat.hedge { return false }
+            if value > Mat.ash { return false }
             let stored = value == Mat.fire ? Mat.air : value
             for k in 0..<run {
                 newGrid[filled + k] = stored

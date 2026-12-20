@@ -30,16 +30,18 @@ enum ToolKind: Int {
         }
     }
 
-    var icon: String {
+
+    /// Libellé court sous l'icône de la barre d'outils.
+    var shortName: String {
         switch self {
-        case .sledge: return "🔨"
-        case .torch: return "🔥"
-        case .charge: return "🧨"
-        case .rocket: return "🚀"
-        case .matConcrete: return "⬜"
-        case .matWood: return "🟫"
-        case .matBrick: return "🧱"
-        case .matGlass: return "🪟"
+        case .sledge: return "Masse"
+        case .torch: return "Chalu."
+        case .charge: return "Explo."
+        case .rocket: return "Roquette"
+        case .matConcrete: return "Béton"
+        case .matWood: return "Bois"
+        case .matBrick: return "Brique"
+        case .matGlass: return "Verre"
         }
     }
 
@@ -141,6 +143,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var charges: [ChargeState] = []
     private var rockets: [RocketState] = []
     private var particles: [Particle] = []
+    private var rubbleChunks: [RubbleChunk] = []
+    private var pendingDeposits: [(center: SIMD3<Float>, material: UInt8, count: Int)] = []
+    private var equipTimer: Float = 0
+    private var recoilTimer: Float = 0
+    private var hitmarkerTimer: Float = 0
+    private var crosshairTimer: Float = 0
+    private var torchAccumulator: Float = 0
+    private var lookSway = SIMD2<Float>(0, 0)
+    private let impactHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let selectionHaptic = UISelectionFeedbackGenerator()
     private var collapseTimer: Float = -1
     private var explosionFlash: (pos: SIMD3<Float>, timer: Float)?
 
@@ -202,7 +215,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var pauseButton: UIButton!
     private var hotbarStack: UIStackView!
     private var hotbarButtons: [UIButton] = []
+    private var hotbarBadges: [UILabel] = []
+    private var hotbarLocks: [UILabel] = []
     private var toolNameLabel: UILabel!
+    private var crosshairTicks: [UIView] = []
+    private var crosshairDot: UIView!
+    private var hitmarkerLabel: UILabel!
 
     /// iPad (ex. iPad 9 / A13) : interface agrandie, rendu plus prudent.
     private var isPad: Bool { traitCollection.userInterfaceIdiom == .pad }
@@ -435,10 +453,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let body = makeLabel("""
         🕹️ Joystick à gauche pour marcher (pousse à fond pour courir), glisse à droite pour regarder. Le crosshair au centre vise.
         🔨 Bouton d'action : casser, couper, poser, tirer… En sandbox, si un matériau est sélectionné, il sert à CONSTRUIRE.
-        ⬆️ Bouton saut à côté. Barre du bas : tes outils et matériaux.
+        ⬆️ Bouton saut à côté. Barre du bas : tes outils et matériaux (cadenas = à débloquer en histoire). Le crosshair devient orange sur une cible cassable, rouge si c'est trop dur, vert si tu peux construire.
         🕵️ Histoire : prépare ton casse sans limite, mais dès que tu voles un objet, qu'une caméra te repère ou que ça explose, l'alarme démarre le chrono. Vole le nombre d'objets demandé puis rejoins le camion vert.
         📷 Les cônes jaunes sont les caméras : traverse-les vite ou détruis-les. Rouge = tu es en train d'être repéré !
-        🔥 Le bois brûle, le feu se propage, et ce qui n'est plus soutenu s'effondre. Le métal et l'or résistent à presque tout.
+        🔥 Le bois brûle, le feu se propage, et ce qui n'est plus soutenu s'effondre. Les débris retombent et restent en tas de gravats au sol : dégage-les à la masse si un passage est bouché. Le métal et l'or résistent à presque tout.
         🧱 Sandbox : tout est débloqué, construis et détruis librement, sauvegarde dans 3 emplacements (menu pause).
         """, size: 14.5, weight: .medium, align: .left)
         stack.addArrangedSubview(body)
@@ -526,19 +544,54 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             alarmBorder.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
-        // Crosshair
-        let chH = UIView(); chH.backgroundColor = UIColor(white: 1, alpha: 0.9); chH.isUserInteractionEnabled = false
-        let chV = UIView(); chV.backgroundColor = UIColor(white: 1, alpha: 0.9); chV.isUserInteractionEnabled = false
-        hud(chH); hud(chV)
+        // Crosshair : 4 branches avec jour central + point, ombre portée
+        // pour rester lisible sur ciel clair comme sur mur sombre.
+        crosshairTicks = []
+        let tickOffsets: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (-13, 0, 9, 2.5), (13, 0, 9, 2.5),
+            (0, -13, 2.5, 9), (0, 13, 2.5, 9)
+        ]
+        for (ox, oy, w, h) in tickOffsets {
+            let tick = UIView()
+            tick.backgroundColor = UIColor(white: 1, alpha: 0.95)
+            tick.layer.cornerRadius = 1.25
+            tick.layer.shadowColor = UIColor.black.cgColor
+            tick.layer.shadowOpacity = 0.65
+            tick.layer.shadowRadius = 1.5
+            tick.layer.shadowOffset = .zero
+            tick.isUserInteractionEnabled = false
+            hud(tick)
+            NSLayoutConstraint.activate([
+                tick.centerXAnchor.constraint(equalTo: view.centerXAnchor,
+                                              constant: ox * uiScale),
+                tick.centerYAnchor.constraint(equalTo: view.centerYAnchor,
+                                              constant: oy * uiScale),
+                tick.widthAnchor.constraint(equalToConstant: w * uiScale),
+                tick.heightAnchor.constraint(equalToConstant: h * uiScale)
+            ])
+            crosshairTicks.append(tick)
+        }
+        crosshairDot = UIView()
+        crosshairDot.backgroundColor = UIColor(white: 1, alpha: 0.95)
+        crosshairDot.layer.cornerRadius = 1.6 * uiScale
+        crosshairDot.layer.shadowColor = UIColor.black.cgColor
+        crosshairDot.layer.shadowOpacity = 0.65
+        crosshairDot.layer.shadowRadius = 1.5
+        crosshairDot.layer.shadowOffset = .zero
+        crosshairDot.isUserInteractionEnabled = false
+        hud(crosshairDot)
         NSLayoutConstraint.activate([
-            chH.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            chH.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            chH.widthAnchor.constraint(equalToConstant: 22),
-            chH.heightAnchor.constraint(equalToConstant: 2.5),
-            chV.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            chV.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            chV.widthAnchor.constraint(equalToConstant: 2.5),
-            chV.heightAnchor.constraint(equalToConstant: 22)
+            crosshairDot.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            crosshairDot.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            crosshairDot.widthAnchor.constraint(equalToConstant: 3.2 * uiScale),
+            crosshairDot.heightAnchor.constraint(equalToConstant: 3.2 * uiScale)
+        ])
+        hitmarkerLabel = makeLabel("✕", size: 20, weight: .black, color: accent)
+        hitmarkerLabel.alpha = 0
+        hud(hitmarkerLabel)
+        NSLayoutConstraint.activate([
+            hitmarkerLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            hitmarkerLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
 
         objectiveLabel = makeLabel("", size: 16, weight: .bold)
@@ -566,7 +619,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             toastLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 110 * uiScale),
             toolNameLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toolNameLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -74 * uiScale)
+            toolNameLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -88 * uiScale)
         ])
 
         // Santé
@@ -648,6 +701,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // Boutons d'action / saut
         actionButton = makeButton("Casser", size: 16, bg: accent.withAlphaComponent(0.92))
         actionButton.layer.cornerRadius = 39 * uiScale
+        actionButton.layer.borderWidth = 2.5
+        actionButton.layer.borderColor = UIColor(white: 1, alpha: 0.85).cgColor
+        actionButton.layer.shadowColor = UIColor.black.cgColor
+        actionButton.layer.shadowOpacity = 0.45
+        actionButton.layer.shadowRadius = 6
+        actionButton.layer.shadowOffset = CGSize(width: 0, height: 3)
         actionButton.contentEdgeInsets = .zero
         actionButton.addTarget(self, action: #selector(actionDown), for: .touchDown)
         actionButton.addTarget(self, action: #selector(actionUp),
@@ -655,8 +714,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         hud(actionButton)
         jumpButton = makeButton("⬆️\nSaut", size: 14)
         jumpButton.layer.cornerRadius = 32 * uiScale
+        jumpButton.layer.borderWidth = 2
+        jumpButton.layer.borderColor = UIColor(white: 1, alpha: 0.55).cgColor
+        jumpButton.layer.shadowColor = UIColor.black.cgColor
+        jumpButton.layer.shadowOpacity = 0.4
+        jumpButton.layer.shadowRadius = 5
+        jumpButton.layer.shadowOffset = CGSize(width: 0, height: 2)
         jumpButton.contentEdgeInsets = .zero
         jumpButton.addTarget(self, action: #selector(jumpDown), for: .touchDown)
+        jumpButton.addTarget(self, action: #selector(jumpUp),
+                             for: [.touchUpInside, .touchUpOutside, .touchCancel])
         hud(jumpButton)
         NSLayoutConstraint.activate([
             actionButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -26),
@@ -671,38 +738,132 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         hotbarStack = UIStackView()
         hotbarStack.axis = .horizontal
-        hotbarStack.spacing = 6
+        hotbarStack.spacing = 7 * uiScale
+        hotbarStack.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+        hotbarStack.layer.cornerRadius = 16 * uiScale
+        hotbarStack.layer.borderWidth = 1
+        hotbarStack.layer.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
+        hotbarStack.isLayoutMarginsRelativeArrangement = true
+        hotbarStack.layoutMargins = UIEdgeInsets(top: 6 * uiScale, left: 7 * uiScale,
+                                                 bottom: 6 * uiScale, right: 7 * uiScale)
         hud(hotbarStack)
         NSLayoutConstraint.activate([
             hotbarStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
-            hotbarStack.heightAnchor.constraint(equalToConstant: 56 * uiScale)
+            hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            hotbarStack.heightAnchor.constraint(equalToConstant: 68 * uiScale)
         ])
+    }
+
+    /// Outil verrouillé en histoire tant que la mission qui le débloque
+    /// n'est pas terminée. En sandbox, tout est ouvert.
+    private func isLocked(_ kind: ToolKind) -> Bool {
+        guard isStory else { return false }
+        switch kind {
+        case .charge: return unlockedMission < 2
+        case .rocket: return unlockedMission < 3
+        default: return false
+        }
     }
 
     private func rebuildHotbar() {
         hotbarButtons.forEach { $0.removeFromSuperview() }
         hotbarButtons = []
+        hotbarBadges = []
+        hotbarLocks = []
         for (i, kind) in slots.enumerated() {
-            let b = makeButton(kind.icon, size: 24)
+            let b = UIButton(type: .custom)
             b.tag = i
-            b.layer.cornerRadius = 12
-            b.contentEdgeInsets = .zero
+            b.layer.cornerRadius = 13 * uiScale
             b.widthAnchor.constraint(equalToConstant: 56 * uiScale).isActive = true
             b.addTarget(self, action: #selector(slotTapped(_:)), for: .touchUpInside)
+            b.addTarget(self, action: #selector(slotPressed(_:)), for: .touchDown)
+            b.addTarget(self, action: #selector(slotReleased(_:)),
+                        for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+            let iconView = UIImageView(image: makeToolIcon(kind))
+            iconView.contentMode = .scaleAspectFit
+            iconView.isUserInteractionEnabled = false
+            iconView.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(iconView)
+            let nameLabel = makeLabel(kind.shortName, size: 9.5, weight: .bold,
+                                      color: UIColor(white: 1, alpha: 0.92))
+            nameLabel.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(nameLabel)
+            let badge = makeLabel("", size: 10, weight: .black, color: .white)
+            badge.backgroundColor = UIColor(red: 0.85, green: 0.2, blue: 0.15, alpha: 0.95)
+            badge.layer.cornerRadius = 8 * uiScale
+            badge.layer.masksToBounds = true
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(badge)
+            let lock = makeLabel("🔒", size: 15, weight: .bold)
+            lock.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(lock)
+            NSLayoutConstraint.activate([
+                iconView.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                iconView.topAnchor.constraint(equalTo: b.topAnchor, constant: 5 * uiScale),
+                iconView.widthAnchor.constraint(equalToConstant: 30 * uiScale),
+                iconView.heightAnchor.constraint(equalToConstant: 30 * uiScale),
+                nameLabel.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                nameLabel.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -4 * uiScale),
+                badge.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -3 * uiScale),
+                badge.topAnchor.constraint(equalTo: b.topAnchor, constant: 3 * uiScale),
+                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 18 * uiScale),
+                badge.heightAnchor.constraint(equalToConstant: 16 * uiScale),
+                lock.centerXAnchor.constraint(equalTo: b.centerXAnchor),
+                lock.centerYAnchor.constraint(equalTo: b.centerYAnchor, constant: -6 * uiScale)
+            ])
             hotbarStack.addArrangedSubview(b)
             hotbarButtons.append(b)
+            hotbarBadges.append(badge)
+            hotbarLocks.append(lock)
         }
         refreshHotbarSelection()
     }
 
+    @objc private func slotPressed(_ sender: UIButton) {
+        sender.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+    }
+
+    @objc private func slotReleased(_ sender: UIButton) {
+        let selected = sender.tag == selectedSlot
+        sender.transform = selected
+            ? CGAffineTransform(scaleX: 1.08, y: 1.08) : .identity
+    }
+
     private func refreshHotbarSelection() {
         for (i, b) in hotbarButtons.enumerated() {
+            guard i < slots.count else { continue }
+            let kind = slots[i]
             let selected = i == selectedSlot
-            b.backgroundColor = selected ? accent : UIColor(red: 0.13, green: 0.17, blue: 0.26, alpha: 0.85)
+            let locked = isLocked(kind)
+            b.backgroundColor = selected
+                ? accent.withAlphaComponent(0.95)
+                : UIColor(red: 0.13, green: 0.17, blue: 0.26, alpha: 0.88)
             b.layer.borderColor = selected ? UIColor.white.cgColor
                                            : UIColor(white: 1, alpha: 0.18).cgColor
             b.layer.borderWidth = selected ? 2.5 : 1.5
+            b.layer.shadowColor = UIColor.black.cgColor
+            b.layer.shadowOpacity = selected ? 0.45 : 0.2
+            b.layer.shadowRadius = selected ? 6 : 3
+            b.layer.shadowOffset = CGSize(width: 0, height: 2)
+            b.transform = selected
+                ? CGAffineTransform(scaleX: 1.08, y: 1.08) : .identity
+            b.alpha = locked ? 0.55 : 1
+            if i < hotbarLocks.count {
+                hotbarLocks[i].isHidden = !locked
+            }
+            if i < hotbarBadges.count {
+                let badge = hotbarBadges[i]
+                if isStory && kind == .charge {
+                    badge.text = "\(max(0, chargeAmmo))"
+                    badge.isHidden = locked
+                } else if isStory && kind == .rocket {
+                    badge.text = "\(max(0, rocketAmmo))"
+                    badge.isHidden = locked
+                } else {
+                    badge.isHidden = true
+                }
+            }
         }
         if selectedSlot < slots.count {
             let kind = slots[selectedSlot]
@@ -711,6 +872,116 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             if kind == .charge && chargeAmmo >= 0 && isStory { label += "  ×\(chargeAmmo)" }
             if kind == .rocket && isStory { label += "  ×\(rocketAmmo)" }
             toolNameLabel.text = label
+            toolNameLabel.backgroundColor = UIColor.black.withAlphaComponent(0.42)
+            toolNameLabel.layer.cornerRadius = 8 * uiScale
+            toolNameLabel.layer.masksToBounds = true
+        }
+    }
+
+    /// Icônes d'outils dessinées en code (aucun asset externe) : formes
+    /// simples et lisibles à 30 pt, couleurs proches des viewmodels.
+    private func makeToolIcon(_ kind: ToolKind) -> UIImage {
+        let side: CGFloat = 60
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+        return renderer.image { _ in
+            func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat,
+                      _ color: UIColor, radius: CGFloat = 2) {
+                color.setFill()
+                UIBezierPath(roundedRect: CGRect(x: x, y: y, width: w, height: h),
+                             cornerRadius: radius).fill()
+            }
+            func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ color: UIColor) {
+                color.setFill()
+                UIBezierPath(ovalIn: CGRect(x: x - r, y: y - r,
+                                            width: r * 2, height: r * 2)).fill()
+            }
+            let steel = UIColor(red: 0.62, green: 0.66, blue: 0.72, alpha: 1)
+            let darkSteel = UIColor(red: 0.30, green: 0.33, blue: 0.38, alpha: 1)
+            let wood = UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1)
+            switch kind {
+            case .sledge:
+                // Manche diagonal + tête de masse.
+                let handle = UIBezierPath()
+                handle.move(to: CGPoint(x: 16, y: 50))
+                handle.addLine(to: CGPoint(x: 40, y: 24))
+                handle.lineWidth = 7
+                handle.lineCapStyle = .round
+                wood.setStroke()
+                handle.stroke()
+                rect(30, 8, 24, 15, steel, radius: 3)
+                rect(30, 8, 6, 15, darkSteel, radius: 2)
+                rect(48, 8, 6, 15, darkSteel, radius: 2)
+            case .torch:
+                // Bouteille + lance + flamme.
+                rect(10, 18, 15, 34, UIColor(red: 0.20, green: 0.45, blue: 0.75, alpha: 1), radius: 6)
+                rect(14, 10, 7, 10, darkSteel, radius: 2)
+                let lance = UIBezierPath()
+                lance.move(to: CGPoint(x: 24, y: 16))
+                lance.addLine(to: CGPoint(x: 42, y: 26))
+                lance.lineWidth = 5
+                lance.lineCapStyle = .round
+                darkSteel.setStroke()
+                lance.stroke()
+                circle(49, 29, 8, UIColor(red: 1, green: 0.5, blue: 0.1, alpha: 1))
+                circle(49, 29, 4.5, UIColor(red: 1, green: 0.85, blue: 0.3, alpha: 1))
+            case .charge:
+                // Bâtons de dynamite + mèche + minuteur.
+                rect(14, 16, 10, 36, UIColor(red: 0.85, green: 0.18, blue: 0.14, alpha: 1), radius: 4)
+                rect(26, 12, 10, 40, UIColor(red: 0.92, green: 0.24, blue: 0.18, alpha: 1), radius: 4)
+                rect(38, 16, 10, 36, UIColor(red: 0.85, green: 0.18, blue: 0.14, alpha: 1), radius: 4)
+                rect(13, 30, 36, 7, darkSteel, radius: 2)
+                circle(31, 10, 4, UIColor(red: 1, green: 0.8, blue: 0.25, alpha: 1))
+            case .rocket:
+                // Tube diagonal + ogive + ailettes.
+                let tube = UIBezierPath()
+                tube.move(to: CGPoint(x: 12, y: 48))
+                tube.addLine(to: CGPoint(x: 42, y: 18))
+                tube.lineWidth = 13
+                tube.lineCapStyle = .round
+                UIColor(red: 0.32, green: 0.44, blue: 0.28, alpha: 1).setStroke()
+                tube.stroke()
+                circle(47, 13, 7, UIColor(red: 0.85, green: 0.25, blue: 0.18, alpha: 1))
+                circle(12, 48, 5, darkSteel)
+                rect(24, 34, 8, 8, darkSteel, radius: 2)
+            case .matConcrete, .matWood, .matBrick, .matGlass:
+                // Cube matériau avec faces ombrées et motif.
+                let base: UIColor
+                let top: UIColor
+                switch kind {
+                case .matConcrete:
+                    base = UIColor(red: 0.58, green: 0.58, blue: 0.60, alpha: 1)
+                    top = UIColor(red: 0.78, green: 0.78, blue: 0.80, alpha: 1)
+                case .matWood:
+                    base = UIColor(red: 0.66, green: 0.47, blue: 0.28, alpha: 1)
+                    top = UIColor(red: 0.82, green: 0.62, blue: 0.40, alpha: 1)
+                case .matBrick:
+                    base = UIColor(red: 0.60, green: 0.29, blue: 0.21, alpha: 1)
+                    top = UIColor(red: 0.76, green: 0.42, blue: 0.32, alpha: 1)
+                default:
+                    base = UIColor(red: 0.55, green: 0.80, blue: 0.92, alpha: 0.85)
+                    top = UIColor(red: 0.80, green: 0.94, blue: 1, alpha: 0.9)
+                }
+                rect(13, 20, 34, 30, base, radius: 3)
+                rect(13, 13, 34, 10, top, radius: 3)
+                if kind == .matBrick {
+                    rect(13, 30, 34, 3, UIColor(white: 1, alpha: 0.55), radius: 1)
+                    rect(13, 40, 34, 3, UIColor(white: 1, alpha: 0.55), radius: 1)
+                    rect(29, 23, 3, 7, UIColor(white: 1, alpha: 0.55), radius: 1)
+                    rect(20, 33, 3, 7, UIColor(white: 1, alpha: 0.55), radius: 1)
+                    rect(38, 33, 3, 7, UIColor(white: 1, alpha: 0.55), radius: 1)
+                } else if kind == .matWood {
+                    rect(13, 30, 34, 3, UIColor(red: 0.45, green: 0.30, blue: 0.17, alpha: 0.8), radius: 1)
+                    rect(13, 41, 34, 3, UIColor(red: 0.45, green: 0.30, blue: 0.17, alpha: 0.8), radius: 1)
+                } else if kind == .matGlass {
+                    let shine = UIBezierPath()
+                    shine.move(to: CGPoint(x: 20, y: 46))
+                    shine.addLine(to: CGPoint(x: 34, y: 24))
+                    shine.lineWidth = 4
+                    shine.lineCapStyle = .round
+                    UIColor(white: 1, alpha: 0.75).setStroke()
+                    shine.stroke()
+                }
+            }
         }
     }
 
@@ -764,7 +1035,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         sound.stopMusic()
         world.buildVilla(variant: 0)
         daylight = 1
-        particles.removeAll(); charges.removeAll(); rockets.removeAll()
+        particles.removeAll(); charges.removeAll(); rockets.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
         showScreen(.menu)
     }
 
@@ -800,7 +1071,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     @objc private func resetVillaTapped() {
         world.buildVilla(variant: 0)
-        charges.removeAll(); rockets.removeAll(); particles.removeAll()
+        charges.removeAll(); rockets.removeAll(); particles.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
         playerPos = world.spawn
         playerVel = SIMD3(0, 0, 0)
         yaw = 0; pitch = 0
@@ -832,7 +1103,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             return
         }
         if world.decodeSave(data) {
-            charges.removeAll(); rockets.removeAll(); particles.removeAll()
+            charges.removeAll(); rockets.removeAll(); particles.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
             sound.play("success", volume: 0.6)
             toast("Emplacement \(sender.tag) chargé")
             showScreen(.playing)
@@ -842,28 +1113,54 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func slotTapped(_ sender: UIButton) {
-        selectedSlot = sender.tag
-        sound.play("click", volume: 0.5)
+        guard sender.tag < slots.count else { return }
+        let kind = slots[sender.tag]
+        if isLocked(kind) {
+            sound.play("click", volume: 0.35)
+            lightHaptic.impactOccurred(intensity: 0.5)
+            toast(kind == .charge
+                  ? "🔒 Termine la mission 1 pour débloquer les explosifs"
+                  : "🔒 Termine la mission 2 pour débloquer le lance-roquettes")
+            refreshHotbarSelection()
+            return
+        }
+        if sender.tag != selectedSlot {
+            selectedSlot = sender.tag
+            equipTimer = 0.22
+            selectionHaptic.selectionChanged()
+            sound.play("click", volume: 0.5)
+        }
         refreshHotbarSelection()
     }
 
     @objc private func actionDown() {
+        actionButton.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+        actionButton.backgroundColor = accent
         actionHeld = true
+        impactHaptic.prepare()
         tryAction()
     }
 
     @objc private func actionUp() {
+        actionButton.transform = .identity
+        actionButton.backgroundColor = accent.withAlphaComponent(0.92)
         actionHeld = false
     }
 
     @objc private func jumpDown() {
+        jumpButton.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
         guard screen == .playing else { return }
         if inWater {
             playerVel.y = 3.6
         } else if onGround {
             playerVel.y = 7.6
             onGround = false
+            lightHaptic.impactOccurred(intensity: 0.45)
         }
+    }
+
+    @objc private func jumpUp() {
+        jumpButton.transform = .identity
     }
 
     // MARK: - Démarrage de partie
@@ -872,7 +1169,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         mode = newMode
         sound.start()
         sound.startMusic()
-        charges.removeAll(); rockets.removeAll(); particles.removeAll()
+        charges.removeAll(); rockets.removeAll(); particles.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
         alarmTriggered = false
         detection = 0
         lootTaken = 0
@@ -883,6 +1180,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         explosionFlash = nil
         actionHeld = false
         actionCooldown = 0
+        equipTimer = 0.22
+        recoilTimer = 0
+        hitmarkerTimer = 0
+        torchAccumulator = 0
 
         switch newMode {
         case .story(let m):
@@ -895,9 +1196,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 world.cameras[i].alive = false
             }
             timeLeft = def.timeLimit
-            slots = [.sledge, .torch]
-            if unlockedMission >= 2 { slots.append(.charge) }
-            if unlockedMission >= 3 { slots.append(.rocket) }
+            // Tous les outils visibles ; charge/roquette portent un
+            // cadenas tant que leur mission de déblocage n'est pas faite.
+            slots = [.sledge, .torch, .charge, .rocket]
             chargeAmmo = 8
             rocketAmmo = 6
         case .sandbox:
@@ -978,14 +1279,18 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                knob: CGPoint(x: joystickOrigin.x + dx,
                                              y: joystickOrigin.y + dy))
             } else if touch === lookTouch {
-                let dx = Float(p.x - lookLast.x)
-                let dy = Float(p.y - lookLast.y)
+                // Delta borné : un saut tactile ne fait plus tourner
+                // la caméra d'un coup sec.
+                let dx = clampf(Float(p.x - lookLast.x), -42, 42)
+                let dy = clampf(Float(p.y - lookLast.y), -42, 42)
                 lookLast = p
                 // Sur iPad, un point est physiquement plus grand :
                 // sensibilité par point réduite pour le même geste.
                 let lookSensitivity: Float = isPad ? 0.0032 : 0.0042
                 yaw += dx * lookSensitivity
                 pitch = clampf(pitch - dy * lookSensitivity, -1.45, 1.45)
+                lookSway.x = clampf(lookSway.x + dx * 0.0016, -0.05, 0.05)
+                lookSway.y = clampf(lookSway.y + dy * 0.0012, -0.04, 0.04)
             }
         }
     }
@@ -1038,12 +1343,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             menuOrbit += dt * 0.07
             elapsed += dt
             updateParticles(dt: dt)
+            updateRubble(dt: dt)
         case .paused, .ended:
             break
         case .playing:
             elapsed += dt
             actionCooldown = max(0, actionCooldown - dt)
             swingTimer = max(0, swingTimer - dt)
+            equipTimer = max(0, equipTimer - dt)
+            recoilTimer = max(0, recoilTimer - dt)
+            hitmarkerTimer = max(0, hitmarkerTimer - dt)
+            lookSway = lookSway * max(0, 1 - dt * 7)
             shake = max(0, shake - dt * 2.2)
             if var flash = explosionFlash {
                 flash.timer -= dt
@@ -1063,7 +1373,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             updateCameras(dt: dt)
             updateLootAndEscape(dt: dt)
             updateParticles(dt: dt)
+            updateRubble(dt: dt)
             refreshHUD()
+            refreshCrosshair(dt: dt)
         }
     }
 
@@ -1088,6 +1400,46 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             timerLabel.text = ""
             alarmBorder.layer.borderColor = UIColor.red.withAlphaComponent(0).cgColor
         }
+    }
+
+    /// Crosshair vivant : blanc au repos, orange sur cible cassable,
+    /// rouge si trop dur / sans munitions, vert si pose possible.
+    private func refreshCrosshair(dt: Float) {
+        hitmarkerLabel.alpha = hitmarkerTimer > 0
+            ? CGFloat(clampf(hitmarkerTimer / 0.16, 0, 1)) : 0
+        let hitScale: CGFloat = hitmarkerTimer > 0 ? 1.25 : 1
+        hitmarkerLabel.transform = CGAffineTransform(scaleX: hitScale, y: hitScale)
+        crosshairTimer -= dt
+        guard crosshairTimer <= 0 else { return }
+        crosshairTimer = 0.08
+        let dir = forwardVector(yaw: yaw, pitch: pitch)
+        var color = UIColor(white: 1, alpha: 0.95)
+        switch currentKind {
+        case .sledge, .torch, .charge:
+            let range: Float = currentKind == .torch ? 4.2 : 3.6
+            if currentKind == .charge && chargeAmmo == 0 {
+                color = .red
+            } else if let hit = world.raycast(origin: eyePos, direction: dir,
+                                              maxDistance: range) {
+                let limit = currentKind == .sledge ? 4 : 2
+                color = (currentKind == .charge
+                         || Mat.hardness(hit.material) <= limit)
+                    ? accent : .red
+            }
+        case .rocket:
+            color = rocketAmmo == 0 ? .red : accent
+        case .matConcrete, .matWood, .matBrick, .matGlass:
+            if world.raycast(origin: eyePos, direction: dir,
+                             maxDistance: 5.5) != nil {
+                color = UIColor(red: 0.35, green: 0.95, blue: 0.45, alpha: 0.95)
+            }
+        }
+        crosshairTicks.forEach { $0.backgroundColor = color }
+        crosshairDot.backgroundColor = color
+    }
+
+    private func showHitmarker() {
+        hitmarkerTimer = 0.16
     }
 
     // MARK: Joueur
@@ -1135,13 +1487,19 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func updatePlayer(dt: Float) {
         let fwd2 = SIMD3<Float>(sin(yaw), 0, -cos(yaw))
         let right2 = SIMD3<Float>(cos(yaw), 0, sin(yaw))
-        let inputX = Float(joystickVector.x)
-        let inputY = Float(-joystickVector.y)
+        // Deadzone 0,12 puis ré-échelle : le pouce au repos ne fait
+        // plus dériver le joueur, la course reste à fond de course.
+        let rawMagnitude = min(1, Float(sqrt(joystickVector.x * joystickVector.x +
+                                             joystickVector.y * joystickVector.y)))
+        let magnitude = rawMagnitude < 0.12
+            ? 0
+            : min(1, (rawMagnitude - 0.12) / 0.88)
+        let scale = rawMagnitude > 0.001 ? magnitude / rawMagnitude : 0
+        let inputX = Float(joystickVector.x) * scale
+        let inputY = Float(-joystickVector.y) * scale
         var wish = right2 * inputX + fwd2 * inputY
         let wishLen = simd_length(wish)
         if wishLen > 1 { wish = wish / wishLen }
-        let magnitude = min(1, Float(sqrt(joystickVector.x * joystickVector.x +
-                                          joystickVector.y * joystickVector.y)))
         var speed: Float = magnitude > 0.92 ? 7.4 : 4.7
         if inWater { speed = 2.7 }
         let accel: Float = onGround ? 11 : 2.2
@@ -1211,6 +1569,19 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     // MARK: Outils
 
+    /// Plafond de morceaux dynamiques : au-delà, les plus anciens sont
+    /// déposés immédiatement en gravats plutôt que supprimés.
+    private func addRubbleChunks(_ newChunks: [RubbleChunk]) {
+        rubbleChunks.append(contentsOf: newChunks)
+        let cap = isPad ? 520 : 700
+        while rubbleChunks.count > cap {
+            let oldest = rubbleChunks.removeFirst()
+            pendingDeposits.append((center: oldest.pos,
+                                    material: oldest.material,
+                                    count: oldest.voxelCount))
+        }
+    }
+
     private func scheduleCollapse() {
         if collapseTimer < 0 { collapseTimer = 0.32 }
     }
@@ -1220,12 +1591,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let dir = forwardVector(yaw: yaw, pitch: pitch)
         switch currentKind {
         case .sledge:
-            actionCooldown = 0.32
+            actionCooldown = 0.34
             swingTimer = 0.25
             // Caméra à portée de masse ?
             if let camIndex = cameraNearRay(origin: eyePos, dir: dir, maxDist: 3.6) {
                 destroyCamera(at: camIndex)
                 sound.play("break", volume: 0.9)
+                showHitmarker()
+                impactHaptic.impactOccurred(intensity: 0.9)
                 return
             }
             if let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 3.6) {
@@ -1235,12 +1608,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 let result = world.destroySphere(centerVoxel: center, radius: 3.1,
                                                  maxHardness: 4, power: 2.4, igniteRim: false)
                 particles.append(contentsOf: result.particles)
+                addRubbleChunks(result.chunks)
                 if result.destroyed > 0 {
                     sound.play("break", volume: min(1, 0.4 + Float(result.destroyed) / 220))
                     shake = min(0.35, shake + 0.10)
+                    showHitmarker()
+                    impactHaptic.impactOccurred(intensity: 0.85)
                     scheduleCollapse()
                 } else {
                     sound.play("place", volume: 0.5)   // clang sur métal/or
+                    lightHaptic.impactOccurred(intensity: 0.6)
                     toast("Trop dur pour la masse !")
                 }
             } else {
@@ -1253,24 +1630,43 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         case .charge:
             guard chargeAmmo != 0 else { toast("Plus d'explosifs !"); actionCooldown = 0.4; return }
             if let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 3.6) {
-                actionCooldown = 0.7
+                actionCooldown = 0.65
                 swingTimer = 0.25
                 let pos = hit.point + hit.normal * 0.20
                 charges.append(ChargeState(pos: pos, timer: 2.6, beepTimer: 0))
                 if chargeAmmo > 0 { chargeAmmo -= 1; refreshHotbarSelection() }
                 sound.play("place", volume: 0.8)
                 sound.play("beep", volume: 0.6)
+                lightHaptic.impactOccurred(intensity: 0.55)
                 toast("Explosif posé — cours !")
+            } else {
+                actionCooldown = 0.25
+                toast("Vise un mur ou le sol pour poser l'explosif")
             }
 
         case .rocket:
             guard rocketAmmo != 0 else { toast("Plus de roquettes !"); actionCooldown = 0.4; return }
-            actionCooldown = 1.0
+            actionCooldown = 0.95
             swingTimer = 0.25
-            rockets.append(RocketState(pos: eyePos + dir * 0.7, vel: dir * 30, life: 4))
+            recoilTimer = 0.28
+            let muzzle = eyePos + dir * 0.85
+            rockets.append(RocketState(pos: muzzle, vel: dir * 30, life: 4))
             if rocketAmmo > 0 { rocketAmmo -= 1; refreshHotbarSelection() }
+            // Flash de bouche + fumée de départ, sobres.
+            for _ in 0..<10 {
+                particles.append(Particle(
+                    pos: muzzle,
+                    vel: dir * Float.random(in: 1.5...3.5)
+                        + SIMD3(Float.random(in: -0.5...0.5),
+                                Float.random(in: -0.2...0.6),
+                                Float.random(in: -0.5...0.5)),
+                    life: Float.random(in: 0.18...0.4), maxLife: 0.4,
+                    size: Float.random(in: 0.10...0.20),
+                    color: SIMD4(1, 0.62, 0.15, 0.9), gravity: -1))
+            }
             sound.play("rocket", volume: 0.9)
             shake = min(0.5, shake + 0.16)
+            impactHaptic.impactOccurred(intensity: 0.95)
 
         case .matConcrete, .matWood, .matBrick, .matGlass:
             guard let material = currentKind.material else { return }
@@ -1284,6 +1680,21 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                               radius: 1.35, avoidingPlayer: playerPos)
                 if placed > 0 {
                     sound.play("place", volume: 0.55)
+                    showHitmarker()
+                    lightHaptic.impactOccurred(intensity: 0.4)
+                    // Petit nuage de pose aux couleurs du matériau.
+                    var poofColor = Mat.color(material)
+                    poofColor.w = 0.45
+                    for _ in 0..<6 {
+                        particles.append(Particle(
+                            pos: hit.point + hit.normal * 0.18,
+                            vel: hit.normal * Float.random(in: 0.3...0.8)
+                                + SIMD3(Float.random(in: -0.4...0.4),
+                                        Float.random(in: 0.2...0.7),
+                                        Float.random(in: -0.4...0.4)),
+                            life: 0.4, maxLife: 0.4, size: 0.09,
+                            color: poofColor, gravity: 2))
+                    }
                     scheduleCollapse()
                 }
             }
@@ -1299,25 +1710,48 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             torchSoundTimer = 0.24
             sound.play("torch", volume: 0.55)
         }
-        guard let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 4.2) else { return }
+        guard let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 4.2) else {
+            torchAccumulator = 0
+            return
+        }
+        // Flamme + étincelles au point de contact, chaque frame mais
+        // petites et plafonnées par trimParticles.
+        for _ in 0..<2 {
+            particles.append(Particle(
+                pos: hit.point + SIMD3(Float.random(in: -0.06...0.06),
+                                       Float.random(in: -0.06...0.06),
+                                       Float.random(in: -0.06...0.06)),
+                vel: hit.normal * Float.random(in: 0.4...1.0)
+                    + SIMD3(Float.random(in: -0.5...0.5),
+                            Float.random(in: 0.6...1.6),
+                            Float.random(in: -0.5...0.5)),
+                life: Float.random(in: 0.2...0.45), maxLife: 0.45, size: 0.055,
+                color: SIMD4(1, 0.72, 0.2, 0.95), gravity: 6))
+        }
+        particles.append(Particle(
+            pos: hit.point,
+            vel: hit.normal * 0.35 + SIMD3(0, 0.7, 0),
+            life: 0.3, maxLife: 0.3, size: 0.16,
+            color: SIMD4(1, 0.5, 0.1, 0.85), gravity: -3))
+        // Destruction à cadence fixe (20 Hz) plutôt qu'à chaque frame :
+        // même sensation, coût CPU borné sur A13/A15.
+        torchAccumulator += dt
+        guard torchAccumulator >= 0.05 else {
+            trimParticles()
+            return
+        }
+        torchAccumulator = 0
         let center = SIMD3<Float>(Float(hit.voxel.0) + 0.5,
                                   Float(hit.voxel.1) + 0.5,
                                   Float(hit.voxel.2) + 0.5)
         let result = world.destroySphere(centerVoxel: center, radius: 1.7,
                                          maxHardness: 2, power: 0.7, igniteRim: true)
         particles.append(contentsOf: result.particles)
+        addRubbleChunks(result.chunks)
         world.igniteSphere(centerVoxel: center, radius: 3.2)
-        if result.destroyed > 0 { scheduleCollapse() }
-        // Flamme au point de contact
-        for _ in 0..<3 {
-            particles.append(Particle(
-                pos: hit.point + SIMD3(Float.random(in: -0.08...0.08),
-                                       Float.random(in: -0.08...0.08),
-                                       Float.random(in: -0.08...0.08)),
-                vel: SIMD3(Float.random(in: -0.4...0.4), Float.random(in: 0.8...1.8),
-                           Float.random(in: -0.4...0.4)),
-                life: 0.35, maxLife: 0.35, size: 0.13,
-                color: SIMD4(1, 0.55, 0.12, 0.9), gravity: -3))
+        if result.destroyed > 0 {
+            showHitmarker()
+            scheduleCollapse()
         }
         trimParticles()
     }
@@ -1358,6 +1792,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let result = world.destroySphere(centerVoxel: pos * 10, radius: radiusVoxels,
                                          maxHardness: 5, power: power, igniteRim: true)
         particles.append(contentsOf: result.particles)
+        addRubbleChunks(result.chunks)
         // Boule de feu + fumée
         for _ in 0..<55 {
             let v = SIMD3<Float>(Float.random(in: -1...1), Float.random(in: -1...1),
@@ -1383,6 +1818,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let dist = simd_length(pos - playerPos)
         sound.play("explosion", volume: clampf(1.15 - dist / 26, 0.25, 1))
         shake = min(0.9, shake + clampf(0.85 - dist / 22, 0, 0.85))
+        if dist < 16 {
+            impactHaptic.impactOccurred(intensity: CGFloat(clampf(1 - dist / 18, 0.25, 1)))
+        }
         explosionFlash = (pos: pos, timer: 0.28)
         let blastMeters = radiusVoxels * 0.1
         if dist < blastMeters + 1.6 {
@@ -1436,12 +1874,22 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     break
                 }
             }
+            // Traînée : flamme courte + fumée qui s'élargit.
+            let backDir = simd_normalize(rockets[i].vel) * -1
             particles.append(Particle(
-                pos: rockets[i].pos,
+                pos: rockets[i].pos + backDir * 0.42,
+                vel: backDir * Float.random(in: 1...2.2)
+                    + SIMD3(Float.random(in: -0.4...0.4),
+                            Float.random(in: -0.1...0.5),
+                            Float.random(in: -0.4...0.4)),
+                life: 0.22, maxLife: 0.22, size: 0.17,
+                color: SIMD4(1, 0.6, 0.15, 0.9), gravity: -1))
+            particles.append(Particle(
+                pos: rockets[i].pos + backDir * 0.55,
                 vel: SIMD3(Float.random(in: -0.5...0.5), Float.random(in: 0.2...1),
                            Float.random(in: -0.5...0.5)),
-                life: 0.55, maxLife: 0.55, size: 0.20,
-                color: SIMD4(0.8, 0.8, 0.82, 0.5), gravity: -1))
+                life: 0.7, maxLife: 0.7, size: 0.26,
+                color: SIMD4(0.8, 0.8, 0.82, 0.42), gravity: -1))
             if exploded || rockets[i].life <= 0 {
                 let pos = rockets[i].pos
                 rockets.remove(at: i)
@@ -1476,6 +1924,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 let result = world.collapse()
                 if result.removed > 0 {
                     particles.append(contentsOf: result.particles)
+                    addRubbleChunks(result.chunks)
                     if result.removed > 150 {
                         sound.play("break", volume: 0.85)
                         shake = min(0.6, shake + 0.22)
@@ -1488,8 +1937,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func trimParticles() {
-        if particles.count > 7000 {
-            particles.removeFirst(particles.count - 7000)
+        if particles.count > 4500 {
+            particles.removeFirst(particles.count - 4500)
         }
     }
 
@@ -1512,6 +1961,88 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
             i += 1
         }
+    }
+
+    /// Morceaux de débris : gravité, rotation, rebonds amortis, puis
+    /// conversion en gravats voxel persistants à l'atterrissage.
+    /// Un morceau ne disparaît jamais : au pire (âge > 7 s, hors carte)
+    /// il est déposé dans la colonne sous lui.
+    private func updateRubble(dt: Float) {
+        // Dépôts budgétés : max ~1000 voxels posés par frame, le reste
+        // attend la frame suivante au lieu de créer un hitch.
+        var depositBudget = 1000
+        while depositBudget > 0 && !pendingDeposits.isEmpty {
+            var job = pendingDeposits[0]
+            let slice = min(job.count, depositBudget)
+            world.depositRubble(center: job.center, material: job.material,
+                                voxelCount: slice, avoidingPlayer: playerPos)
+            depositBudget -= slice
+            job.count -= slice
+            if job.count <= 0 {
+                pendingDeposits.removeFirst()
+            } else {
+                pendingDeposits[0] = job
+            }
+        }
+        var i = 0
+        while i < rubbleChunks.count {
+            rubbleChunks[i].age += dt
+            let inWaterNow = world.materialAt(rubbleChunks[i].pos) == Mat.water
+            rubbleChunks[i].vel.y -= (inWaterNow ? 4.5 : 17) * dt
+            if inWaterNow {
+                rubbleChunks[i].vel *= max(0, 1 - 2.4 * dt)
+            }
+            rubbleChunks[i].pos += rubbleChunks[i].vel * dt
+            rubbleChunks[i].yaw += rubbleChunks[i].spinYaw * dt
+            rubbleChunks[i].pitch += rubbleChunks[i].spinPitch * dt
+
+            let chunk = rubbleChunks[i]
+            let feet = chunk.pos - SIMD3(0, chunk.size * 0.5, 0)
+            let hittingGround = chunk.vel.y <= 0
+                && Mat.isSolid(world.materialAt(feet))
+            let timedOut = chunk.age > 7
+            let outOfWorld = chunk.pos.y < 0.45
+                || chunk.pos.x < 0.2 || chunk.pos.x > 23.8
+                || chunk.pos.z < 0.2 || chunk.pos.z > 17.8
+            if hittingGround && !timedOut && !outOfWorld {
+                let impactSpeed = -chunk.vel.y
+                if impactSpeed > 3.6 && chunk.bounces < 2 && !inWaterNow {
+                    // Rebond crédible : restitution faible, friction,
+                    // rotation amortie, poussière d'impact.
+                    rubbleChunks[i].pos.y = (floor(feet.y * 10) + 1) * 0.1
+                        + chunk.size * 0.5
+                    rubbleChunks[i].vel.y = impactSpeed * 0.30
+                    rubbleChunks[i].vel.x *= 0.62
+                    rubbleChunks[i].vel.z *= 0.62
+                    rubbleChunks[i].spinYaw *= 0.55
+                    rubbleChunks[i].spinPitch *= 0.55
+                    rubbleChunks[i].bounces += 1
+                    var dustColor = Mat.color(chunk.material)
+                    dustColor.w = 0.5
+                    for _ in 0..<3 {
+                        particles.append(Particle(
+                            pos: feet + SIMD3(Float.random(in: -0.1...0.1), 0.04,
+                                              Float.random(in: -0.1...0.1)),
+                            vel: SIMD3(Float.random(in: -0.8...0.8),
+                                       Float.random(in: 0.3...1.0),
+                                       Float.random(in: -0.8...0.8)),
+                            life: 0.5, maxLife: 0.5, size: 0.10,
+                            color: dustColor, gravity: 3))
+                    }
+                    i += 1
+                    continue
+                }
+            }
+            if hittingGround || timedOut || outOfWorld {
+                pendingDeposits.append((center: chunk.pos,
+                                        material: chunk.material,
+                                        count: chunk.voxelCount))
+                rubbleChunks.remove(at: i)
+                continue
+            }
+            i += 1
+        }
+        trimParticles()
     }
 
     // MARK: Caméras, butin, alarme, fin de mission
@@ -1778,6 +2309,35 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
         }
 
+        // Morceaux de débris en vol : cubes aux couleurs du matériau,
+        // légèrement assombris pour les distinguer du mur intact.
+        for chunk in rubbleChunks {
+            var c = Mat.color(chunk.material)
+            c.x *= 0.82; c.y *= 0.82; c.z *= 0.82; c.w = 1
+            boxes.append(BoxInstance(
+                center: chunk.pos,
+                size: SIMD3(chunk.size, chunk.size * 0.82, chunk.size),
+                yaw: chunk.yaw, pitch: chunk.pitch,
+                color: c, emissive: 0))
+        }
+
+        // Aperçu de pose en sandbox : cube fantôme à l'endroit visé.
+        if screen == .playing, let material = currentKind.material {
+            let dir = forwardVector(yaw: yaw, pitch: pitch)
+            if let hit = world.raycast(origin: eyePos, direction: dir,
+                                       maxDistance: 5.5) {
+                let adjacent = SIMD3<Float>(
+                    Float(hit.voxel.0 + Int(hit.normal.x)) + 0.5,
+                    Float(hit.voxel.1 + Int(hit.normal.y)) + 0.5,
+                    Float(hit.voxel.2 + Int(hit.normal.z)) + 0.5) * 0.1
+                var ghost = Mat.color(material)
+                ghost.w = 0.38
+                boxes.append(BoxInstance(
+                    center: adjacent, size: SIMD3(0.30, 0.30, 0.30),
+                    yaw: 0, pitch: 0, color: ghost, emissive: 0.35))
+            }
+        }
+
         // Outil en main
         var viewmodel: [BoxInstance] = []
         if screen == .playing || screen == .paused {
@@ -1795,55 +2355,147 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                         fireLights: fireLights)
     }
 
+    /// Outil en main : modèles voxel composés de boîtes, reconnaissables
+    /// par outil, avec bob de marche, sway de visée, animation
+    /// d'équipement et animation d'usage propre à chaque outil.
     private func makeViewmodel(eye: SIMD3<Float>) -> [BoxInstance] {
         let fwd = forwardVector(yaw: yaw, pitch: pitch)
         var right = simd_cross(fwd, SIMD3<Float>(0, 1, 0))
         if simd_length(right) < 0.01 { right = SIMD3(1, 0, 0) }
         right = simd_normalize(right)
         let up = simd_cross(right, fwd)
-        let swingPhase: Float = swingTimer > 0 ? sin((0.25 - swingTimer) / 0.25 * Float.pi) : 0
-        let base = eye + fwd * (0.58 + swingPhase * 0.16) + right * 0.30
-            + up * (-0.27 - swingPhase * 0.13)
-        let toolPitch = pitch - 0.35 - swingPhase * 0.7
+
+        let swingPhase: Float = swingTimer > 0
+            ? sin((0.25 - swingTimer) / 0.25 * Float.pi) : 0
+        let equipPhase: Float = equipTimer > 0 ? equipTimer / 0.22 : 0
+        let recoilPhase: Float = recoilTimer > 0
+            ? sin(recoilTimer / 0.28 * Float.pi) : 0
+        let bobX = sin(bobPhase) * 0.012
+        let bobY = abs(cos(bobPhase)) * 0.014
+        // Base commune bas-droite, abaissée pendant l'équipement,
+        // reculée pendant le tir de roquette.
+        let base = eye + fwd * (0.60 - recoilPhase * 0.14)
+            + right * (0.31 + bobX - lookSway.x)
+            + up * (-0.28 + bobY + lookSway.y - equipPhase * 0.30)
+
+        // Boîte placée en coordonnées outil : x droite, y haut, z avant.
+        func part(_ x: Float, _ y: Float, _ z: Float,
+                  _ sx: Float, _ sy: Float, _ sz: Float,
+                  _ color: SIMD4<Float>, emissive: Float = 0,
+                  extraPitch: Float = 0, extraYaw: Float = 0) -> BoxInstance {
+            BoxInstance(center: base + right * x + up * y + fwd * z,
+                        size: SIMD3(sx, sy, sz),
+                        yaw: yaw + extraYaw, pitch: pitch + extraPitch,
+                        color: color, emissive: emissive)
+        }
+
+        let steel = SIMD4<Float>(0.46, 0.49, 0.54, 1)
+        let darkSteel = SIMD4<Float>(0.24, 0.26, 0.30, 1)
+        let wood = SIMD4<Float>(0.58, 0.40, 0.21, 1)
+        let darkWood = SIMD4<Float>(0.40, 0.27, 0.15, 1)
 
         switch currentKind {
         case .sledge:
+            // Manche incliné, poignée, tête massive à deux faces.
+            let arc = -swingPhase * 0.85
             return [
-                BoxInstance(center: base, size: SIMD3(0.055, 0.055, 0.52),
-                            yaw: yaw, pitch: toolPitch,
-                            color: SIMD4(0.55, 0.38, 0.20, 1), emissive: 0),
-                BoxInstance(center: base + fwd * 0.26 + up * 0.05,
-                            size: SIMD3(0.24, 0.13, 0.13),
-                            yaw: yaw, pitch: toolPitch,
-                            color: SIMD4(0.42, 0.45, 0.50, 1), emissive: 0)
+                part(0, -0.02, 0.10, 0.05, 0.05, 0.56, wood, extraPitch: -0.42 + arc),
+                part(0, -0.10, -0.10, 0.065, 0.065, 0.20, darkWood, extraPitch: -0.42 + arc),
+                part(0, 0.10 + swingPhase * 0.05, 0.34 + swingPhase * 0.10,
+                     0.27, 0.14, 0.14, steel, extraPitch: -0.42 + arc),
+                part(-0.12, 0.10 + swingPhase * 0.05, 0.34 + swingPhase * 0.10,
+                     0.05, 0.16, 0.16, darkSteel, extraPitch: -0.42 + arc),
+                part(0.12, 0.10 + swingPhase * 0.05, 0.34 + swingPhase * 0.10,
+                     0.05, 0.16, 0.16, darkSteel, extraPitch: -0.42 + arc)
             ]
         case .torch:
+            // Bouteille bleue, poignée, lance, buse ; flamme en couches
+            // quand on coupe, veilleuse sinon.
             var parts = [
-                BoxInstance(center: base, size: SIMD3(0.09, 0.09, 0.34),
-                            yaw: yaw, pitch: pitch,
-                            color: SIMD4(0.30, 0.32, 0.36, 1), emissive: 0)
+                part(-0.03, -0.10, -0.02, 0.11, 0.30, 0.11,
+                     SIMD4(0.18, 0.42, 0.72, 1)),
+                part(-0.03, 0.08, -0.02, 0.06, 0.08, 0.06, darkSteel),
+                part(0.02, 0.02, 0.16, 0.045, 0.045, 0.36, darkSteel,
+                     extraPitch: -0.10),
+                part(0.02, 0.04, 0.36, 0.07, 0.07, 0.09, steel,
+                     extraPitch: -0.10),
+                part(0.05, -0.08, 0.02, 0.05, 0.16, 0.05, darkWood,
+                     extraPitch: 0.25)
             ]
             if actionHeld {
-                parts.append(BoxInstance(center: base + fwd * 0.30,
-                                         size: SIMD3(0.13, 0.13, 0.30),
-                                         yaw: yaw, pitch: pitch,
-                                         color: SIMD4(1, 0.55, 0.12, 0.85), emissive: 1.6))
+                let flicker = 0.9 + 0.25 * sin(elapsed * 47)
+                parts.append(part(0.02, 0.05, 0.52, 0.10, 0.10, 0.30 * flicker,
+                                  SIMD4(1, 0.52, 0.10, 0.80), emissive: 1.8,
+                                  extraPitch: -0.10))
+                parts.append(part(0.02, 0.05, 0.46, 0.06, 0.06, 0.20 * flicker,
+                                  SIMD4(1, 0.85, 0.35, 0.90), emissive: 2.2,
+                                  extraPitch: -0.10))
+            } else {
+                parts.append(part(0.02, 0.05, 0.43, 0.035, 0.035, 0.07,
+                                  SIMD4(0.35, 0.65, 1, 0.9), emissive: 1.4,
+                                  extraPitch: -0.10))
             }
             return parts
         case .charge:
-            return [BoxInstance(center: base, size: SIMD3(0.20, 0.15, 0.20),
-                                yaw: yaw + 0.4, pitch: toolPitch,
-                                color: SIMD4(0.85, 0.18, 0.14, 1), emissive: 0.35)]
+            // Pain d'explosif sanglé, écran minuteur clignotant, antenne.
+            let toss = swingPhase * 0.10
+            let blink: Float = sin(elapsed * 6) > 0 ? 1.6 : 0.3
+            return [
+                part(0, toss, 0.08, 0.22, 0.16, 0.22,
+                     SIMD4(0.85, 0.18, 0.14, 1), extraPitch: -0.25, extraYaw: 0.4),
+                part(0, toss, 0.08, 0.24, 0.05, 0.24, darkSteel,
+                     extraPitch: -0.25, extraYaw: 0.4),
+                part(0.03, 0.07 + toss, 0.16, 0.11, 0.06, 0.03,
+                     SIMD4(0.15, 0.95, 0.45, 1), emissive: blink,
+                     extraPitch: -0.25, extraYaw: 0.4),
+                part(-0.07, 0.16 + toss, 0.02, 0.02, 0.18, 0.02, darkSteel,
+                     extraPitch: 0.3),
+                part(-0.07, 0.26 + toss, -0.01, 0.045, 0.045, 0.045,
+                     SIMD4(1, 0.2, 0.15, 1), emissive: blink)
+            ]
         case .rocket:
-            let tubeBase = eye + fwd * 0.62 + right * 0.34 + up * (-0.20)
-            return [BoxInstance(center: tubeBase, size: SIMD3(0.15, 0.15, 0.85),
-                                yaw: yaw, pitch: pitch,
-                                color: SIMD4(0.32, 0.42, 0.28, 1), emissive: 0)]
+            // Tube épaule : bouche, anneaux, viseur, poignée, ogive.
+            return [
+                part(0.03, 0.02, 0.18, 0.16, 0.16, 0.92,
+                     SIMD4(0.32, 0.44, 0.28, 1)),
+                part(0.03, 0.02, 0.62, 0.20, 0.20, 0.10, darkSteel),
+                part(0.03, 0.02, -0.24, 0.19, 0.19, 0.12,
+                     SIMD4(0.26, 0.36, 0.23, 1)),
+                part(0.03, 0.02, 0.70, 0.11, 0.11, 0.16,
+                     SIMD4(0.85, 0.25, 0.18, 1), emissive: 0.25),
+                part(-0.05, 0.14, 0.30, 0.04, 0.10, 0.16, darkSteel),
+                part(-0.05, 0.20, 0.38, 0.03, 0.05, 0.03,
+                     SIMD4(1, 0.3, 0.2, 1), emissive: 0.9),
+                part(0.03, -0.14, 0.05, 0.055, 0.17, 0.055, darkWood,
+                     extraPitch: 0.2),
+                part(0.03, -0.13, 0.42, 0.05, 0.14, 0.05, darkWood,
+                     extraPitch: 0.15)
+            ]
         case .matConcrete, .matWood, .matBrick, .matGlass:
+            // Cube matériau tenu en main, arêtes soulignées, petit
+            // rebond à la pose.
             let material = currentKind.material ?? Mat.concrete
-            return [BoxInstance(center: base, size: SIMD3(0.23, 0.23, 0.23),
-                                yaw: yaw + 0.6, pitch: toolPitch,
-                                color: Mat.color(material), emissive: 0.05)]
+            let c = Mat.color(material)
+            let lift = swingPhase * 0.05
+            var parts = [
+                part(0, lift, 0.10, 0.24, 0.24, 0.24, c, emissive: 0.05,
+                     extraPitch: -0.3, extraYaw: 0.55)
+            ]
+            // Liseré supérieur plus clair pour lire la forme.
+            var light = c
+            light.x = min(1, light.x * 1.25 + 0.08)
+            light.y = min(1, light.y * 1.25 + 0.08)
+            light.z = min(1, light.z * 1.25 + 0.08)
+            parts.append(part(0, 0.115 + lift, 0.10, 0.25, 0.03, 0.25,
+                              light, emissive: 0.08,
+                              extraPitch: -0.3, extraYaw: 0.55))
+            if currentKind == .matBrick {
+                parts.append(part(0, lift, 0.10, 0.25, 0.035, 0.25,
+                                  SIMD4(0.92, 0.88, 0.82, 1),
+                                  extraPitch: -0.3, extraYaw: 0.55))
+            }
+            return parts
         }
     }
+
 }

@@ -41,6 +41,11 @@ enum Mat {
     static let yellow: UInt8 = 33
     static let stone: UInt8 = 34
     static let hedge: UInt8 = 35
+    /// Gravats posés au sol après destruction/effondrement. Solide,
+    /// facile à dégager à la masse, jamais inflammable.
+    static let rubble: UInt8 = 36
+    /// Cendre laissée par le feu quand le voxel brûlé était soutenu.
+    static let ash: UInt8 = 37
 
     /// Solide pour les collisions et la connectivité structurelle.
     /// L'eau et le feu se traversent.
@@ -63,7 +68,8 @@ enum Mat {
         switch m {
         case air, water, fire:
             return 0
-        case grass, dirt, leaves, glass, carpet, fabric, sand, hedge, books:
+        case grass, dirt, leaves, glass, carpet, fabric, sand, hedge, books,
+             rubble, ash:
             return 1
         case wood, woodDark, plaster, trunk, terracotta, roof, white, red, blue, yellow:
             return 2
@@ -117,6 +123,8 @@ enum Mat {
         case yellow: return SIMD4(0.95, 0.80, 0.22, 1)
         case stone: return SIMD4(0.52, 0.52, 0.55, 1)
         case hedge: return SIMD4(0.16, 0.42, 0.20, 1)
+        case rubble: return SIMD4(0.48, 0.42, 0.36, 1)
+        case ash: return SIMD4(0.30, 0.29, 0.28, 1)
         default: return SIMD4(1, 0, 1, 1)
         }
     }
@@ -134,6 +142,23 @@ struct CameraUnit {
     var baseYaw: Float         // radians, 0 = regarde vers -Z
     var phase: Float
     var alive: Bool = true
+}
+
+/// Morceau de débris dynamique : tombe, rebondit, puis se convertit en
+/// gravats voxel persistants dans la grille à l'atterrissage. Il ne
+/// disparaît jamais en simple particule.
+struct RubbleChunk {
+    var pos: SIMD3<Float>        // mètres, centre du morceau
+    var vel: SIMD3<Float>        // m/s
+    var material: UInt8          // matériau d'origine (couleur + dépôt)
+    var size: Float              // mètres, côté du cube rendu
+    var voxelCount: Int          // voxels de gravats déposés à l'arrivée
+    var yaw: Float = 0
+    var pitch: Float = 0
+    var spinYaw: Float = 0       // rad/s
+    var spinPitch: Float = 0     // rad/s
+    var bounces: Int = 0
+    var age: Float = 0
 }
 
 struct Particle {

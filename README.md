@@ -17,7 +17,7 @@ la musique et l'icône sont générés par le code.
 - **Destruction voxel fine** : le monde est une grille de voxels de
   0,1 m ; presque tout peut être cassé, creusé ou soufflé.
 - **Feu** : les matériaux inflammables prennent feu et la flamme se propage.
-- **Effondrements** : ce qui n'est plus soutenu tombe, avec débris.
+- **Effondrements et gravats** : ce qui n'est plus soutenu tombe ; les morceaux rebondissent puis restent en tas de gravats au sol (dégageables à la masse), au lieu de disparaître.
 - **Caméras et alarmes** : se faire repérer déclenche l'alarme ; pas
   d'ennemis, juste le chrono et la discrétion.
 - **Audio 100 % procédural** : casse, explosion, roquette, torche, alarme

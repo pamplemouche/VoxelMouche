@@ -84,6 +84,8 @@ float3 materialColor(uint m) {
         case 33: return float3(0.95, 0.80, 0.22); // yellow
         case 34: return float3(0.52, 0.52, 0.55); // stone
         case 35: return float3(0.16, 0.42, 0.20); // hedge
+        case 36: return float3(0.48, 0.42, 0.36); // rubble (gravats)
+        case 37: return float3(0.30, 0.29, 0.28); // ash (cendre)
         default: return float3(1.0, 0.0, 1.0);
     }
 }
