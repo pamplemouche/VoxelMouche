@@ -2258,9 +2258,14 @@ final class World {
         perimeterWalls(379, 393, 149, 166, 70, 71, Mat.woodDark)
         // Cloison gym / bibliothèque aux deux niveaux.
         fill(364, 365, 7, 36, 98, 176, Mat.plaster)
-        fill(364, 365, 7, 26, 132, 140, Mat.air)
+        fill(364, 365, 7, 28, 132, 140, Mat.air)
         fill(364, 365, 39, 66, 98, 176, Mat.plaster)
-        fill(364, 365, 39, 58, 132, 140, Mat.air)
+        fill(364, 365, 39, 60, 132, 140, Mat.air)
+        // L'escalier nord traverse la cloison : cage ouverte dans la
+        // cloison aux deux niveaux, sinon le mur tombe en pleine
+        // volée et l'étage est inaccessible à pied.
+        fill(364, 365, 7, 36, 98, 111, Mat.air)
+        fill(364, 365, 39, 60, 98, 111, Mat.air)
         // Fenêtres et porte sud vers le jardin.
         windowZ(340, 355, 15, 29, 177, 178)
         windowZ(372, 390, 15, 29, 177, 178)
@@ -2269,11 +2274,11 @@ final class World {
         windowZ(372, 390, 47, 61, 96, 97)
         windowX(120, 140, 15, 29, 397, 398)
         windowX(120, 140, 47, 61, 397, 398)
-        fill(378, 386, 7, 26, 177, 178, Mat.air)
-        fill(377, 377, 7, 27, 177, 178, Mat.woodDark)
-        fill(387, 387, 7, 27, 177, 178, Mat.woodDark)
-        fill(377, 387, 27, 27, 177, 178, Mat.woodDark)
-        fill(376, 388, 5, 5, 179, 182, Mat.pavement)
+        fill(378, 386, 7, 28, 177, 178, Mat.air)
+        fill(377, 377, 7, 29, 177, 178, Mat.woodDark)
+        fill(387, 387, 7, 29, 177, 178, Mat.woodDark)
+        fill(377, 387, 29, 29, 177, 178, Mat.woodDark)
+        fill(376, 388, 5, 6, 179, 182, Mat.pavement)
         fill(356, 390, 4, 4, 183, 272, Mat.pavement)
         fill(356, 390, 5, 11, 258, 261, Mat.air)
         fill(352, 355, 5, 15, 257, 262, Mat.brick)
@@ -2289,7 +2294,8 @@ final class World {
         windowZ(324, 329, 14, 24, 164, 165)
         windowZ(324, 329, 14, 24, 175, 176)
         fill(310, 324, 7, 30, 164, 178, Mat.air)
-        fill(320, 334, 7, 26, 166, 174, Mat.air)
+        fill(320, 334, 7, 28, 166, 174, Mat.air)
+        fill(324, 326, 7, 28, 166, 174, Mat.air)   // mur est de la villa
         // Escalier intérieur le long du mur nord, garde-corps trémie.
         stairsX(340, 100, 7)
         fill(338, 386, 39, 47, 112, 113, Mat.woodDark)
@@ -2299,7 +2305,7 @@ final class World {
             railX += 4
         }
         // Gym (ouest) : tapis, tapis de course, banc de musculation.
-        fill(336, 360, 7, 7, 118, 140, Mat.fabric)
+        fill(336, 360, 6, 6, 118, 140, Mat.fabric)
         fill(334, 340, 7, 9, 146, 160, Mat.black)
         fill(334, 340, 10, 16, 146, 147, Mat.black)
         fill(354, 362, 7, 10, 148, 152, Mat.metal)
@@ -2315,7 +2321,7 @@ final class World {
         fill(370, 372, 12, 16, 108, 110, Mat.emerald)
         putRaw(371, 17, 109, Mat.gold)
         bookshelfX(124, 152, 7, 394)
-        fill(372, 390, 7, 7, 124, 156, Mat.carpet)
+        fill(372, 390, 6, 6, 124, 156, Mat.carpet)
         sofaX(374, 390, 160, 168, 7, false, Mat.fabric)
         table(378, 386, 146, 152, 8, 13, Mat.wood)
         chair(380, 140, 8, 0, Mat.wood)
@@ -2325,16 +2331,20 @@ final class World {
         alarmPanelZ(372, 16, 176)
         fill(334, 336, 32, 34, 98, 99, Mat.cameraDark)
         // Étage : sauna et bain à l'ouest, chambre à l'est.
-        fill(336, 358, 39, 60, 120, 121, Mat.wood)
-        fill(336, 358, 39, 60, 145, 146, Mat.wood)
+        fill(336, 355, 39, 60, 120, 121, Mat.wood)
+        fill(336, 355, 39, 60, 145, 146, Mat.wood)
         fill(336, 337, 39, 60, 120, 146, Mat.wood)
-        fill(357, 358, 39, 60, 120, 146, Mat.wood)
-        fill(357, 358, 39, 58, 130, 138, Mat.glass)
-        fill(339, 355, 39, 44, 123, 128, Mat.woodDark)
-        fill(339, 355, 45, 49, 123, 128, Mat.wood)
+        // Mur est à x354-355 : couloir de 8 voxels entre le sauna et
+        // la cloison (à 357-358 il n'en restait que 5, infranchissable,
+        // et toute la zone bain au sud était coupée).
+        fill(354, 355, 39, 60, 120, 146, Mat.wood)
+        fill(354, 355, 39, 58, 130, 138, Mat.glass)
+        fill(354, 355, 39, 60, 131, 137, Mat.air)   // porte du sauna
+        fill(339, 351, 39, 44, 123, 128, Mat.woodDark)
+        fill(339, 351, 45, 49, 123, 128, Mat.wood)
         fill(336, 352, 39, 45, 154, 172, Mat.white)
         fill(338, 350, 44, 45, 156, 170, Mat.water)
-        plant(356, 166, 39)
+        plant(334, 148, 39)   // hors du passage le long du bain
         bed(372, 120, 39, Mat.blue)
         wardrobeZ(368, 384, 39, 170, 4, 22)
         table(386, 394, 148, 154, 39, 45, Mat.wood)
@@ -2406,13 +2416,13 @@ final class World {
         fill(290, 292, 4, 5, 426, 468, Mat.stone)
         fill(200, 288, 2, 3, 430, 464, Mat.poolTile)
         fill(200, 288, 4, 4, 430, 464, Mat.water)
-        fill(240, 248, 6, 6, 424, 470, Mat.wood)
-        fill(240, 241, 4, 5, 430, 431, Mat.woodDark)
-        fill(247, 248, 4, 5, 430, 431, Mat.woodDark)
-        fill(240, 241, 4, 5, 462, 463, Mat.woodDark)
-        fill(247, 248, 4, 5, 462, 463, Mat.woodDark)
-        fill(240, 240, 7, 10, 426, 468, Mat.woodDark)
-        fill(248, 248, 7, 10, 426, 468, Mat.woodDark)
+        fill(239, 249, 6, 6, 424, 470, Mat.wood)
+        fill(239, 240, 4, 5, 430, 431, Mat.woodDark)
+        fill(248, 249, 4, 5, 430, 431, Mat.woodDark)
+        fill(239, 240, 4, 5, 462, 463, Mat.woodDark)
+        fill(248, 249, 4, 5, 462, 463, Mat.woodDark)
+        fill(239, 239, 7, 10, 426, 468, Mat.woodDark)
+        fill(249, 249, 7, 10, 426, 468, Mat.woodDark)
         sphere(206, 8, 436, 4, Mat.leaves)
         sphere(282, 8, 458, 4, Mat.leaves)
         sphere(282, 8, 436, 4, Mat.leaves)
@@ -2453,10 +2463,10 @@ final class World {
         windowZ(210, 235, 14, 28, 340, 341)
         windowX(360, 385, 14, 28, 295, 296)
         windowX(360, 385, 14, 28, 196, 197)
-        fill(244, 252, 7, 26, 340, 341, Mat.air)
-        fill(244, 252, 7, 26, 403, 404, Mat.air)
-        fill(242, 254, 5, 5, 336, 339, Mat.pavement)
-        fill(242, 254, 5, 5, 405, 408, Mat.pavement)
+        fill(244, 252, 7, 28, 340, 341, Mat.air)
+        fill(244, 252, 7, 28, 403, 404, Mat.air)
+        fill(242, 254, 5, 6, 336, 339, Mat.pavement)
+        fill(242, 254, 5, 6, 405, 408, Mat.pavement)
         // Bar (caisse du butin sur le comptoir), tabourets, canapé.
         fill(230, 262, 7, 13, 368, 374, Mat.wood)
         fill(229, 263, 14, 14, 367, 375, Mat.marble)
@@ -2465,16 +2475,20 @@ final class World {
         chair(234, 378, 7, 1, Mat.wood)
         chair(242, 378, 7, 1, Mat.wood)
         chair(250, 378, 7, 1, Mat.wood)
-        sofaX(206, 232, 348, 356, 7, true, Mat.fabric)
-        table(212, 224, 362, 368, 7, 12, Mat.wood)
+        // Salon ouest décalé vers le mur : couloir libre entre le
+        // canapé/la table et le bar, sinon la moitié sud du pool
+        // house (et sa porte sud) est coupée du nord par le mobilier.
+        sofaX(202, 228, 348, 356, 7, true, Mat.fabric)
+        table(206, 218, 360, 366, 7, 12, Mat.wood)
         plant(202, 390, 7)
-        crate(202, 7, 348, 6)
+        crate(202, 7, 376, 6)
         // Sauna en bois à l'est.
         fill(268, 292, 7, 28, 348, 349, Mat.wood)
         fill(268, 292, 7, 28, 371, 372, Mat.wood)
         fill(268, 269, 7, 28, 348, 372, Mat.wood)
         fill(291, 292, 7, 28, 348, 372, Mat.wood)
         fill(268, 269, 7, 26, 358, 366, Mat.glass)
+        fill(268, 269, 7, 28, 359, 365, Mat.air)   // porte du sauna
         fill(272, 289, 7, 12, 352, 357, Mat.woodDark)
         fill(272, 289, 13, 17, 352, 357, Mat.wood)
         alarmPanelZ(256, 16, 342)
@@ -2510,7 +2524,8 @@ final class World {
         fill(356, 358, 7, 30, 407, 408, Mat.woodDark)
         fill(316, 317, 7, 30, 370, 372, Mat.woodDark)
         fill(399, 400, 7, 30, 370, 372, Mat.woodDark)
-        fill(316, 316, 7, 26, 362, 370, Mat.air)
+        fill(316, 316, 7, 28, 362, 370, Mat.air)
+        fill(310, 315, 5, 6, 360, 372, Mat.pavement)   // seuil
         // Toit vitré sur poutres.
         perimeterWalls(316, 400, 336, 408, 29, 30, Mat.woodDark)
         var beamX = 324
@@ -2582,20 +2597,25 @@ final class World {
         fill(612, 614, 93, 93, 106, 108, Mat.black)
         // Cloisons et escalier.
         fill(580, 581, 7, 36, 58, 164, Mat.plaster)
-        fill(580, 581, 7, 26, 104, 112, Mat.air)
+        fill(580, 581, 7, 28, 104, 112, Mat.air)
         fill(502, 578, 7, 36, 110, 111, Mat.plaster)
-        fill(536, 544, 7, 26, 110, 111, Mat.air)
+        fill(536, 544, 7, 28, 110, 111, Mat.air)
         fill(580, 581, 39, 64, 58, 164, Mat.plaster)
-        fill(580, 581, 39, 58, 104, 112, Mat.air)
+        fill(580, 581, 39, 60, 104, 112, Mat.air)
         stairsX(590, 150, 7)
         fill(588, 640, 39, 47, 162, 163, Mat.woodDark)
-        // Porte ouest et porche.
-        fill(500, 501, 7, 26, 104, 112, Mat.air)
+        // Porte ouest et porche. La porte est décalée au nord de la
+        // cloison intérieure (z110-111) : centrée dessus, il ne
+        // restait qu'un slot de 0,6 m pile, infranchissable.
+        fill(500, 501, 7, 28, 100, 108, Mat.air)
+        fill(500, 501, 7, 29, 99, 99, Mat.woodDark)
+        fill(500, 501, 7, 29, 109, 109, Mat.woodDark)
+        fill(500, 501, 29, 29, 99, 109, Mat.woodDark)
         fill(492, 499, 5, 6, 100, 116, Mat.pavement)
-        fill(492, 493, 7, 28, 100, 101, Mat.woodDark)
+        fill(492, 493, 7, 28, 96, 97, Mat.woodDark)
         fill(492, 493, 7, 28, 114, 115, Mat.woodDark)
         fill(490, 502, 29, 30, 98, 118, Mat.roof)
-        alarmPanelX(502, 16, 116)
+        alarmPanelX(502, 16, 94)
         // Fenêtres.
         windowX(70, 86, 15, 29, 500, 501)
         windowX(126, 142, 15, 29, 500, 501)
@@ -2614,9 +2634,9 @@ final class World {
         fill(502, 503, 14, 27, 68, 86, Mat.black)
         table(528, 552, 124, 134, 7, 13, Mat.wood)
         chair(534, 118, 7, 0, Mat.wood)
-        chair(544, 118, 7, 0, Mat.wood)
+        chair(547, 118, 7, 0, Mat.wood)
         chair(534, 138, 7, 1, Mat.wood)
-        chair(544, 138, 7, 1, Mat.wood)
+        chair(547, 138, 7, 1, Mat.wood)
         bookshelfZ(512, 536, 7, 158)
         plant(566, 152, 7)
         fill(600, 656, 7, 13, 58, 64, Mat.wood)
@@ -2644,12 +2664,15 @@ final class World {
         fill(500, 501, 7, 32, 182, 232, Mat.wallWhite)
         fill(583, 584, 7, 32, 182, 232, Mat.wallWhite)
         flatRoof(496, 588, 178, 236, 33, Mat.concrete, Mat.brick)
-        fill(500, 501, 7, 26, 196, 220, Mat.air)
-        fill(500, 501, 27, 28, 196, 220, Mat.woodDark)
+        fill(500, 501, 7, 28, 196, 220, Mat.air)
+        fill(494, 499, 5, 6, 194, 222, Mat.pavement)   // seuil
+        fill(500, 501, 29, 30, 196, 220, Mat.woodDark)
         windowZ(520, 545, 18, 28, 231, 232)
-        carZ(528, 186, Mat.red)
+        // Voiture le long de x : en long (z), elle coupait le garage
+        // en deux moitiés sans passage aux extrémités.
+        carX(518, 198, Mat.red)
         fill(556, 580, 7, 20, 184, 186, Mat.woodDark)
-        crate(560, 7, 214, 7)
+        crate(566, 7, 214, 7)
         fill(504, 509, 7, 9, 222, 227, Mat.black)
         fill(504, 509, 10, 12, 222, 227, Mat.black)
     }
@@ -2686,9 +2709,9 @@ final class World {
         flatRoof(490, 662, 230, 352, 66, Mat.concrete, Mat.concrete)
         fill(520, 580, 68, 68, 260, 300, Mat.blue)
         fill(576, 577, 7, 36, 238, 344, Mat.plaster)
-        fill(576, 577, 7, 26, 284, 292, Mat.air)
+        fill(576, 577, 7, 28, 284, 292, Mat.air)
         fill(576, 577, 39, 64, 238, 344, Mat.plaster)
-        fill(576, 577, 39, 58, 284, 292, Mat.air)
+        fill(576, 577, 39, 60, 284, 292, Mat.air)
         stairsX(590, 320, 7)
         // Baies vitrées et portes.
         windowZ(510, 560, 9, 32, 345, 346)
@@ -2698,8 +2721,10 @@ final class World {
         windowZ(585, 630, 44, 61, 345, 346)
         windowZ(520, 560, 44, 61, 236, 237)
         windowX(260, 295, 44, 61, 496, 497)
-        fill(496, 497, 7, 26, 242, 250, Mat.air)
-        fill(496, 497, 7, 26, 300, 308, Mat.air)
+        fill(496, 497, 7, 28, 242, 250, Mat.air)
+        fill(496, 497, 7, 28, 300, 308, Mat.air)
+        fill(490, 495, 5, 6, 240, 252, Mat.pavement)   // seuils
+        fill(490, 495, 5, 6, 298, 310, Mat.pavement)
         alarmPanelX(498, 16, 254)
         fill(494, 496, 32, 34, 238, 239, Mat.cameraDark)
         // Séjour, cuisine, bureau (console du butin sur le bureau).
@@ -2803,7 +2828,8 @@ final class World {
         fill(636, 637, 7, 26, 448, 478, Mat.wood)
         fill(695, 696, 7, 26, 448, 478, Mat.wood)
         flatRoof(632, 700, 444, 482, 27, Mat.roof, Mat.roof)
-        fill(636, 637, 7, 24, 460, 468, Mat.air)
+        fill(636, 637, 7, 28, 460, 468, Mat.air)
+        fill(630, 635, 5, 6, 458, 470, Mat.concrete)   // seuil
         windowZ(656, 676, 14, 22, 477, 478)
         crate(646, 7, 456, 7)
         crate(660, 7, 456, 6)
@@ -2849,15 +2875,15 @@ final class World {
         perimeterWalls(16, 56, 80, 122, 37, 38, Mat.brick)
         fill(20, 30, 37, 37, 86, 96, Mat.blue)             // panneau solaire
         // Ouverture côté rue (sud) + linteau + seuil en pente douce.
-        fill(24, 48, 7, 28, 119, 120, Mat.air)
-        fill(24, 48, 29, 30, 119, 120, Mat.woodDark)
-        fill(24, 48, 5, 5, 121, 123, Mat.pavement)
+        fill(24, 48, 7, 30, 119, 120, Mat.air)
+        fill(24, 48, 31, 31, 119, 120, Mat.woodDark)
+        fill(24, 48, 5, 6, 121, 123, Mat.pavement)
         // Porte battante relevée, visible sous le plafond.
         fill(24, 48, 31, 31, 112, 118, Mat.metal)
         // Fenêtre ouest et porte vers la cuisine (mur est partagé).
         windowX(92, 104, 18, 28, 18, 19)
-        fill(53, 56, 7, 26, 96, 103, Mat.air)
-        fill(53, 56, 27, 27, 96, 103, Mat.woodDark)
+        fill(53, 56, 7, 28, 96, 103, Mat.air)
+        fill(53, 56, 29, 29, 96, 103, Mat.woodDark)
         alarmPanelX(52, 16, 92)
 
         // ---- Voiture rouge (nez vers la rue, au sud) ----
@@ -2903,14 +2929,17 @@ final class World {
         fill(23, 28, 16, 20, 84, 86, Mat.books)
         fill(30, 35, 16, 20, 84, 86, Mat.wood)
         fill(37, 42, 16, 20, 84, 86, Mat.metal)
-        // Pneus empilés, vélo approximatif, tondeuse.
-        fill(20, 25, 7, 9, 108, 113, Mat.black)
-        fill(20, 25, 10, 12, 108, 113, Mat.black)
-        fill(21, 24, 13, 13, 109, 112, Mat.metal)
-        fill(20, 21, 7, 13, 98, 104, Mat.blue)
-        fill(20, 21, 14, 14, 98, 104, Mat.black)
-        fill(47, 52, 7, 11, 110, 116, Mat.red)
-        fill(49, 50, 12, 18, 115, 116, Mat.black)
+        // Pneus, vélo, tondeuse rangés côté ouest : le couloir est
+        // (x48-52) reste libre de l'ouverture rue à la porte cuisine
+        // et à l'établi. Avant, la tondeuse fermait ce couloir au sud
+        // et l'établi au nord : l'intérieur du garage était isolé.
+        fill(20, 25, 7, 9, 100, 105, Mat.black)
+        fill(20, 25, 10, 12, 100, 105, Mat.black)
+        fill(21, 24, 13, 13, 101, 104, Mat.metal)
+        fill(20, 21, 7, 13, 90, 95, Mat.blue)
+        fill(20, 21, 14, 14, 90, 95, Mat.black)
+        fill(19, 24, 7, 11, 112, 117, Mat.red)
+        fill(21, 22, 12, 18, 116, 117, Mat.black)
         // Congélateur et chauffe-eau.
         fill(48, 52, 7, 18, 84, 85, Mat.white)
         fill(20, 24, 7, 26, 84, 88, Mat.metal)
@@ -2985,27 +3014,29 @@ final class World {
         fill(182, 183, 7, 36, 42, 71, Mat.concrete)
         fill(152, 183, 7, 36, 42, 43, Mat.concrete)
 
-        // Portes intérieures (ouvertures 0,8 x 2,0 m).
+        // Portes intérieures (ouvertures 0,8 x 2,2 m : le step-assist
+        // soulève le joueur de 0,55 m, un linteau à 2,0 m le bloquerait
+        // dès qu'un seuil ou un tapis borde la porte).
         // Rez-de-chaussée.
-        fill(100, 101, 7, 26, 60, 67, Mat.air)             // hall -> salon
-        fill(100, 101, 7, 26, 96, 103, Mat.air)            // hall -> cuisine
-        fill(140, 141, 7, 26, 52, 59, Mat.air)             // hall -> antichambre
-        fill(140, 141, 7, 26, 96, 103, Mat.air)            // hall -> salle à manger
-        fill(76, 83, 7, 26, 83, 84, Mat.air)               // salon <-> cuisine
-        fill(143, 150, 7, 26, 83, 84, Mat.air)             // antichambre <-> salle à manger
+        fill(100, 101, 7, 28, 60, 67, Mat.air)             // hall -> salon
+        fill(100, 101, 7, 28, 96, 103, Mat.air)            // hall -> cuisine
+        fill(140, 141, 7, 28, 52, 59, Mat.air)             // hall -> antichambre
+        fill(140, 141, 7, 28, 96, 103, Mat.air)            // hall -> salle à manger
+        fill(76, 83, 7, 28, 83, 84, Mat.air)               // salon <-> cuisine
+        fill(143, 150, 7, 28, 83, 84, Mat.air)             // antichambre <-> salle à manger
         // Étage.
-        fill(100, 101, 39, 58, 60, 67, Mat.air)            // couloir -> chambre 1
-        fill(100, 101, 39, 58, 96, 103, Mat.air)           // couloir -> chambre 2
-        fill(140, 141, 39, 58, 52, 59, Mat.air)            // couloir -> salle de bain
-        fill(140, 141, 39, 58, 96, 103, Mat.air)           // couloir -> bureau
-        fill(76, 83, 39, 58, 83, 84, Mat.air)              // chambre 1 <-> chambre 2
-        fill(143, 150, 39, 58, 83, 84, Mat.air)            // salle de bain <-> bureau
+        fill(100, 101, 39, 60, 60, 67, Mat.air)            // couloir -> chambre 1
+        fill(100, 101, 39, 60, 96, 103, Mat.air)           // couloir -> chambre 2
+        fill(140, 141, 39, 60, 52, 59, Mat.air)            // couloir -> salle de bain
+        fill(140, 141, 39, 60, 96, 103, Mat.air)           // couloir -> bureau
+        fill(76, 83, 39, 60, 83, 84, Mat.air)              // chambre 1 <-> chambre 2
+        fill(143, 150, 39, 60, 83, 84, Mat.air)            // salle de bain <-> bureau
 
         // Porte du coffre (mur ouest de la salle, x156-157, z52-59).
-        fill(156, 157, 7, 26, 52, 59, Mat.air)
-        fill(156, 157, 27, 27, 52, 59, Mat.metal)
+        fill(156, 157, 7, 28, 52, 59, Mat.air)
+        fill(156, 157, 29, 29, 52, 59, Mat.metal)
         if vaultClosed {
-            fill(156, 157, 7, 26, 52, 59, Mat.metal)
+            fill(156, 157, 7, 28, 52, 59, Mat.metal)
             fill(155, 155, 14, 19, 54, 57, Mat.black)      // volant du coffre
             putRaw(155, 16, 55, Mat.gold)
             putRaw(155, 17, 56, Mat.gold)
@@ -3015,11 +3046,11 @@ final class World {
             fill(165, 166, 14, 19, 46, 46, Mat.black)
         }
 
-        // Porte d'entrée sud (0,8 x 2,0 m) + battant ouvert dans le hall.
-        fill(117, 124, 7, 26, 119, 120, Mat.air)
-        fill(116, 116, 7, 27, 119, 120, Mat.woodDark)
-        fill(125, 125, 7, 27, 119, 120, Mat.woodDark)
-        fill(116, 125, 27, 27, 119, 120, Mat.woodDark)
+        // Porte d'entrée sud (0,8 x 2,2 m) + battant ouvert dans le hall.
+        fill(117, 124, 7, 28, 119, 120, Mat.air)
+        fill(116, 116, 7, 29, 119, 120, Mat.woodDark)
+        fill(125, 125, 7, 29, 119, 120, Mat.woodDark)
+        fill(116, 125, 29, 29, 119, 120, Mat.woodDark)
         fill(108, 115, 7, 26, 118, 118, Mat.woodDark)
         fill(109, 114, 16, 23, 118, 118, Mat.glass)
         putRaw(114, 15, 117, Mat.gold)
@@ -3032,10 +3063,10 @@ final class World {
         fill(127, 128, 7, 29, 124, 125, Mat.plaster)
 
         // Porte-fenêtre du bureau vers le balcon.
-        fill(158, 165, 39, 58, 119, 120, Mat.air)
-        fill(157, 157, 39, 59, 119, 120, Mat.woodDark)
-        fill(166, 166, 39, 59, 119, 120, Mat.woodDark)
-        fill(157, 166, 59, 59, 119, 120, Mat.woodDark)
+        fill(158, 165, 39, 60, 119, 120, Mat.air)
+        fill(157, 157, 39, 61, 119, 120, Mat.woodDark)
+        fill(166, 166, 39, 61, 119, 120, Mat.woodDark)
+        fill(157, 166, 61, 61, 119, 120, Mat.woodDark)
         fill(167, 174, 39, 58, 118, 118, Mat.glass)
         fill(167, 174, 39, 58, 118, 118, Mat.woodDark)
         fill(168, 173, 41, 56, 118, 118, Mat.glass)
@@ -3135,11 +3166,11 @@ final class World {
         fill(142, 155, 6, 6, 42, 82, Mat.marble)          // antichambre + WC
         fill(158, 181, 6, 6, 44, 69, Mat.concrete)         // salle du coffre
         fill(102, 139, 6, 6, 42, 118, Mat.marble)          // hall
-        fill(64, 94, 7, 7, 48, 76, Mat.carpet)             // tapis salon
-        fill(148, 176, 7, 7, 90, 110, Mat.carpet)          // tapis salle à manger
-        fill(104, 115, 7, 7, 88, 117, Mat.carpet)          // couloir hall ouest
-        fill(128, 138, 7, 7, 88, 117, Mat.carpet)          // couloir hall est
-        fill(110, 133, 7, 7, 44, 60, Mat.carpet)           // hall nord
+        fill(64, 94, 6, 6, 48, 76, Mat.carpet)             // tapis salon
+        fill(148, 176, 6, 6, 90, 110, Mat.carpet)          // tapis salle à manger
+        fill(104, 115, 6, 6, 88, 117, Mat.carpet)          // couloir hall ouest
+        fill(128, 138, 6, 6, 88, 117, Mat.carpet)          // couloir hall est
+        fill(110, 133, 6, 6, 44, 60, Mat.carpet)           // hall nord
 
         buildSalon()
         buildKitchen()
@@ -3191,9 +3222,13 @@ final class World {
 
     private func buildKitchen() {
         // Cuisine sud-ouest x57-99, z85-118. Plans de travail marbre.
-        // Meubles bas + plan marbre le long des murs ouest et sud.
-        fill(57, 63, 7, 13, 85, 118, Mat.wood)
-        fill(57, 64, 14, 14, 85, 118, Mat.marble)
+        // Meubles bas + plan marbre le long des murs ouest et sud,
+        // coupés devant la porte du garage (z96-103) : le plan
+        // continu bouchait complètement cette porte.
+        fill(57, 63, 7, 13, 85, 95, Mat.wood)
+        fill(57, 63, 7, 13, 104, 118, Mat.wood)
+        fill(57, 64, 14, 14, 85, 95, Mat.marble)
+        fill(57, 64, 14, 14, 104, 118, Mat.marble)
         fill(64, 99, 7, 13, 112, 118, Mat.wood)
         fill(64, 99, 14, 14, 111, 118, Mat.marble)
         // Évier, plaque de cuisson, four.
@@ -3202,7 +3237,8 @@ final class World {
         fill(72, 79, 14, 14, 113, 117, Mat.black)
         fill(72, 79, 8, 12, 112, 112, Mat.black)
         // Meubles hauts + hotte.
-        fill(57, 61, 22, 32, 86, 110, Mat.wood)
+        fill(57, 61, 22, 32, 86, 95, Mat.wood)
+        fill(57, 61, 22, 32, 104, 110, Mat.wood)
         fill(70, 82, 24, 32, 114, 118, Mat.metal)
         // Frigo américain inox près de la porte du garage.
         fill(90, 98, 7, 27, 85, 92, Mat.metal)
@@ -3220,10 +3256,9 @@ final class World {
         // Tabourets de l'îlot, côté sud.
         chair(74, 104, 7, 1, Mat.wood)
         chair(82, 104, 7, 1, Mat.wood)
-        chair(90, 104, 7, 1, Mat.wood)
         // Pots d'herbes aromatiques sur le plan de travail ouest.
-        fill(58, 60, 15, 17, 100, 102, Mat.emerald)
-        fill(58, 60, 15, 16, 104, 106, Mat.leaves)
+        fill(58, 60, 15, 17, 90, 92, Mat.emerald)
+        fill(58, 60, 15, 16, 106, 108, Mat.leaves)
         paintingZ(88, 96, 18, 26, 118, Mat.emerald)
         // Suspensions au-dessus de l'îlot.
         fill(76, 76, 28, 36, 97, 97, Mat.black)
@@ -3246,9 +3281,9 @@ final class World {
         chair(146, 97, 8, 2, Mat.wood)
         chair(177, 97, 8, 3, Mat.wood)
         // Buffet + vaisselier au mur est, grand tableau au nord.
-        fill(178, 183, 7, 15, 88, 112, Mat.wood)
-        fill(178, 183, 16, 16, 88, 112, Mat.marble)
-        fill(180, 182, 17, 21, 92, 96, Mat.gold)
+        fill(178, 183, 7, 15, 92, 112, Mat.wood)
+        fill(178, 183, 16, 16, 92, 112, Mat.marble)
+        fill(180, 182, 17, 21, 96, 100, Mat.gold)
         fill(180, 182, 17, 20, 104, 108, Mat.white)
         paintingZ(152, 172, 18, 30, 85, Mat.blue)
         paintingX(88, 96, 20, 29, 183, Mat.red)
@@ -3327,12 +3362,12 @@ final class World {
     private func buildFirstFloor() {
         // Sols par pièce et tapis de couloir.
         fill(142, 183, 38, 38, 42, 82, Mat.marble)         // salle de bain
-        fill(104, 115, 39, 39, 44, 117, Mat.carpet)        // couloir ouest
-        fill(128, 138, 39, 39, 44, 117, Mat.carpet)        // couloir est
-        fill(104, 138, 39, 39, 44, 62, Mat.carpet)         // palier nord
-        fill(62, 92, 39, 39, 48, 76, Mat.carpet)           // chambre 1
-        fill(62, 92, 39, 39, 90, 112, Mat.carpet)          // chambre 2
-        fill(148, 176, 39, 39, 90, 112, Mat.carpet)        // bureau
+        fill(104, 115, 38, 38, 44, 117, Mat.carpet)        // couloir ouest
+        fill(128, 138, 38, 38, 44, 117, Mat.carpet)        // couloir est
+        fill(104, 138, 38, 38, 44, 62, Mat.carpet)         // palier nord
+        fill(62, 92, 38, 38, 48, 76, Mat.carpet)           // chambre 1
+        fill(62, 92, 38, 38, 90, 112, Mat.carpet)          // chambre 2
+        fill(148, 176, 38, 38, 90, 112, Mat.carpet)        // bureau
 
         buildBedroom1()
         buildBedroom2()
@@ -3374,18 +3409,20 @@ final class World {
 
     private func buildBedroom2() {
         // Chambre sud-ouest x57-99, z85-118 : deux lits simples.
-        bed(60, 88, 39, Mat.blue)
-        bed(82, 88, 39, Mat.red)
-        fill(76, 80, 39, 44, 88, 92, Mat.wood)
-        fill(77, 78, 45, 48, 89, 90, Mat.yellow)
+        // Lits resserrés à l'ouest : couloir entre les lits et bande
+        // libre à l'est devant la porte, sinon la pièce se réduisait
+        // à une bande coincée entre le lit est et la cloison.
+        bed(58, 84, 39, Mat.blue)
+        bed(74, 84, 39, Mat.red)
+        fill(88, 92, 39, 44, 84, 88, Mat.wood)
+        fill(89, 90, 45, 48, 85, 86, Mat.yellow)
         wardrobeZ(58, 74, 39, 114, 4, 22)
         // Bureau d'enfant + chaise + bibliothèque.
         table(84, 96, 110, 116, 39, 45, Mat.wood)
-        chair(79, 111, 39, 2, Mat.wood)
+        chair(86, 111, 39, 2, Mat.wood)
         fill(86, 89, 46, 46, 112, 114, Mat.books)
         bookshelfX(106, 118, 39, 97)
         paintingZ(62, 72, 52, 60, 118, Mat.yellow)
-        plant(76, 104, 39)
         // Coffre à jouets.
         fill(60, 68, 39, 44, 112, 117, Mat.red)
         fill(60, 68, 45, 45, 112, 117, Mat.yellow)
@@ -3402,7 +3439,7 @@ final class World {
         fill(142, 154, 39, 39, 42, 50, Mat.poolTile)
         fill(154, 154, 40, 60, 42, 50, Mat.glass)
         fill(142, 154, 40, 60, 50, 50, Mat.glass)
-        fill(146, 150, 40, 58, 50, 50, Mat.air)            // entrée douche
+        fill(146, 150, 40, 60, 50, 50, Mat.air)            // entrée douche
         fill(153, 154, 40, 60, 49, 50, Mat.metal)
         fill(144, 144, 40, 60, 42, 42, Mat.metal)          // colonne de douche
         fill(143, 145, 58, 60, 43, 45, Mat.metal)          // pommeau
@@ -3421,7 +3458,7 @@ final class World {
         fill(162, 166, 48, 54, 82, 82, Mat.white)
         plant(144, 76, 39)
         // Tapis de bain.
-        fill(160, 170, 39, 39, 52, 68, Mat.fabric)
+        fill(160, 170, 38, 38, 52, 68, Mat.fabric)
     }
 
     private func buildOffice() {

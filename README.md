@@ -37,7 +37,7 @@ Paysage uniquement.
 - **Viseur central** : comme dans les FPS mobiles, l'action vise le centre.
 - **Bouton d'action** : utiliser l'outil sélectionné (casser, tirer,
   allumer...), de taille raisonnable pour ne pas masquer l'écran.
-- **Bouton de saut** : à côté du bouton d'action.
+- **Bouton de saut** : au-dessus du bouton d'action, en colonne à droite.
 - **Barre d'outils** : choisir l'outil ou, en sandbox, un matériau.
 - **Matériau sélectionné = construire** : en sandbox, quand un matériau
   est sélectionné, le bouton d'action pose des voxels au lieu de détruire.

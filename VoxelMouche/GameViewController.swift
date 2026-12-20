@@ -35,8 +35,8 @@ enum ToolKind: Int {
     var shortName: String {
         switch self {
         case .sledge: return "Masse"
-        case .torch: return "Chalu."
-        case .charge: return "Explo."
+        case .torch: return "Chalumeau"
+        case .charge: return "Explosif"
         case .rocket: return "Roquette"
         case .matConcrete: return "Béton"
         case .matWood: return "Bois"
@@ -360,9 +360,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var hotbarLocks: [UILabel] = []
     private var hotbarNameLabels: [UILabel] = []
     private var hotbarIconViews: [UIImageView] = []
-    private var healthLabel: UILabel!
-    private var detectionLabel: UILabel!
-    private var toolNameLabel: UILabel!
+    /// Jauge d'état (fond + remplissage + graduations), affichée
+    /// seulement quand la santé n'est pas pleine.
+    private var healthViews: [UIView] = []
     private var crosshairTicks: [UIView] = []
     private var crosshairDot: UIView!
     private var hitmarkerLabel: UILabel!
@@ -370,9 +370,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// iPad (ex. iPad 9 / A13) : interface agrandie, rendu plus prudent.
     private var isPad: Bool { traitCollection.userInterfaceIdiom == .pad }
     private var uiScale: CGFloat { isPad ? 1.35 : 1 }
-    private var healthBarWidth: CGFloat { 130 * uiScale }
-    private var detectionBarWidth: CGFloat { 180 * uiScale }
-    private var joystickSize: CGFloat { 110 * uiScale }
+    /// Échelle du HUD en jeu, plus sobre que celle des menus : sur
+    /// iPad le HUD ne doit pas grossir comme un panneau de menu.
+    private var hudScale: CGFloat { isPad ? 1.15 : 1 }
+    private var healthBarWidth: CGFloat { 76 * hudScale }
+    private var detectionBarWidth: CGFloat { 140 * hudScale }
+    private var joystickSize: CGFloat { 88 * hudScale }
+    private var joystickKnobSize: CGFloat { 40 * hudScale }
 
     private let accent = PlanPalette.orange
     private let panelColor = PlanPalette.inkPanel
@@ -440,8 +444,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private var joystickHome: CGPoint {
-        CGPoint(x: view.safeAreaInsets.left + 30 + joystickSize / 2,
-                y: view.bounds.height - view.safeAreaInsets.bottom - 50 - joystickSize / 2)
+        CGPoint(x: view.safeAreaInsets.left + 18 + joystickSize / 2,
+                y: view.bounds.height - view.safeAreaInsets.bottom - 18 - joystickSize / 2)
     }
 
     @objc private func frameTick(_ link: CADisplayLink) {
@@ -488,9 +492,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     private func makeLabel(_ text: String, size: CGFloat, weight: UIFont.Weight = .semibold,
                            color: UIColor = PlanPalette.paper,
-                           align: NSTextAlignment = .center) -> UILabel {
+                           align: NSTextAlignment = .center,
+                           scale: CGFloat? = nil) -> UILabel {
         let l = UILabel()
-        l.font = .monospacedSystemFont(ofSize: size * uiScale, weight: weight)
+        l.font = .monospacedSystemFont(ofSize: size * (scale ?? uiScale), weight: weight)
         l.textColor = color
         l.textAlignment = align
         l.numberOfLines = 0
@@ -508,17 +513,18 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func makeButton(_ title: String, size: CGFloat = 19,
                             primary: Bool = false,
                             align: NSTextAlignment = .center,
-                            marker: Bool = true) -> PlanButton {
+                            marker: Bool = true,
+                            scale: CGFloat? = nil) -> PlanButton {
         let b = PlanButton(type: .custom)
         b.isPrimary = primary
         b.setTitle(planText(title), for: .normal)
-        b.titleLabel?.font = .monospacedSystemFont(ofSize: size * uiScale, weight: .bold)
+        b.titleLabel?.font = .monospacedSystemFont(ofSize: size * (scale ?? uiScale), weight: .bold)
         b.titleLabel?.numberOfLines = 0
         b.titleLabel?.textAlignment = align
         b.contentHorizontalAlignment = align == .left ? .left : .center
         b.contentEdgeInsets = UIEdgeInsets(top: 8, left: marker ? 30 : 12,
                                            bottom: 8, right: 14)
-        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44 * uiScale).isActive = true
+        b.heightAnchor.constraint(greaterThanOrEqualToConstant: 44 * (scale ?? uiScale)).isActive = true
         if marker {
             let square = UIView()
             square.backgroundColor = primary ? PlanPalette.ink : PlanPalette.orange
@@ -528,8 +534,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             NSLayoutConstraint.activate([
                 square.leadingAnchor.constraint(equalTo: b.leadingAnchor, constant: 11),
                 square.centerYAnchor.constraint(equalTo: b.centerYAnchor),
-                square.widthAnchor.constraint(equalToConstant: 8 * uiScale),
-                square.heightAnchor.constraint(equalToConstant: 8 * uiScale)
+                square.widthAnchor.constraint(equalToConstant: 8 * (scale ?? uiScale)),
+                square.heightAnchor.constraint(equalToConstant: 8 * (scale ?? uiScale))
             ])
         }
         b.applyPlanStyle()
@@ -549,7 +555,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// Étiquette d'annotation HUD : aplat encre, filet fin, angle droit.
     private func styleTag(_ label: UILabel,
                           border: UIColor = PlanPalette.line) {
-        label.backgroundColor = PlanPalette.inkPanel
+        label.backgroundColor = PlanPalette.ink.withAlphaComponent(0.72)
         label.layer.cornerRadius = 0
         label.layer.borderWidth = 1
         label.layer.borderColor = border.cgColor
@@ -916,11 +922,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             hud(tick)
             NSLayoutConstraint.activate([
                 tick.centerXAnchor.constraint(equalTo: view.centerXAnchor,
-                                              constant: ox * uiScale),
+                                              constant: ox * hudScale),
                 tick.centerYAnchor.constraint(equalTo: view.centerYAnchor,
-                                              constant: oy * uiScale),
-                tick.widthAnchor.constraint(equalToConstant: w * uiScale),
-                tick.heightAnchor.constraint(equalToConstant: h * uiScale)
+                                              constant: oy * hudScale),
+                tick.widthAnchor.constraint(equalToConstant: w * hudScale),
+                tick.heightAnchor.constraint(equalToConstant: h * hudScale)
             ])
             crosshairTicks.append(tick)
         }
@@ -934,11 +940,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         NSLayoutConstraint.activate([
             crosshairDot.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             crosshairDot.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            crosshairDot.widthAnchor.constraint(equalToConstant: 4 * uiScale),
-            crosshairDot.heightAnchor.constraint(equalToConstant: 4 * uiScale)
+            crosshairDot.widthAnchor.constraint(equalToConstant: 4 * hudScale),
+            crosshairDot.heightAnchor.constraint(equalToConstant: 4 * hudScale)
         ])
         hitmarkerLabel = makeLabel("✕", size: 22, weight: .black,
-                                   color: PlanPalette.orange)
+                                   color: PlanPalette.orange, scale: hudScale)
         hitmarkerLabel.alpha = 0
         hud(hitmarkerLabel)
         NSLayoutConstraint.activate([
@@ -946,68 +952,83 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             hitmarkerLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
 
-        // Cote d'objectif, chrono, butin, toast, outil : étiquettes plan.
-        objectiveLabel = makeLabel("", size: 15, weight: .bold)
+        // Haut d'écran aéré, zones disjointes par construction :
+        // pause à gauche, jauge d'état à côté d'elle (seulement si
+        // santé < 100 %), objectif court centré (histoire seulement,
+        // rien en sandbox), butin en euros à droite (seulement quand
+        // il est > 0). Chrono (alarme) et détection (avant alarme)
+        // partagent le même emplacement sous l'objectif : ils ne
+        // coexistent jamais. Aucune étiquette d'outil : la barre du
+        // bas nomme déjà chaque outil en toutes lettres.
+        objectiveLabel = makeLabel("", size: 13, weight: .bold, scale: hudScale)
+        objectiveLabel.numberOfLines = 1
         styleTag(objectiveLabel)
+        objectiveLabel.isHidden = true
         hud(objectiveLabel)
-        timerLabel = makeLabel("", size: 27, weight: .black, color: PlanPalette.orange)
+        timerLabel = makeLabel("", size: 20, weight: .black, color: PlanPalette.orange,
+                               scale: hudScale)
+        timerLabel.numberOfLines = 1
         styleTag(timerLabel, border: PlanPalette.orange)
         timerLabel.isHidden = true
         hud(timerLabel)
-        moneyLabel = makeLabel("", size: 16, weight: .black, color: PlanPalette.paper)
+        moneyLabel = makeLabel("", size: 13, weight: .black, color: PlanPalette.paper,
+                               scale: hudScale)
+        moneyLabel.numberOfLines = 1
         styleTag(moneyLabel)
+        moneyLabel.isHidden = true
         hud(moneyLabel)
-        toastLabel = makeLabel("", size: 15, weight: .bold, color: PlanPalette.paper)
+        toastLabel = makeLabel("", size: 13, weight: .bold, color: PlanPalette.paper,
+                               scale: hudScale)
+        toastLabel.numberOfLines = 1
         styleTag(toastLabel, border: PlanPalette.orange)
         toastLabel.alpha = 0
         hud(toastLabel)
-        toolNameLabel = makeLabel("", size: 13, weight: .bold, color: PlanPalette.paper)
-        styleTag(toolNameLabel)
-        hud(toolNameLabel)
         NSLayoutConstraint.activate([
             objectiveLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             objectiveLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            objectiveLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 620 * uiScale),
-            objectiveLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 32 * uiScale),
+            objectiveLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 340 * hudScale),
+            objectiveLabel.heightAnchor.constraint(equalToConstant: 28 * hudScale),
             timerLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             timerLabel.topAnchor.constraint(equalTo: objectiveLabel.bottomAnchor, constant: 6),
-            timerLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 40 * uiScale),
-            moneyLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            moneyLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            moneyLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 32 * uiScale),
+            timerLabel.heightAnchor.constraint(equalToConstant: 30 * hudScale),
+            moneyLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            moneyLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            moneyLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 120 * hudScale),
+            moneyLabel.heightAnchor.constraint(equalToConstant: 28 * hudScale),
             toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toastLabel.topAnchor.constraint(equalTo: view.topAnchor, constant: 118 * uiScale),
-            toastLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 640 * uiScale),
-            toastLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 34 * uiScale),
-            toolNameLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toolNameLabel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -92 * uiScale),
-            toolNameLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 28 * uiScale)
+            toastLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 84 * hudScale),
+            toastLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520 * hudScale),
+            toastLabel.heightAnchor.constraint(equalToConstant: 28 * hudScale)
         ])
 
-        // État (santé) : jauge droite graduée comme une cote.
-        healthLabel = makeLabel("État", size: 10, weight: .bold,
-                                color: PlanPalette.orange, align: .left)
-        hud(healthLabel)
+        // État (santé) : mini-jauge graduée à droite de la pause,
+        // sans libellé, visible seulement si la santé n'est pas
+        // pleine. Elle ne peut pas recouvrir l'objectif centré :
+        // pause 44 + jauge 76 finissent bien avant son bord gauche.
         let healthBg = UIView()
-        healthBg.backgroundColor = PlanPalette.ink.withAlphaComponent(0.75)
+        healthBg.backgroundColor = PlanPalette.ink.withAlphaComponent(0.55)
         healthBg.layer.cornerRadius = 0
         healthBg.layer.borderWidth = 1
-        healthBg.layer.borderColor = PlanPalette.paper.cgColor
+        healthBg.layer.borderColor = PlanPalette.faint.cgColor
         healthBg.isUserInteractionEnabled = false
+        healthBg.isHidden = true
         hud(healthBg)
+        healthViews.append(healthBg)
         healthFill = UIView()
         healthFill.backgroundColor = PlanPalette.paper
         healthFill.layer.cornerRadius = 0
         healthFill.isUserInteractionEnabled = false
+        healthFill.isHidden = true
         hud(healthFill)
+        healthViews.append(healthFill)
         healthFillWidth = healthFill.widthAnchor.constraint(equalToConstant: healthBarWidth)
         NSLayoutConstraint.activate([
-            healthLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 68),
-            healthLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-            healthBg.leadingAnchor.constraint(equalTo: healthLabel.leadingAnchor),
-            healthBg.topAnchor.constraint(equalTo: healthLabel.bottomAnchor, constant: 3),
+            healthBg.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor,
+                                              constant: 62 * hudScale),
+            healthBg.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor,
+                                              constant: 30 * hudScale),
             healthBg.widthAnchor.constraint(equalToConstant: healthBarWidth),
-            healthBg.heightAnchor.constraint(equalToConstant: 13 * uiScale),
+            healthBg.heightAnchor.constraint(equalToConstant: 7 * hudScale),
             healthFill.leadingAnchor.constraint(equalTo: healthBg.leadingAnchor),
             healthFill.topAnchor.constraint(equalTo: healthBg.topAnchor),
             healthFill.heightAnchor.constraint(equalTo: healthBg.heightAnchor),
@@ -1018,7 +1039,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let tick = UIView()
             tick.backgroundColor = PlanPalette.ink
             tick.isUserInteractionEnabled = false
+            tick.isHidden = true
             hud(tick)
+            healthViews.append(tick)
             NSLayoutConstraint.activate([
                 tick.leadingAnchor.constraint(equalTo: healthBg.leadingAnchor,
                                               constant: healthBarWidth * fraction),
@@ -1028,16 +1051,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             ])
         }
 
-        // Détection caméra : jauge orange, rouge au seuil critique.
-        detectionLabel = makeLabel("Détection", size: 10, weight: .bold,
-                                   color: PlanPalette.orange)
-        detectionLabel.isHidden = true
-        hud(detectionLabel)
+        // Détection caméra : fine jauge orange sous l'objectif,
+        // sans libellé, rouge au seuil critique. Même emplacement
+        // que le chrono d'alarme, avec lequel elle ne coexiste pas.
         detectionBar = UIView()
-        detectionBar.backgroundColor = PlanPalette.ink.withAlphaComponent(0.75)
+        detectionBar.backgroundColor = PlanPalette.ink.withAlphaComponent(0.55)
         detectionBar.layer.cornerRadius = 0
         detectionBar.layer.borderWidth = 1
-        detectionBar.layer.borderColor = PlanPalette.paper.cgColor
+        detectionBar.layer.borderColor = PlanPalette.faint.cgColor
         detectionBar.isUserInteractionEnabled = false
         detectionBar.isHidden = true
         hud(detectionBar)
@@ -1049,42 +1070,42 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         hud(detectionFill)
         detectionFillWidth = detectionFill.widthAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
-            detectionLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            detectionLabel.topAnchor.constraint(equalTo: timerLabel.bottomAnchor, constant: 6),
             detectionBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            detectionBar.topAnchor.constraint(equalTo: detectionLabel.bottomAnchor, constant: 3),
+            detectionBar.topAnchor.constraint(equalTo: objectiveLabel.bottomAnchor, constant: 8),
             detectionBar.widthAnchor.constraint(equalToConstant: detectionBarWidth),
-            detectionBar.heightAnchor.constraint(equalToConstant: 11 * uiScale),
+            detectionBar.heightAnchor.constraint(equalToConstant: 6 * hudScale),
             detectionFill.leadingAnchor.constraint(equalTo: detectionBar.leadingAnchor),
             detectionFill.topAnchor.constraint(equalTo: detectionBar.topAnchor),
             detectionFill.heightAnchor.constraint(equalTo: detectionBar.heightAnchor),
             detectionFillWidth
         ])
 
-        pauseButton = makeButton("II", size: 16, marker: false)
+        pauseButton = makeButton("II", size: 14, marker: false, scale: hudScale)
+        pauseButton.contentEdgeInsets = .zero
+        pauseButton.accessibilityLabel = "Pause"
         pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
         hud(pauseButton)
         NSLayoutConstraint.activate([
-            pauseButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            pauseButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 10),
             pauseButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-            pauseButton.widthAnchor.constraint(equalToConstant: 48 * uiScale),
-            pauseButton.heightAnchor.constraint(equalToConstant: 48 * uiScale)
+            pauseButton.widthAnchor.constraint(equalToConstant: 44 * hudScale),
+            pauseButton.heightAnchor.constraint(equalToConstant: 44 * hudScale)
         ])
 
         // Joystick de plan : cadre carré à croix de repérage, curseur
         // carré blanc à centre orange (positionné en frame, dynamique).
         joystickBase = UIView()
-        joystickBase.backgroundColor = PlanPalette.ink.withAlphaComponent(0.38)
+        joystickBase.backgroundColor = PlanPalette.ink.withAlphaComponent(0.20)
         joystickBase.layer.cornerRadius = 0
-        joystickBase.layer.borderWidth = 1.5
-        joystickBase.layer.borderColor = PlanPalette.paper.withAlphaComponent(0.85).cgColor
+        joystickBase.layer.borderWidth = 1
+        joystickBase.layer.borderColor = PlanPalette.paper.withAlphaComponent(0.50).cgColor
         joystickBase.isUserInteractionEnabled = false
         joystickBase.frame = CGRect(x: 30, y: 220, width: joystickSize, height: joystickSize)
         view.addSubview(joystickBase)
         hudElements.append(joystickBase)
         for vertical in [true, false] {
             let cross = UIView()
-            cross.backgroundColor = PlanPalette.paper.withAlphaComponent(0.35)
+            cross.backgroundColor = PlanPalette.paper.withAlphaComponent(0.22)
             cross.isUserInteractionEnabled = false
             cross.translatesAutoresizingMaskIntoConstraints = false
             joystickBase.addSubview(cross)
@@ -1105,12 +1126,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
         }
         joystickKnob = UIView()
-        joystickKnob.backgroundColor = PlanPalette.paper.withAlphaComponent(0.92)
+        joystickKnob.backgroundColor = PlanPalette.paper.withAlphaComponent(0.82)
         joystickKnob.layer.cornerRadius = 0
-        joystickKnob.layer.borderWidth = 2
+        joystickKnob.layer.borderWidth = 1.5
         joystickKnob.layer.borderColor = PlanPalette.ink.cgColor
         joystickKnob.isUserInteractionEnabled = false
-        joystickKnob.frame = CGRect(x: 59, y: 249, width: 52 * uiScale, height: 52 * uiScale)
+        joystickKnob.frame = CGRect(x: 59, y: 249, width: joystickKnobSize, height: joystickKnobSize)
         view.addSubview(joystickKnob)
         hudElements.append(joystickKnob)
         let knobCenter = UIView()
@@ -1121,50 +1142,58 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         NSLayoutConstraint.activate([
             knobCenter.centerXAnchor.constraint(equalTo: joystickKnob.centerXAnchor),
             knobCenter.centerYAnchor.constraint(equalTo: joystickKnob.centerYAnchor),
-            knobCenter.widthAnchor.constraint(equalToConstant: 11 * uiScale),
-            knobCenter.heightAnchor.constraint(equalToConstant: 11 * uiScale)
+            knobCenter.widthAnchor.constraint(equalToConstant: 9 * hudScale),
+            knobCenter.heightAnchor.constraint(equalToConstant: 9 * hudScale)
         ])
 
-        // Action / saut : annotations carrées, zones tactiles larges.
+        // Action / saut : colonne compacte au bord droit, saut
+        // au-dessus de l'action. Le saut n'est plus jamais derrière
+        // la barre d'outils, et l'outil en main (bas-droite, à
+        // gauche de cette colonne) reste entièrement visible.
+        // Zones tactiles >= 44 pt malgré la compacité visuelle.
         // État pressé = inversion franche (PlanButton), aucun rebond.
-        actionButton = makeButton("Casser", size: 15, primary: true, marker: false)
+        actionButton = makeButton("Casser", size: 12, primary: true, marker: false,
+                                  scale: hudScale)
+        actionButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
         actionButton.addTarget(self, action: #selector(actionDown), for: .touchDown)
         actionButton.addTarget(self, action: #selector(actionUp),
                                for: [.touchUpInside, .touchUpOutside, .touchCancel])
         hud(actionButton)
-        jumpButton = makeButton("↑\nSaut", size: 13, marker: false)
+        jumpButton = makeButton("↑ Saut", size: 12, marker: false, scale: hudScale)
+        jumpButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
+        jumpButton.accessibilityLabel = "Saut"
         jumpButton.addTarget(self, action: #selector(jumpDown), for: .touchDown)
         jumpButton.addTarget(self, action: #selector(jumpUp),
                              for: [.touchUpInside, .touchUpOutside, .touchCancel])
         hud(jumpButton)
         NSLayoutConstraint.activate([
-            actionButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -26),
-            actionButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -88 * uiScale),
-            actionButton.widthAnchor.constraint(equalToConstant: 84 * uiScale),
-            actionButton.heightAnchor.constraint(equalToConstant: 84 * uiScale),
-            jumpButton.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -16),
-            jumpButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -30),
-            jumpButton.widthAnchor.constraint(equalToConstant: 68 * uiScale),
-            jumpButton.heightAnchor.constraint(equalToConstant: 68 * uiScale)
+            actionButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            actionButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            actionButton.widthAnchor.constraint(equalToConstant: 80 * hudScale),
+            actionButton.heightAnchor.constraint(equalToConstant: 56 * hudScale),
+            jumpButton.trailingAnchor.constraint(equalTo: actionButton.trailingAnchor),
+            jumpButton.bottomAnchor.constraint(equalTo: actionButton.topAnchor, constant: -8),
+            jumpButton.widthAnchor.constraint(equalToConstant: 56 * hudScale),
+            jumpButton.heightAnchor.constraint(equalToConstant: 48 * hudScale)
         ])
 
         // Barre d'outils = cartouche technique : aplat encre, filet
         // blanc, cases carrées séparées par des filets.
         hotbarStack = UIStackView()
         hotbarStack.axis = .horizontal
-        hotbarStack.spacing = 6 * uiScale
-        hotbarStack.backgroundColor = PlanPalette.inkPanel
+        hotbarStack.spacing = 4 * hudScale
+        hotbarStack.backgroundColor = PlanPalette.ink.withAlphaComponent(0.62)
         hotbarStack.layer.cornerRadius = 0
-        hotbarStack.layer.borderWidth = 1.5
-        hotbarStack.layer.borderColor = PlanPalette.paper.cgColor
+        hotbarStack.layer.borderWidth = 1
+        hotbarStack.layer.borderColor = PlanPalette.line.cgColor
         hotbarStack.isLayoutMarginsRelativeArrangement = true
-        hotbarStack.layoutMargins = UIEdgeInsets(top: 6 * uiScale, left: 7 * uiScale,
-                                                 bottom: 6 * uiScale, right: 7 * uiScale)
+        hotbarStack.layoutMargins = UIEdgeInsets(top: 3 * hudScale, left: 3 * hudScale,
+                                                 bottom: 3 * hudScale, right: 3 * hudScale)
         hud(hotbarStack)
         NSLayoutConstraint.activate([
             hotbarStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -8),
-            hotbarStack.heightAnchor.constraint(equalToConstant: 74 * uiScale)
+            hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -4),
+            hotbarStack.heightAnchor.constraint(equalToConstant: 54 * hudScale)
         ])
     }
 
@@ -1190,7 +1219,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let b = UIButton(type: .custom)
             b.tag = i
             b.layer.cornerRadius = 0
-            b.widthAnchor.constraint(equalToConstant: 58 * uiScale).isActive = true
+            b.widthAnchor.constraint(equalToConstant: 50 * hudScale).isActive = true
+            b.accessibilityLabel = kind.name
             b.addTarget(self, action: #selector(slotTapped(_:)), for: .touchUpInside)
             b.addTarget(self, action: #selector(slotPressed(_:)), for: .touchDown)
             b.addTarget(self, action: #selector(slotReleased(_:)),
@@ -1201,12 +1231,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             iconView.isUserInteractionEnabled = false
             iconView.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(iconView)
-            let nameLabel = makeLabel(kind.shortName, size: 9, weight: .bold,
-                                      color: PlanPalette.paper)
+            let nameLabel = makeLabel(kind.shortName, size: 8, weight: .bold,
+                                      color: PlanPalette.paper, scale: hudScale)
+            nameLabel.numberOfLines = 1
             nameLabel.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(nameLabel)
             // Compteur de munitions : pastille carrée, jamais un rond.
-            let badge = makeLabel("", size: 10, weight: .black, color: PlanPalette.ink)
+            let badge = makeLabel("", size: 9, weight: .black, color: PlanPalette.ink, scale: hudScale)
             badge.backgroundColor = PlanPalette.orange
             badge.layer.cornerRadius = 0
             badge.layer.borderWidth = 1
@@ -1216,7 +1247,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             b.addSubview(badge)
             // Verrou : étiquette texte, pas d'emoji cadenas.
             let lock = makeLabel("Verrou.", size: 8, weight: .black,
-                                 color: PlanPalette.ink)
+                                 color: PlanPalette.ink, scale: hudScale)
             lock.backgroundColor = PlanPalette.orange
             lock.layer.cornerRadius = 0
             lock.layer.borderWidth = 1
@@ -1226,18 +1257,18 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             b.addSubview(lock)
             NSLayoutConstraint.activate([
                 iconView.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-                iconView.topAnchor.constraint(equalTo: b.topAnchor, constant: 5 * uiScale),
-                iconView.widthAnchor.constraint(equalToConstant: 32 * uiScale),
-                iconView.heightAnchor.constraint(equalToConstant: 32 * uiScale),
+                iconView.topAnchor.constraint(equalTo: b.topAnchor, constant: 3 * hudScale),
+                iconView.widthAnchor.constraint(equalToConstant: 24 * hudScale),
+                iconView.heightAnchor.constraint(equalToConstant: 24 * hudScale),
                 nameLabel.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-                nameLabel.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -4 * uiScale),
-                badge.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -3 * uiScale),
-                badge.topAnchor.constraint(equalTo: b.topAnchor, constant: 3 * uiScale),
-                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 19 * uiScale),
-                badge.heightAnchor.constraint(equalToConstant: 17 * uiScale),
+                nameLabel.bottomAnchor.constraint(equalTo: b.bottomAnchor, constant: -3 * hudScale),
+                badge.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -2 * hudScale),
+                badge.topAnchor.constraint(equalTo: b.topAnchor, constant: 2 * hudScale),
+                badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 16 * hudScale),
+                badge.heightAnchor.constraint(equalToConstant: 14 * hudScale),
                 lock.centerXAnchor.constraint(equalTo: b.centerXAnchor),
-                lock.centerYAnchor.constraint(equalTo: b.centerYAnchor, constant: -7 * uiScale),
-                lock.heightAnchor.constraint(equalToConstant: 16 * uiScale)
+                lock.centerYAnchor.constraint(equalTo: b.centerYAnchor, constant: -6 * hudScale),
+                lock.heightAnchor.constraint(equalToConstant: 14 * hudScale)
             ])
             hotbarStack.addArrangedSubview(b)
             hotbarButtons.append(b)
@@ -1268,7 +1299,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             // Verrouillé : aplat encre, pictogramme estompé, étiquette
             // VERROU. opaque par-dessus.
             b.backgroundColor = selected ? PlanPalette.orange
-                                         : (locked ? PlanPalette.ink : PlanPalette.inkSoft)
+                                         : (locked ? PlanPalette.ink.withAlphaComponent(0.78)
+                                                   : PlanPalette.ink.withAlphaComponent(0.50))
             b.layer.borderColor = selected ? PlanPalette.paper.cgColor
                                            : PlanPalette.faint.cgColor
             b.layer.borderWidth = selected ? 2 : 1
@@ -1305,19 +1337,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if selectedSlot < slots.count {
             let kind = slots[selectedSlot]
             actionButton.setTitle(planText(kind.actionLabel), for: .normal)
-            var label = "  Outil — \(kind.name)"
-            var empty = false
-            if kind == .charge && isStory {
-                label += "  |  Mun. ×\(max(0, chargeAmmo))"
-                empty = chargeAmmo == 0
-            }
-            if kind == .rocket && isStory {
-                label += "  |  Mun. ×\(max(0, rocketAmmo))"
-                empty = rocketAmmo == 0
-            }
-            toolNameLabel.text = planText(label + "  ")
-            toolNameLabel.layer.borderColor = (empty ? PlanPalette.alert
-                                                     : PlanPalette.line).cgColor
+            actionButton.accessibilityLabel = kind.actionLabel
         }
     }
 
@@ -1456,10 +1476,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             // Étiquettes conditionnelles : ne pas les rallumer à vide
             // (chrono hors alarme, détection hors repérage).
             timerLabel.isHidden = !(alarmTriggered && isStory)
+            objectiveLabel.isHidden = !isStory
+            moneyLabel.isHidden = !(isStory && money > 0)
+            healthViews.forEach { $0.isHidden = health >= 100 }
             let showDetection = isStory && !alarmTriggered && detection > 0.02
             detectionBar.isHidden = !showDetection
             detectionFill.isHidden = !showDetection
-            detectionLabel.isHidden = !showDetection
         }
         if s == .missions { refreshMissionButtons() }
         if s == .paused {
@@ -1582,8 +1604,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             sound.play("click", volume: 0.35)
             lightHaptic.impactOccurred(intensity: 0.5)
             toast(kind == .charge
-                  ? "[Verrouillé] Terminer la mission 1 pour les explosifs"
-                  : "[Verrouillé] Terminer la mission 2 pour le lance-roquettes")
+                  ? "Verrouillé — finir la mission 1"
+                  : "Verrouillé — finir la mission 2")
             refreshHotbarSelection()
             return
         }
@@ -1678,32 +1700,34 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         selectedSlot = 0
         rebuildHotbar()
         updateObjectiveLabel()
-        moneyLabel.text = planText(isStory ? "  Butin 0 €  " : "  Sandbox  ")
+        moneyLabel.text = ""
+        moneyLabel.isHidden = true
         timerLabel.text = ""
         timerLabel.isHidden = true
         showScreen(.playing)
 
         if let def = mission {
-            toast("Voler \(def.requiredLoot) objets, puis fuir à la zone de fuite")
-        } else {
-            toast("Sandbox : tout est débloqué")
+            toast("Voler \(def.requiredLoot) objets, puis fuir")
         }
     }
 
     private func updateObjectiveLabel() {
-        if let def = mission {
-            if alarmTriggered {
-                objectiveLabel.text = planText(
-                    "  Alarme — Butin \(lootTaken)/\(def.requiredLoot) — Fuite : zone de fuite  ")
-                objectiveLabel.layer.borderColor = PlanPalette.alert.cgColor
-            } else {
-                objectiveLabel.text = planText(
-                    "  Cote — Préparation / Butin \(lootTaken)/\(def.requiredLoot)  ")
-                objectiveLabel.layer.borderColor = PlanPalette.line.cgColor
-            }
+        // Une ligne courte, jamais tronquée ni recouverte : en
+        // sandbox rien en haut d'écran, en mission le compte de
+        // butin et l'état (préparation / alarme) en quelques mots.
+        guard let def = mission else {
+            objectiveLabel.text = ""
+            objectiveLabel.isHidden = true
+            return
+        }
+        objectiveLabel.isHidden = false
+        if alarmTriggered {
+            objectiveLabel.text = planText(
+                "  Alarme · Butin \(lootTaken)/\(def.requiredLoot) · Fuir  ")
+            objectiveLabel.layer.borderColor = PlanPalette.alert.cgColor
         } else {
             objectiveLabel.text = planText(
-                "  Sandbox libre — Détruire / Construire / Sauver (pause)  ")
+                "  Préparation · Butin \(lootTaken)/\(def.requiredLoot)  ")
             objectiveLabel.layer.borderColor = PlanPalette.line.cgColor
         }
     }
@@ -1734,7 +1758,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 var dx = p.x - joystickOrigin.x
                 var dy = p.y - joystickOrigin.y
                 let len = sqrt(dx * dx + dy * dy)
-                let maxR: CGFloat = 52 * uiScale
+                let maxR: CGFloat = 40 * hudScale
                 if len > maxR {
                     dx = dx / len * maxR
                     dy = dy / len * maxR
@@ -1783,7 +1807,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func moveJoystickUI(to center: CGPoint, knob: CGPoint) {
-        let knobSize = 52 * uiScale
+        let knobSize = joystickKnobSize
         joystickBase.frame = CGRect(x: center.x - joystickSize / 2,
                                     y: center.y - joystickSize / 2,
                                     width: joystickSize, height: joystickSize)
@@ -1848,17 +1872,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         healthFillWidth.constant = healthBarWidth * CGFloat(clampf(health, 0, 100)) / 100
         healthFill.backgroundColor = health > 35
             ? PlanPalette.paper : PlanPalette.alert
-        healthLabel.textColor = health > 35
-            ? PlanPalette.orange : PlanPalette.alert
+        healthViews.forEach { $0.isHidden = health >= 100 }
         let showDetection = isStory && !alarmTriggered && detection > 0.02
         detectionBar.isHidden = !showDetection
         detectionFill.isHidden = !showDetection
-        detectionLabel.isHidden = !showDetection
         if showDetection {
             detectionFillWidth.constant = detectionBarWidth * CGFloat(clampf(detection, 0, 1))
             let critical = detection > 0.65
             detectionFill.backgroundColor = critical ? PlanPalette.alert : PlanPalette.orange
-            detectionLabel.textColor = critical ? PlanPalette.alert : PlanPalette.orange
+            detectionBar.layer.borderColor = (critical ? PlanPalette.alert
+                                                       : PlanPalette.faint).cgColor
         }
         if alarmTriggered && isStory {
             let t = max(0, Int(ceil(timeLeft)))
@@ -2573,9 +2596,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 lootTaken += 1
                 money += world.loot[i].value
                 sound.play("pickup", volume: 0.9)
-                toast("Butin — \(world.loot[i].name) : +\(world.loot[i].value) €")
+                toast("\(world.loot[i].name) : +\(world.loot[i].value) €")
                 if isStory {
-                    moneyLabel.text = planText("  Butin \(money) €  ")
+                    moneyLabel.text = planText("  \(money) €  ")
+                    moneyLabel.isHidden = false
                     if !alarmTriggered {
                         triggerAlarm(reason: "Le vol a été détecté !")
                     }
@@ -2614,9 +2638,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             } else if hintTimer <= 0 {
                 hintTimer = 4
                 if lootTaken < def.requiredLoot {
-                    toast("Fuite refusée — encore \(def.requiredLoot - lootTaken) objet(s) à voler")
+                    toast("Fuite refusée — encore \(def.requiredLoot - lootTaken) objet(s)")
                 } else {
-                    toast("Zone de fuite — voler un objet, ou préparer encore le casse")
+                    toast("Zone de fuite — voler d'abord")
                 }
             }
         }
@@ -2860,6 +2884,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// locale (x ±0,17, y ±0,22, z -0,18…0,50), même palette
     /// acier/encre/blanc/orange, même ancrage écran (NDC) iPhone et iPad,
     /// échelle compensée par le FOV pour une taille écran cohérente.
+    /// Ancrage bas-droite relevé (NDC x 0,55, y -0,24) et échelle
+    /// réduite à 0,70 : au repos, l'outil entier tient au-dessus de
+    /// la barre d'outils et à gauche de la colonne action/saut, sur
+    /// iPhone panoramique comme sur iPad 4:3 — rien n'est coupé par
+    /// le bas de l'écran ni masqué par le HUD (l'animation
+    /// d'équipement le fait toujours entrer par le bas).
     private func makeViewmodel(eye: SIMD3<Float>, aspect: Float,
                                fovY: Float) -> [BoxInstance] {
         // Base caméra complète yaw + pitch (pas de roll dans ce moteur).
@@ -2921,8 +2951,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let tanY = tan(clampf(fovY, 0.1, 2.8) * 0.5)
         let tanX = tanY * max(aspect, 0.5)
         // Taille écran cohérente malgré le FOV iPad plus large,
-        // compensation plafonnée pour ne pas gonfler l'outil.
-        let scale = clampf(tanY / tan(Float(1.25) * 0.5), 0.92, 1.18)
+        // compensation plafonnée pour ne pas gonfler l'outil, puis
+        // réduction commune 0,70 : l'outil reste lisible sans envahir
+        // le bas-droite de l'écran.
+        let scale = clampf(tanY / tan(Float(1.25) * 0.5), 0.92, 1.18) * 0.70
 
         // Animation de GROUPE uniquement : orientation de repos commune
         // (pointe légèrement vers le centre et vers le bas), puis
@@ -2958,8 +2990,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         let base = eye
             + fwd * (distance - recoilPhase * 0.10 + push)
-            + right * (0.34 * distance * tanX + bobX - lookSway.x)
-            + up * (-0.60 * distance * tanY + bobY + lookSway.y
+            + right * (0.55 * distance * tanX + bobX - lookSway.x)
+            + up * (-0.24 * distance * tanY + bobY + lookSway.y
                     - equipPhase * 0.30 + lift)
 
         // Pièce locale -> monde, par la transform de groupe unique.
