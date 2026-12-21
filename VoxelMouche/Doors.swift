@@ -33,8 +33,9 @@ import simd
 // garde ses trous en s'ouvrant/se fermant : seules les cellules
 // survivantes sont déplacées.
 //
-// Le coffre des missions 2/3 n'est volontairement pas une porte
-// interactive : il reste scellé en métal, lisible comme tel.
+// Le coffre des missions 2/3 n'est pas une porte interactive :
+// c'est un bloc de métal (dureté 5), destructible au chalumeau,
+// aux explosifs ou en véhicule à haute vitesse, comme tout mur.
 
 /// Orientation du mur porteur : `.x` = mur le long de x (ouverture
 /// étalée en x, épaisseur en z), `.z` = mur le long de z.

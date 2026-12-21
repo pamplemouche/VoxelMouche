@@ -145,7 +145,11 @@ Paysage uniquement.
 - **Bouton de saut** : au-dessus du bouton d'action, en colonne à droite.
 - **Véhicules** : approcher une voiture affiche « Conduire » ; joystick
   = direction, boutons Gaz / Frein (marche arrière) et Frein à main,
-  caméra troisième personne. Foncer dans un mur détruit les voxels du
+  caméra première personne obligatoire dans l'habitacle (volant,
+  tableau de bord, capot, regard libre tactile). Aucun mur visible
+  n'est indestructible : métal/or/émeraude cèdent au chalumeau, aux
+  explosifs et en véhicule à haute vitesse ou en impacts répétés.
+  Foncer dans un mur détruit les voxels du
   mur selon la vitesse et écrase la carrosserie voxel par voxel ;
   vitres, roues et moteur endommagés affectent la conduite, un
   véhicule en feu explose. Fuite de mission possible en véhicule par

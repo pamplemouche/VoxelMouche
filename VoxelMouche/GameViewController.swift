@@ -359,14 +359,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var handbrakeHeld = false
     private var camYawOffset: Float = 0
     private var camPitchOffset: Float = 0
-    // Caméra conduite attachée : position recalculée rigidement
-    // depuis le véhicule chaque frame (aucun retard élastique en
-    // translation), seuls cap, distance et FOV sont lissés de
-    // façon bornée. Initialisée à l'entrée dans le véhicule.
-    private var driveCamYaw: Float = 0
-    private var driveCamDist: Float = 7
+    // Caméra conduite : première personne obligatoire, œil du
+    // conducteur dans l'habitacle. Aucun mode troisième
+    // personne, aucun toggle. Regard libre tactile borné
+    // (angles morts gérables), retour progressif devant.
     private var driveCamFovBoost: Float = 0
-    private var driveCamReady = false
     private var engineSoundTimer: Float = 0
     private var vehiclePromptButton: UIButton!
     private var handbrakeButton: UIButton!
@@ -2271,9 +2268,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 let lookSensitivity: Float = isPad ? 0.0032 : 0.0042
                 if drivingIndex != nil {
                     camYawOffset = clampf(
-                        camYawOffset + dx * lookSensitivity, -2.6, 2.6)
+                        camYawOffset + dx * lookSensitivity, -2.75, 2.75)
                     camPitchOffset = clampf(
-                        camPitchOffset - dy * lookSensitivity, -0.7, 0.7)
+                        camPitchOffset - dy * lookSensitivity, -0.65, 0.55)
                 } else {
                     yaw += dx * lookSensitivity
                     pitch = clampf(pitch - dy * lookSensitivity, -1.45, 1.45)
@@ -2521,7 +2518,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 color = PlanPalette.alert
             } else if let hit = world.raycast(origin: eyePos, direction: dir,
                                               maxDistance: range) {
-                let limit = currentKind == .sledge ? 4 : 2
+                let limit = currentKind == .sledge ? 4 : 5
                 color = (currentKind == .charge
                          || Mat.hardness(hit.material) <= limit)
                     ? accent : PlanPalette.alert
@@ -2872,12 +2869,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                                   0.55, 1)))
                     scheduleCollapse()
                 } else {
-                    sound.play("clang", volume: 0.8)   // métal/or : ça sonne, ça ne casse pas
+                    sound.play("clang", volume: 0.8)   // métal/or : trop dur pour la masse
                     spawnImpactBurst(at: hit.point, normal: hit.normal,
                                      material: hit.material, count: 6,
                                      speed: 0.7)
                     lightHaptic.impactOccurred(intensity: 0.6)
-                    toast("Trop dur pour la masse !")
+                    toast("Trop dur pour la masse — chalumeau ou explosif !")
                 }
             }
             // Dans le vide : seul le souffle du geste (swing), pas
@@ -3073,8 +3070,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let center = SIMD3<Float>(Float(hit.voxel.0) + 0.5,
                                   Float(hit.voxel.1) + 0.5,
                                   Float(hit.voxel.2) + 0.5)
+        // Chalumeau : coupe aussi métal/or/émeraude (dureté 5),
+        // lentement, petit rayon. Aucun mur visible indestructible.
         let result = world.destroySphere(centerVoxel: center, radius: 1.7,
-                                         maxHardness: 2, power: 0.7, igniteRim: true)
+                                         maxHardness: 5, power: 0.7, igniteRim: true)
         particles.append(contentsOf: result.particles)
         addRubbleChunks(result.chunks)
         world.igniteSphere(centerVoxel: center, radius: 3.2)
@@ -3855,28 +3854,33 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             if let index = drivingIndex,
                world.vehicles.indices.contains(index) {
                 let v = world.vehicles[index]
-                // Attachée rigidement au véhicule : position
-                // recalculée depuis sa position courante, cap et
-                // distance lissés dans updateDriveCamera. Le pitch
-                // vise réellement l'ancre du véhicule, qui reste
-                // centrée au lieu de flotter en bas de l'écran.
-                camYaw = driveCamReady ? driveCamYaw
-                    : v.yaw + camYawOffset
-                let dist = driveCamReady ? driveCamDist
-                    : v.lengthM + 2.4
-                let back = forwardVector(yaw: camYaw, pitch: 0)
-                let anchor = v.pos + SIMD3(0, 1.35, 0)
-                    + v.forward * 0.3
-                let height = 1.35 + dist * 0.16
-                var pos = anchor - back * dist + SIMD3(0, height, 0)
-                camPitch = atan2(anchor.y - pos.y, dist)
-                    + camPitchOffset * 0.6
+                // Première personne obligatoire : œil conducteur
+                // rigidement attaché à l'habitacle (assiette du
+                // véhicule incluse), capot et tableau de bord
+                // devant, regard libre par offsets bornés.
+                let eye = v.driverEyeLocal
+                let pitchAngle = -v.pitch
+                var rightAxis = v.right * cos(v.roll)
+                    - SIMD3(0, sin(v.roll), 0)
+                var forwardAxis = v.forward * cos(pitchAngle)
+                    + SIMD3(0, sin(pitchAngle), 0)
+                rightAxis = simd_normalize(rightAxis)
+                forwardAxis = simd_normalize(
+                    forwardAxis
+                        - rightAxis * simd_dot(forwardAxis, rightAxis))
+                let upAxis = simd_normalize(
+                    simd_cross(rightAxis, forwardAxis))
+                var pos = v.pos + rightAxis * eye.x
+                    + upAxis * eye.y + forwardAxis * eye.z
                 if shake > 0.01 {
                     pos += SIMD3(Float.random(in: -1...1),
                                  Float.random(in: -1...1),
-                                 Float.random(in: -1...1)) * shake * 0.03
+                                 Float.random(in: -1...1)) * shake * 0.018
                 }
                 cameraPos = pos
+                camYaw = v.yaw + camYawOffset
+                camPitch = clampf(-0.03 + camPitchOffset
+                                  + v.pitch * 0.7, -0.85, 0.75)
             } else {
                 let bob = sin(bobPhase) * 0.035
                 var pos = eyePos + SIMD3(0, bob, 0)
@@ -3959,7 +3963,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
 
         // Véhicules dynamiques (modèles voxel fusionnés).
-        boxes.append(contentsOf: world.vehicleBoxes())
+        boxes.append(contentsOf: world.vehicleBoxes(drivingIndex: drivingIndex))
 
         // Battants de porte en plein pivotement (voxels retirés
         // pendant l'animation, reposés à l'arrivée).
@@ -4629,7 +4633,6 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         drivingIndex = nil
         gasHeld = false; brakeHeld = false; handbrakeHeld = false
         camYawOffset = 0; camPitchOffset = 0
-        driveCamReady = false
         driveCamFovBoost = 0
         refreshVehicleHUDVisibility()
         refreshActionButtonLabel()
@@ -4716,16 +4719,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         gasHeld = false; brakeHeld = false; handbrakeHeld = false
         actionHeld = false
         camYawOffset = 0; camPitchOffset = 0
-        driveCamYaw = v.yaw
-        driveCamDist = v.lengthM + 2.4
         driveCamFovBoost = 0
-        driveCamReady = true
         yaw = v.yaw
         playerPos = v.pos + SIMD3(0, 0.55, 0)
         playerVel = SIMD3(0, 0, 0)
         sound.play("door", volume: 0.8)
         sound.play("engine", volume: 0.55)
-        toast("Joystick : direction · Gaz / Frein à droite")
+        toast("Première personne · joystick direction · Gaz / Frein")
         refreshVehicleHUDVisibility()
         refreshVehiclePrompt()
     }
@@ -4780,54 +4780,25 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         return d
     }
 
-    /// Caméra conduite attachée au véhicule. La position est
-    /// recalculée rigidement depuis le véhicule au rendu ; ici on
-    /// ne lisse que le cap (retard borné, pas de décrochage en
-    /// virage), la distance (rentrée rapide devant un mur, sortie
-    /// lente sans saut) et le FOV de vitesse (plafonné).
+    /// Caméra conduite première personne : l'œil est calculé
+    /// au rendu depuis l'habitacle. Ici, retour progressif du
+    /// regard libre vers l'avant (doigt levé seulement) et FOV
+    /// de vitesse plafonné. Aucune distance, aucun orbite.
     private func updateDriveCamera(dt: Float) {
         guard let index = drivingIndex,
               world.vehicles.indices.contains(index) else { return }
         let v = world.vehicles[index]
-        if !driveCamReady {
-            driveCamYaw = v.yaw
-            driveCamDist = v.lengthM + 2.4
-            driveCamReady = true
-        }
-        // Retour du regard libre derrière le véhicule, seulement
-        // quand le doigt ne tient pas la visée.
         if lookTouch == nil {
-            let decay = max(0, 1 - dt * 1.6)
+            let decay = max(0, 1 - dt * 1.4)
             camYawOffset *= decay
             camPitchOffset *= decay
             if abs(camYawOffset) < 0.002 { camYawOffset = 0 }
             if abs(camPitchOffset) < 0.002 { camPitchOffset = 0 }
         }
-        let desiredYaw = v.yaw + camYawOffset
-        let yawError = angleDelta(driveCamYaw, desiredYaw)
-        // Lissage raide : retard maximal ~0,12 rad en virage soutenu.
-        driveCamYaw += yawError * min(1, dt * 11)
-        // Distance selon taille et vitesse, bornée par le mur
-        // derrière l'ancre.
-        let anchor = v.pos + SIMD3(0, 1.35, 0) + v.forward * 0.3
-        var desiredDist = clampf(v.lengthM + 2.4
-                                 + abs(v.speed) * 0.055,
-                                 6.4, 9.2)
-        let back = forwardVector(yaw: driveCamYaw, pitch: 0)
-        if let hit = world.raycast(origin: anchor,
-                                   direction: back * -1,
-                                   maxDistance: desiredDist) {
-            desiredDist = max(2.8, hit.distance - 0.35)
-        }
-        let distRate: Float = desiredDist < driveCamDist ? 10 : 3.2
-        driveCamDist += (desiredDist - driveCamDist)
-            * min(1, dt * distRate)
-        // FOV vitesse maîtrisé : +0,07 rad maximum, lissé.
-        let desiredBoost = clampf(abs(v.speed) / 27, 0, 1) * 0.07
+        let desiredBoost = clampf(abs(v.speed) / 27, 0, 1) * 0.05
         driveCamFovBoost += (desiredBoost - driveCamFovBoost)
             * min(1, dt * 3)
     }
-
     private func updateDriving(dt: Float) {
         guard let index = drivingIndex,
               world.vehicles.indices.contains(index) else {

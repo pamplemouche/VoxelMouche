@@ -67,6 +67,14 @@ struct VehicleState {
     var accel: Float = 9
     var smokeTimer: Float = 0
     var cachedBoxes: [BoxInstance]? = nil
+    var cachedFirstPersonBoxes: [BoxInstance]? = nil
+    /// Œil conducteur (mètres locaux : droite, haut, avant).
+    /// Première personne obligatoire : siège gauche, hauteur de
+    /// tête, dans l'habitacle, capot visible devant.
+    var driverEyeLocal: SIMD3<Float> {
+        kind == .van ? SIMD3(-0.45, 1.62, 1.45)
+                     : SIMD3(-0.38, 1.22, -0.20)
+    }
 
     var lengthM: Float { Float(lengthVox) * World.voxelSize }
     var widthM: Float { Float(widthVox) * World.voxelSize }
@@ -238,13 +246,28 @@ extension World {
     /// cuboïdes de même matériau : une voiture intacte tient en
     /// quelques dizaines de boîtes, une carrosserie écrasée en
     /// quelques centaines, recalculées seulement après dégâts.
-    func vehicleBoxes() -> [BoxInstance] {
+    /// Boîtes de rendu. Le véhicule conduit est rendu en
+    /// première personne : habitacle ouvert autour de l'œil
+    /// (vitres et carrosserie haute retirées du champ), capot,
+    /// montants, toit, tableau de bord et volant visibles.
+    /// Aucun mode troisième personne.
+    func vehicleBoxes(drivingIndex: Int? = nil) -> [BoxInstance] {
         var boxes: [BoxInstance] = []
         for i in vehicles.indices {
-            if vehicles[i].cachedBoxes == nil {
+            let driving = i == drivingIndex
+            if driving {
+                if vehicles[i].cachedFirstPersonBoxes == nil {
+                    vehicles[i].cachedFirstPersonBoxes =
+                        mergedVehicleBoxes(vehicles[i], firstPerson: true)
+                }
+            } else if vehicles[i].cachedBoxes == nil {
                 vehicles[i].cachedBoxes = mergedVehicleBoxes(vehicles[i])
             }
-            guard let local = vehicles[i].cachedBoxes else { continue }
+            // Habitacle recalculé chaque frame : le volant tourne.
+            let local = driving
+                ? (vehicles[i].cachedFirstPersonBoxes ?? [])
+                    + cockpitBoxes(vehicles[i])
+                : (vehicles[i].cachedBoxes ?? [])
             let v = vehicles[i]
             // Assiette réelle : la carrosserie suit pente et roulis
             // échantillonnés aux roues, elle ne flotte plus à plat
@@ -281,7 +304,75 @@ extension World {
         return boxes
     }
 
-    private func mergedVehicleBoxes(_ v: VehicleState) -> [BoxInstance] {
+    /// Voxels masqués depuis le siège conducteur : vitres
+    /// (pare-brise propre, aucun clipping), carrosserie haute
+    /// entre l'œil et l'avant. Restent visibles : capot et bas
+    /// de caisse, montants, bord de toit, arrière bas.
+    private func hiddenInFirstPerson(_ v: VehicleState,
+                                     ix: Int, iy: Int, iz: Int,
+                                     material: UInt8) -> Bool {
+        if material == Mat.glass { return true }
+        let dashTop = v.kind == .van ? 11 : 8
+        if iy <= dashTop { return false }
+        let pillar = ix <= 1 || ix >= v.widthVox - 2
+        let roof = iy >= v.heightVox - 2
+        return !(pillar || roof)
+    }
+
+    /// Habitacle première personne : tableau de bord, volant qui
+    /// tourne avec la direction, rétroviseurs, siège. Boîtes en
+    /// coordonnées locales, transformées comme la carrosserie.
+    private func cockpitBoxes(_ v: VehicleState) -> [BoxInstance] {
+        let eye = v.driverEyeLocal
+        let dark = SIMD4<Float>(0.10, 0.10, 0.12, 1)
+        let trim = SIMD4<Float>(0.22, 0.22, 0.25, 1)
+        let accent = SIMD4<Float>(1, 0.353, 0, 1)
+        let mirror = SIMD4<Float>(0.65, 0.80, 0.90, 1)
+        var boxes: [BoxInstance] = []
+        func box(_ x: Float, _ y: Float, _ z: Float,
+                 _ sx: Float, _ sy: Float, _ sz: Float,
+                 _ color: SIMD4<Float>, emissive: Float = 0) {
+            boxes.append(BoxInstance(
+                center: SIMD3(x, y, z), size: SIMD3(sx, sy, sz),
+                color: color, emissive: emissive))
+        }
+        let dashY: Float = v.kind == .van ? 1.16 : 0.96
+        // Tableau de bord + casquette + console centrale.
+        box(0, dashY, eye.z + 0.58, v.widthM - 0.16, 0.16, 0.38, dark)
+        box(eye.x, dashY + 0.10, eye.z + 0.50, 0.52, 0.07, 0.30, trim)
+        box(eye.x, dashY + 0.03, eye.z + 0.40, 0.34, 0.10, 0.03,
+            accent, emissive: 0.7)
+        box(0, 0.62, eye.z + 0.18, 0.34, 0.42, 0.85, dark)
+        // Volant : jante en 8 segments, moyeu, branches. Tourne
+        // avec l'angle de direction (amplifié, lisible).
+        let wheelC = SIMD3<Float>(eye.x, dashY - 0.02, eye.z + 0.40)
+        let wheelAngle = v.steerAngle * 2.4
+        for k in 0..<8 {
+            let a = Float(k) * Float.pi / 4 + wheelAngle
+            box(wheelC.x + cos(a) * 0.19, wheelC.y + sin(a) * 0.19,
+                wheelC.z, 0.13, 0.05, 0.045, dark)
+        }
+        box(wheelC.x, wheelC.y, wheelC.z, 0.16, 0.12, 0.06, trim)
+        box(wheelC.x, wheelC.y - 0.10, wheelC.z - 0.02,
+            0.05, 0.16, 0.04, dark)
+        // Rétroviseur intérieur + rétroviseurs latéraux.
+        box(0, eye.y + 0.30, eye.z + 0.52, 0.36, 0.11, 0.03, dark)
+        box(0, eye.y + 0.30, eye.z + 0.50, 0.32, 0.08, 0.015, mirror)
+        for side in [-1.0, 1.0] as [Float] {
+            box(side * (v.widthM / 2 + 0.07), eye.y + 0.04,
+                eye.z + 0.46, 0.05, 0.16, 0.22, dark)
+            box(side * (v.widthM / 2 + 0.04), eye.y + 0.04,
+                eye.z + 0.46, 0.015, 0.13, 0.18, mirror)
+        }
+        // Siège conducteur (visible en regardant en arrière).
+        box(eye.x, 0.78, eye.z - 0.42, 0.56, 0.88, 0.13, trim)
+        box(eye.x, 1.32, eye.z - 0.42, 0.30, 0.20, 0.11, dark)
+        return boxes
+    }
+
+    private func mergedVehicleBoxes(_ v: VehicleState,
+                                    firstPerson: Bool = false)
+        -> [BoxInstance] {
         var taken = [Bool](repeating: false, count: v.model.count)
         var boxes: [BoxInstance] = []
         let vs = World.voxelSize
@@ -291,18 +382,28 @@ extension World {
                     let start = v.localIndex(ix, iy, iz)
                     let m = v.model[start]
                     if m == Mat.air || taken[start] { continue }
+                    if firstPerson
+                        && hiddenInFirstPerson(v, ix: ix, iy: iy,
+                                               iz: iz, material: m) {
+                        continue
+                    }
                     // Expansion gloutonne x, puis z, puis y.
                     var ex = ix
                     while ex + 1 < v.widthVox
                         && v.model[v.localIndex(ex + 1, iy, iz)] == m
-                        && !taken[v.localIndex(ex + 1, iy, iz)] {
+                        && !taken[v.localIndex(ex + 1, iy, iz)]
+                        && !(firstPerson && hiddenInFirstPerson(
+                            v, ix: ex + 1, iy: iy, iz: iz, material: m)) {
                         ex += 1
                     }
                     var ez = iz
                     expandZ: while ez + 1 < v.lengthVox {
                         for x in ix...ex {
                             let j = v.localIndex(x, iy, ez + 1)
-                            if v.model[j] != m || taken[j] { break expandZ }
+                            if v.model[j] != m || taken[j]
+                                || (firstPerson && hiddenInFirstPerson(
+                                    v, ix: x, iy: iy, iz: ez + 1,
+                                    material: m)) { break expandZ }
                         }
                         ez += 1
                     }
@@ -311,7 +412,11 @@ extension World {
                         for z in iz...ez {
                             for x in ix...ex {
                                 let j = v.localIndex(x, ey + 1, z)
-                                if v.model[j] != m || taken[j] {
+                                if v.model[j] != m || taken[j]
+                                    || (firstPerson
+                                        && hiddenInFirstPerson(
+                                            v, ix: x, iy: ey + 1, iz: z,
+                                            material: m)) {
                                     break expandY
                                 }
                             }
@@ -614,6 +719,7 @@ extension World {
         }
         if removed > 0 {
             v.cachedBoxes = nil
+            v.cachedFirstPersonBoxes = nil
             vehicles[index] = v
             refreshVehicleDamage(index: index)
         }
@@ -706,6 +812,7 @@ extension World {
         }
         if removed > 0 {
             v.cachedBoxes = nil
+            v.cachedFirstPersonBoxes = nil
             vehicles[index] = v
             refreshVehicleDamage(index: index)
             if ignite && vehicles[index].health < 45
@@ -821,20 +928,27 @@ extension World {
             case 2: return 0.6
             case 3: return 1.0
             case 4: return 1.7
-            default: return 999
+            case 5: return 3.2
+            default: return 3.2
             }
         }
     }
+    /// Dureté franchissable en fonçant. Le métal/or/émeraude
+    /// (5) cède à haute vitesse, et en impacts répétés en
+    /// dessous : aucun mur visible n'est indestructible.
     static func vehicleMaxHardness(speed: Float) -> Int {
         if speed < 3.5 { return 1 }
         if speed < 6.5 { return 2 }
         if speed < 10 { return 3 }
-        return 4
+        if speed < 15 { return 4 }
+        return 5
     }
     static func vehicleCrushDepth(speed: Float, hardness: Int) -> Int {
         let base = (speed - 2.0) * 0.75
         let factor: Float = hardness <= 1 ? 0.25
-            : (hardness == 2 ? 0.55 : (hardness == 3 ? 0.85 : 1.15))
+            : (hardness == 2 ? 0.55
+               : (hardness == 3 ? 0.85
+                  : (hardness == 4 ? 1.15 : 1.35)))
         return max(0, min(11, Int(base * factor)))
     }
 
@@ -1220,6 +1334,7 @@ extension World {
                 vehicles[i].health = 0
                 vehicles[i].speed = 0
                 vehicles[i].cachedBoxes = nil
+                vehicles[i].cachedFirstPersonBoxes = nil
                 exploding.append(i)
             }
         }

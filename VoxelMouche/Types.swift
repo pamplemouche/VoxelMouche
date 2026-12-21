@@ -99,7 +99,9 @@ enum Mat {
     }
 
     /// Dureté : un outil ne détruit que les matériaux de dureté <= sa limite.
-    /// 9 = pratiquement indestructible (métal, or).
+    /// Aucun matériau visible n'est indestructible : le maximum est 5
+    /// (métal, or, émeraude), franchissable au chalumeau, aux
+    /// explosifs et en véhicule à haute vitesse ou en impacts répétés.
     static func hardness(_ m: UInt8) -> Int {
         // Un tas de gravats se dégage facilement, même en brique/béton
         // d'origine : ce n'est plus un mur.
@@ -117,7 +119,7 @@ enum Mat {
         case concrete, wallWhite, marble, stone, asphalt:
             return 4
         case metal, gold, emerald:
-            return 9
+            return 5
         default:
             return 2
         }

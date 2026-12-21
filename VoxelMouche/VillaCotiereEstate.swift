@@ -184,7 +184,7 @@ extension World {
             LootItem(pos: SIMD3(91.0, 8.0, 60.0), name: "Tableau de la suite principale", value: 2500),
             LootItem(pos: SIMD3(80.0, 4.8, 48.0), name: "Sculpture dragon du hall", value: 900),
             LootItem(pos: SIMD3(66.0, 4.8, 46.0), name: "Tableau du bureau", value: 1100),
-            LootItem(pos: SIMD3(34.0, 4.4, 47.0), name: "Trophée de la pièce secrète", value: 700),
+            LootItem(pos: SIMD3(31.0, 4.4, 52.0), name: "Trophée de la pièce secrète", value: 700),
             LootItem(pos: SIMD3(70.0, 1.4, 58.0), name: "Bobine du cinéma secret", value: 800),
             LootItem(pos: SIMD3(85.5, 11.0, 45.5), name: "Cachette de l'ascenseur", value: 1000),
             LootItem(pos: SIMD3(40.0, 4.4, 56.0), name: "Montre du garage", value: 600),
@@ -384,8 +384,14 @@ extension World {
         glazeX(z1 - 1, 320, 420, g + 40, g + 56)
         // Plancher d'étage, toit, escalier intérieur est.
         fill(x0, x1, g + 32, g + 32, z0, z1, Mat.wood)
-        fill(460, 498, g + 32, g + 32, 500, 560, Mat.air)
-        stairsZ(462, 479, 500, 60, g + 2, 30, Mat.woodDark)
+        // Escalier le long du mur sud, montée vers l'est : il ne
+        // traverse plus l'emplacement de la sportive jaune.
+        fill(400, 462, g + 32, g + 32, 558, 578, Mat.air)
+        for i in 0..<15 {
+            let sx0 = 400 + i * 4
+            fill(sx0, sx0 + 3, g + 2, g + 3 + i * 2, 560, 577,
+                 Mat.woodDark)
+        }
         flatRoofEstate(x0, x1, z0, z1, g + 63, Mat.roof)
         // 4 voitures, établis, casiers, pneus, posters, sculpture.
         car(334, 520, g + 2, alongX: false, length: 53, width: 21,
@@ -394,24 +400,28 @@ extension World {
             color: Mat.blue, frontNorth: true, name: "Break du garage")
         car(426, 520, g + 2, alongX: false, length: 45, width: 18,
             color: Mat.red, frontNorth: true, name: "Sportive du garage")
-        car(470, 485, g + 2, alongX: false, length: 45, width: 18,
+        car(468, 485, g + 2, alongX: false, length: 45, width: 18,
             color: Mat.yellow, frontNorth: true, name: "Sportive jaune")
-        table(306, 350, 560, 574, g + 2, g + 12, Mat.wood)
-        wardrobeZ(400, 450, g + 2, 562, 6, 22)
-        tireStack(306, 470, g + 2, 4)
+        wardrobeZ(360, 395, g + 2, 562, 6, 22)
+        tireStack(305, 486, g + 2, 3)
         paintingZ(360, 400, g + 38, g + 54, z1 - 3, Mat.red)
         paintingZ(420, 460, g + 38, g + 54, z1 - 3, Mat.blue)
         sphere(400, g + 44, 500, 8, Mat.gold)
         fill(396, 404, g + 33, g + 38, 496, 504, Mat.marble)
-        // Pièce secrète derrière le chariot à outils (ouest).
-        wallZ(338, 460, 540, g + 2, g + 31, Mat.brick,
-              openings: [(500, 508, g + 2, g + 23)])
-        fill(330, 337, g + 2, g + 14, 494, 514, Mat.metal)
-        fill(330, 337, g + 15, g + 16, 494, 514, Mat.red)
-        table(306, 330, 470, 485, g + 2, g + 11, Mat.woodDark)
-        bookshelfZ(304, 334, g + 2, 462)
-        crate(310, g + 2, 520, 10)
-        sphere(320, g + 20, 530, 5, Mat.gold)
+        // Pièce secrète ouest, derrière le chariot à outils.
+        // Cloison à x=318, à l'ouest de l'emplacement du van
+        // (x 324..344) : aucun véhicule ne spawn dans le mur,
+        // la sortie nord du van est libre. Chariot à côté de
+        // la porte, pas devant : passage 0,9 m dégagé.
+        wallZ(318, 460, 540, g + 2, g + 31, Mat.brick,
+              openings: [(512, 520, g + 2, g + 23)])
+        fill(309, 316, g + 2, g + 14, 494, 511, Mat.metal)
+        fill(309, 316, g + 15, g + 16, 494, 511, Mat.red)
+        table(302, 315, 470, 485, g + 2, g + 11, Mat.woodDark)
+        table(302, 315, 545, 560, g + 2, g + 11, Mat.wood)
+        bookshelfZ(304, 316, g + 2, 462)
+        crate(306, g + 2, 522, 8)
+        sphere(310, g + 20, 532, 4, Mat.gold)
         // Accès couvert garage -> villa + passerelle d'étage.
         fill(500, 619, g + 1, g + 1, 500, 539, Mat.pavement)
         fill(500, 619, g + 32, g + 32, 500, 539, Mat.wood)
@@ -439,7 +449,7 @@ extension World {
         wallZ(x0, z0, z1, 6, floorY - 1, Mat.stone)
         wallZ(x1 - 1, z0, z1, 6, floorY - 1, Mat.stone)
         wallZ(760, z0, z1, 6, floorY - 1, Mat.brick,
-              openings: [(500, 508, 6, 27)])
+              openings: [(555, 563, 6, 27)])
         wallZ(840, z0, z1, 6, floorY - 1, Mat.brick,
               openings: [(500, 508, 6, 27)])
         wallX(520, x0, x1, 6, floorY - 1, Mat.brick,
@@ -523,7 +533,7 @@ extension World {
         fill(622, 700, floorY + 24, floorY + 24, 500, 540, Mat.wood)
         stairsZ(680, 698, 500, 40, floorY + 1, 23, Mat.woodDark)
         chandelier(800, 480, upperY - 1)
-        paintingX(460, 500, floorY + 10, floorY + 24, 762, Mat.red)
+        paintingX(445, 475, floorY + 10, floorY + 24, 762, Mat.red)
         alarmPanelX(762, floorY + 10, 530)
         // Bureau/exposition + bibliothèque du passage secret.
         table(660, 720, 470, 495, floorY + 1, floorY + 11, Mat.woodDark)
@@ -538,7 +548,7 @@ extension World {
         bookshelfZ(640, 730, floorY + 1, 522)
         chandelier(700, 580, upperY - 1)
         // Cuisine + salle à manger communicantes, sortie terrasse.
-        table(850, 920, 460, 480, floorY + 1, floorY + 11, Mat.marble)
+        table(845, 900, 460, 480, floorY + 1, floorY + 11, Mat.marble)
         wardrobeZ(850, 915, floorY + 1, 442, 6, 24)
         table(860, 950, 555, 585, floorY + 1, floorY + 11, Mat.woodDark)
         for i in 0..<4 {
@@ -592,7 +602,7 @@ extension World {
         fill(850, 880, upperY + 1, upperY + 8, 490, 515, Mat.white)
         fill(885, 915, upperY + 1, upperY + 8, 490, 515, Mat.poolTile)
         bed(880, 560, upperY + 1, Mat.red)
-        sofaX(850, 920, 530, 550, upperY + 1, true, Mat.fabric)
+        sofaX(855, 925, 528, 545, upperY + 1, true, Mat.fabric)
         wardrobeZ(850, 930, upperY + 1, 522, 6, 24)
         paintingZ(880, 930, upperY + 10, upperY + 24, z1 - 3, Mat.gold)
         fill(850, 970, upperY, upperY, 620, 645, Mat.wood)
@@ -647,12 +657,12 @@ extension World {
         wallZ(x1 - 1, z0, z1, g + 2, g + 40, Mat.wallWhite)
         flatRoofEstate(x0, x1, z0, z1, g + 41, Mat.roof)
         // Bar, piste, banquettes, scène.
-        table(900, 1000, 730, 745, g + 2, g + 14, Mat.woodDark)
-        fill(920, 1000, g + 2, g + 2, 755, 790, Mat.carpet)
-        sofaX(890, 950, 780, 795, g + 2, false, Mat.fabric)
+        table(900, 995, 748, 763, g + 2, g + 14, Mat.woodDark)
+        fill(920, 1000, g + 2, g + 2, 766, 792, Mat.carpet)
+        sofaX(890, 950, 782, 796, g + 2, false, Mat.fabric)
         fill(1000, 1030, g + 2, g + 8, 750, 795, Mat.wood)
         sphere(960, g + 34, 760, 6, Mat.gold)
-        paintingZ(920, 970, g + 16, g + 32, z0 + 2, Mat.red)
+        paintingZ(975, 1025, g + 16, g + 32, z0 + 2, Mat.red)
         alarmPanelZ(1010, g + 12, z1 - 3)
     }
 
@@ -791,7 +801,7 @@ func villaCotiereDoorDefinitions() -> [Door] {
     return [
         d("Poste de garde", .z, 355, 98, g + 2, .glass),
         d("Garage pieton sud", .x, 440, 578, g + 2, .darkWood),
-        d("Garage secret", .z, 500, 338, g + 2, .wood),
+        d("Garage secret", .z, 512, 318, g + 2, .wood),
         d("Garage passerelle", .z, 520, 498, g + 34, .glass),
         d("Hall entree nord", .x, 795, 440, g + 9, .darkWood,
           height: 24, width: 12),
@@ -810,7 +820,7 @@ func villaCotiereDoorDefinitions() -> [Door] {
         d("Palier chambre", .z, 470, 840, g + 40, .wood),
         d("Palier suite", .z, 550, 840, g + 40, .darkWood),
         d("Suite balcon", .x, 900, 618, g + 40, .glass, width: 12),
-        d("Sous-sol cave", .z, 500, 760, 6, .wood),
+        d("Sous-sol cave", .z, 555, 760, 6, .wood),
         d("Sous-sol chambre forte", .z, 500, 840, 6, .darkWood),
         d("Sous-sol cinema", .x, 790, 520, 6, .darkWood),
         d("CLUB nord", .x, 950, 720, g + 2, .glass, width: 12),

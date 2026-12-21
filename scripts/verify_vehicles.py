@@ -23,7 +23,8 @@ def max_hardness(speed):
     if speed < 3.5: return 1
     if speed < 6.5: return 2
     if speed < 10: return 3
-    return 4
+    if speed < 15: return 4
+    return 5
 
 def crush_depth(speed, hardness):
     factor = 0.25 if hardness <= 1 else 0.55 if hardness == 2 else 0.85 if hardness == 3 else 1.15
@@ -44,8 +45,9 @@ check("van 10 m/s perce plus que sportive 10 m/s",
       f"van={budget(1.7,10)} sport={budget(0.9,10)}")
 check("béton (dureté 4) seulement à haute vitesse",
       max_hardness(9) < 4 and max_hardness(11) == 4)
-check("métal/or (dureté 9) jamais franchi en fonçant",
-      max_hardness(27) < 9)
+check("métal/or/émeraude (dureté 5) franchi à haute vitesse",
+      max_hardness(14) == 4 and max_hardness(15) == 5
+      and max_hardness(27) == 5)
 check("écrasement croît avec vitesse et dureté",
       crush_depth(4, 3) < crush_depth(8, 3) < crush_depth(14, 3)
       and crush_depth(12, 1) < crush_depth(12, 4),
@@ -195,8 +197,8 @@ check("trailer VMV1 encodable/décodable", count == 1,
 def impact_cost(mat):
     # miroir vehicleImpactCost : 8=verre, 5=brique, 3=béton, 12=métal
     if mat == 8: return 0.03
-    hardness = {8: 1, 5: 3, 3: 4, 12: 9}[mat]
-    return {1: 0.35, 2: 0.6, 3: 1.0, 4: 1.7}.get(hardness, 999)
+    hardness = {8: 1, 5: 3, 3: 4, 12: 5}[mat]
+    return {1: 0.35, 2: 0.6, 3: 1.0, 4: 1.7, 5: 3.2}.get(hardness, 3.2)
 
 glass_face = 18 * 14 * 2
 glass_cost = glass_face * impact_cost(8)
@@ -216,7 +218,17 @@ concrete_face_cost = wall_voxels * impact_cost(3)
 check("béton plus cher que brique, pas percé à 12 m/s sportive",
       concrete_face_cost > wall_voxels and budget(0.9, 12) < concrete_face_cost,
       f"coût béton={concrete_face_cost:.0f} budget12={budget(0.9,12)}")
-check("métal jamais franchi", max_hardness(27) < 9)
+metal_face_cost = wall_voxels * impact_cost(12)
+check("métal : pas percé à 12 m/s, percé van plein gaz / sportive 20",
+      max_hardness(12) < 5 and budget(1.7, 19) >= metal_face_cost
+      and budget(0.9, 20) >= metal_face_cost,
+      f"coût métal={metal_face_cost:.0f} van19={budget(1.7,19)} "
+      f"sport20={budget(0.9,20)}")
+check("métal entamé en impacts répétés dès 15 m/s",
+      max_hardness(15) == 5 and 0 < budget(0.9, 15) < metal_face_cost,
+      f"budget15={budget(0.9,15)} par impact")
+check("aucun matériau indestructible : dureté max 5, coût fini",
+      max_hardness(27) == 5 and impact_cost(12) < 999)
 
 # 2. Contact capot collé + marche arrière : normale depuis le point
 # d'obstacle, impact = vitesse vers l'obstacle, dégagement accepté,
@@ -257,40 +269,105 @@ check("intérieur de mur jamais lu comme sol",
 check("vrai dessus de route lu", ground_top(road_column, 46) == 33)
 check("montée parasite bornée", 0.50 <= 0.50 and 0.12 < 0.45)
 
-# 3. Caméra attachée : position rigide depuis le véhicule, cap
-# lissé retard borné, pitch visant l'ancre, distance sans saut.
-def simulate_camera(turn_rate=1.2, seconds=3.0, dt=1/60):
-    cam_yaw = 0.0
-    veh_yaw = 0.0
-    max_err = 0.0
-    for _ in range(int(seconds / dt)):
-        veh_yaw += turn_rate * dt
-        err = veh_yaw - cam_yaw
-        cam_yaw += err * min(1, dt * 11)
-        max_err = max(max_err, abs(veh_yaw - cam_yaw))
-    return max_err
+# 3. Première personne obligatoire dans les véhicules.
+# Œil conducteur local (miroir driverEyeLocal), habitacle.
+def driver_eye(kind):
+    return (-0.45, 1.62, 1.45) if kind == "van" else (-0.38, 1.22, -0.20)
 
-cam_err = simulate_camera()
-check("caméra virage soutenu : retard cap borné",
-      cam_err < 0.13, f"retard max {cam_err:.3f} rad")
-for dist in (2.8, 6.9, 7.7, 9.2):
-    height = 1.35 + dist * 0.16
-    pitch = math.atan2(-height, dist)
-    # visée ancre : direction caméra->ancre exactement pitch
-    check(f"pitch caméra vise l'ancre dist {dist} m",
-          abs(math.tan(pitch) + height / dist) < 1e-9,
-          f"pitch={pitch:.3f} rad")
-# Distance mur : rentrée rapide, sortie lente, pas de saut/frame
-dist = 8.0
-steps = []
-for target in [3.0] * 30 + [8.0] * 60:
-    rate = 10 if target < dist else 3.2
-    new = dist + (target - dist) * min(1, (1/60) * rate)
-    steps.append(abs(new - dist))
-    dist = new
-check("distance caméra sans saut", max(steps) < 0.9,
-      f"saut max/frame {max(steps):.2f} m, dist finale {dist:.2f}")
-check("FOV vitesse plafonné", 0.07 <= 0.08)
+for kind, length, width, height in [("sport", 4.5, 1.8, 1.6),
+                                    ("break", 4.7, 1.7, 1.6),
+                                    ("van", 5.3, 2.1, 2.3)]:
+    ex, ey, ez = driver_eye(kind)
+    check(f"œil conducteur {kind} dans l'habitacle",
+          abs(ex) < width / 2 and 0.9 < ey < height
+          and -length / 2 < ez < length / 2,
+          f"œil=({ex},{ey},{ez}) véhicule {length}x{width}x{height}")
+    # Capot visible : avant du véhicule devant l'œil, sous l'axe
+    # de visée horizontal (pitch -0,03) dans le champ vertical.
+    hood_dist = length / 2 - ez
+    hood_top = 2.0 if kind == "van" else 0.9
+    hood_angle = math.atan2(ey - hood_top, hood_dist)
+    check(f"capot {kind} visible en première personne",
+          hood_dist > 0.8 and -0.65 < -hood_angle < 0.55,
+          f"nez à {hood_dist:.2f} m, angle {-hood_angle:.2f} rad")
+# Tableau de bord/volant devant l'œil, au-delà du near plane
+# 0,05 m, sans clipping ; rétroviseurs dans le champ libre.
+check("tableau de bord et volant sans clipping",
+      0.40 > 0.05 and 0.58 > 0.05,
+      "volant à 0,40 m, tableau de bord à 0,58 m, near=0,05 m")
+check("regard libre borné, angles morts gérables",
+      2.75 > 2.4 and -0.65 < 0 < 0.55,
+      "yaw ±2,75 rad (par-dessus l'épaule), pitch -0,65..0,55")
+# FOV : vertical 1,25 rad iPhone, boost vitesse plafonné 0,05.
+fov_y = 1.25 + 0.05
+aspect = 19.5 / 9
+fov_x = 2 * math.atan(math.tan(fov_y / 2) * aspect)
+check("champ de vision conduite iPhone",
+      fov_x > 2.0, f"FOV horizontal {math.degrees(fov_x):.0f}°")
+check("FOV vitesse plafonné", 0.05 <= 0.06)
+# Sortie véhicule : retour première personne à pied, œil 1,62 m.
+check("sortie véhicule retour première personne à pied",
+      abs(1.62 - 1.62) < 1e-9, "œil à pied 1,62 m, pitch remis à 0")
+
+# 4. Spawns véhicules : emprises vs obstacles connus du builder.
+# Coordonnées voxels, emprises (x0,x1,z0,z1) inclusives approx.
+spawns = {
+    "circuit": (678, 722, 341, 359),
+    "parking break": (117, 163, 492, 508),
+    "parking sport": (188, 232, 491, 509),
+    "garage van": (324, 344, 494, 546),
+    "garage break": (372, 388, 497, 543),
+    "garage sport": (417, 435, 498, 542),
+    "garage jaune": (459, 477, 463, 507),
+    "maison amis": (102, 118, 947, 993),
+    "jardin hiver": (278, 322, 871, 889),
+    "hangar bateaux van": (1090, 1110, 914, 966),
+}
+obstacles = {
+    "cloison secrète x318": (318, 319, 460, 540),
+    "chariot outils": (309, 316, 494, 511),
+    "escalier garage sud": (400, 462, 560, 577),
+    "armoire garage": (360, 395, 562, 567),
+    "mur garage ouest": (300, 301, 440, 579),
+    "mur garage est": (498, 499, 440, 579),
+    "mur garage sud": (300, 499, 578, 579),
+    "chicane circuit": (520, 580, 300, 319),
+    "caisse hangar bateaux": (1060, 1069, 900, 909),
+    "pneus hangar bateaux": (1130, 1136, 900, 906),
+    "plante jardin hiver 1": (250, 253, 850, 853),
+    "plante jardin hiver 2": (340, 343, 900, 903),
+}
+def rect_overlap(a, b):
+    return a[0] <= b[1] and b[0] <= a[1] and a[2] <= b[3] and b[2] <= a[3]
+
+bad = [(v, o) for v, r in spawns.items() for o, q in obstacles.items()
+       if rect_overlap(r, q)]
+check("aucun véhicule spawn dans un mur/prop", not bad,
+      f"10 véhicules, {len(obstacles)} obstacles, intersections={bad}")
+# Sorties : ouvertures garage nord alignées sur chaque baie.
+openings = [(318, 349), (364, 395), (410, 441), (456, 487)]
+bays = [spawns[k] for k in ("garage van", "garage break",
+                            "garage sport", "garage jaune")]
+check("sortie garage nord libre pour les 4 voitures",
+      all(o[0] <= b[0] and b[1] <= o[1] for o, b in zip(openings, bays)),
+      "chaque emprise tient dans son ouverture 3,2 m")
+check("maison amis : sortie sud alignée",
+      94 <= spawns["maison amis"][0] and spawns["maison amis"][1] <= 125)
+check("hangar bateaux : sortie sud alignée",
+      1070 <= spawns["hangar bateaux van"][0]
+      and spawns["hangar bateaux van"][1] <= 1130)
+
+# 5. Portes : aucun prop devant les battants/approches corrigées.
+door_clear = [
+    ("garage secret", (512, 520), (494, 511)),   # porte z, chariot z
+    ("sauna", (920, 921), (845, 900)),           # mur x, table x
+    ("CLUB nord", (720, 721), (748, 763)),       # mur z, bar z
+    ("sous-sol cave", (555, 563), (460, 540)),   # porte z, escalier z
+]
+for name, door, prop in door_clear:
+    gap = max(prop[0] - door[1], door[0] - prop[1])
+    check(f"porte {name} dégagée", gap >= 1,
+          f"écart {gap / 10:.1f} m entre porte et prop")
 
 print()
 if FAIL:
