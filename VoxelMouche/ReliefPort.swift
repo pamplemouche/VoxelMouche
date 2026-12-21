@@ -17,10 +17,18 @@ import Foundation
 ///   qui descend vers le port, prairie et chemin de bordure à
 ///   l'ouest (caméra du chemin des collines en (440, 140)) ;
 /// - sud-est : colline du port (y50) percée d'un tunnel voûté,
-///   point de vue sur le port, quai nord avec hangar (butin
-///   « Argenterie du port » en (580, 450)), grue jaune, conteneurs,
-///   bassin d'eau au sud avec bateau, jetée, digue et phare,
-///   caméra du port en (520, 430).
+///   point de vue sur le port, quai nord calme avec hangar (butin
+///   « Argenterie du port » en (580, 450)), grue jaune et un seul
+///   conteneur au sol, bassin d'eau au sud avec bateau, digue et
+///   brise-lames nus, caméra du port en (520, 430).
+///
+/// Apaisement (édition locale, sans changement d'accès) : pentes
+/// lissées et flancs de l'est abaissés à sommets inchangés (les
+/// terrasses, le refuge, le tunnel et les caméras gardent leurs
+/// hauteurs et supports), bruit de pente raréfié, capuchons plus
+/// herbeux, meubles et props périphériques retirés, végétation
+/// regroupée en masses de bordure plutôt qu'éparpillée. Grandes
+/// surfaces calmes : prairie, quais et digue largement nus.
 ///
 /// Le relief est plein (colonnes pierre + capuchon herbe/roche/neige) :
 /// aucun flottant, effondrement sain, et le RLE de sauvegarde reste
@@ -78,13 +86,17 @@ extension World {
         return 0
     }
 
-    /// Bruit déterministe par blocs de 8 voxels, -1...1 : casse la
-    /// régularité des pentes sans multiplier les runs RLE comme le
-    /// ferait un bruit par colonne.
+    /// Bruit déterministe par blocs de 8 voxels, -1...1 mais nul
+    /// trois fois sur cinq : juste assez pour casser la régularité
+    /// des pentes, sans les rendre rugueuses ni multiplier les
+    /// runs RLE comme le ferait un bruit par colonne.
     private func rpNoise(_ x: Int, _ z: Int) -> Int {
         var h = UInt32(x / 8) &* 374761393 &+ UInt32(z / 8) &* 668265263
         h = (h ^ (h >> 13)) &* 1274126177
-        return Int((h >> 16) % 3) - 1
+        let pick = Int((h >> 16) % 5)
+        if pick == 0 { return -1 }
+        if pick == 4 { return 1 }
+        return 0
     }
 
     private func rpLerp(_ a: Int, _ b: Int, _ i: Int, _ n: Int) -> Int {
@@ -105,11 +117,12 @@ extension World {
 
     private func rpNorthHeight(_ x: Int, _ z: Int) -> Int {
         let crest = rpNorthCrest(x)
-        // Plateau de crête z0-12, deux ressauts rocheux, pied de
-        // pente vers le couloir z53-57 le long des haies/jardins.
-        let f = rpProfile([(0, 1000), (12, 1000), (16, 780),
-                           (20, 740), (24, 520), (30, 460),
-                           (36, 300), (44, 180), (52, 60), (56, 0)], z)
+        // Plateau de crête z0-12, pente régulière sans ressaut
+        // marqué, pied de pente vers le couloir z53-57 le long
+        // des haies/jardins (mêmes extrémités qu'avant).
+        let f = rpProfile([(0, 1000), (12, 1000), (20, 760),
+                           (28, 540), (36, 340), (44, 180),
+                           (52, 60), (56, 0)], z)
         var h = 4 + (crest - 4) * f / 1000
         if h > 10 { h += rpNoise(x, z) }
         return max(4, h)
@@ -132,19 +145,27 @@ extension World {
         // x30-32 : le profil est comprimé sur 29 voxels.
         let px = z >= 318 ? x * 40 / 29 : x
         let crest = rpWestCrest(z)
-        let f = rpProfile([(0, 1000), (10, 1000), (14, 760),
-                           (18, 720), (22, 500), (27, 430),
-                           (32, 260), (37, 90), (40, 0)], px)
+        let f = rpProfile([(0, 1000), (10, 1000), (18, 720),
+                           (25, 470), (32, 260), (37, 90),
+                           (40, 0)], px)
         var h = 4 + (crest - 4) * f / 1000
         if h > 10 { h += rpNoise(x + 911, z) }
         return max(4, h)
     }
 
-    /// Massif de l'est : somme de cônes elliptiques adoucis.
-    /// Sommets : grand sommet (575, 95) y82, sommet est (660, 185)
-    /// y70, épaule sud (505, 215) y54, éperon nord-est (680, 55)
-    /// y60, mamelon de la caméra (448, 140) y20, colline du port
-    /// (645, 355) y50. Le reste retombe en prairie (y4).
+    /// Massif de l'est : somme de cônes elliptiques dont
+    /// l'exposant passe de 1,8 à 2,1 : mêmes sommets et rayons,
+    /// flancs et vallées plus bas, masses moins écrasantes.
+    /// Sommets : grand sommet (575, 95) y82, sommet est
+    /// (660, 185) y70, épaule sud (505, 215) y54, éperon
+    /// nord-est (680, 55) y60, mamelon de la caméra (448, 140)
+    /// y20 (sommet inchangé, support caméra), colline du port
+    /// (645, 355) y50. Couverture du tunnel : ~21 voxels au
+    /// centre, ~7 aux extrémités au-dessus de la voûte y25.
+    /// Le reste retombe en prairie (y4). Chemins, ruisseau,
+    /// quai et tunnel sont taillés après la sculpture et leurs
+    /// colonnes sont pleines : aucun accès ne peut se boucher
+    /// ni flotter si un flanc baisse de quelques voxels.
     private func rpEastHeight(_ x: Int, _ z: Int) -> Int {
         let cones: [(Int, Int, Int, Int, Int)] = [
             (575, 95, 120, 80, 78),
@@ -160,7 +181,7 @@ extension World {
             let dz = Double(z - cone.1) / Double(cone.3)
             let q = dx * dx + dz * dz
             if q < 1 {
-                h += Double(cone.4) * pow(1 - q, 1.8)
+                h += Double(cone.4) * pow(1 - q, 2.1)
             }
         }
         var height = Int(h)
@@ -171,10 +192,12 @@ extension World {
 
     // MARK: - Colonnes de relief
 
-    /// Matériau de surface selon l'altitude : herbe, roche, neige.
+    /// Matériau de surface selon l'altitude : herbe jusqu'assez
+    /// haut (collines vertes et calmes), roche puis neige
+    /// seulement près des sommets.
     private func rpCapMaterial(_ h: Int) -> UInt8 {
-        if h >= 72 { return Mat.white }
-        if h >= 56 { return Mat.stone }
+        if h >= 76 { return Mat.white }
+        if h >= 62 { return Mat.stone }
         return Mat.grass
     }
 
@@ -366,24 +389,6 @@ extension World {
         fill(x, x + 16, top + 6, top + 10, z, z + 1, Mat.wood)
     }
 
-    /// Longue-vue de point de vue : socle pierre, fourche, tube
-    /// métal en escalier de voxels (relié face à face) pointé vers
-    /// `dirZ` (+1 sud, -1 nord) en montant.
-    private func rpTelescope(_ x: Int, _ z: Int, _ top: Int, _ dirZ: Int) {
-        fill(x - 2, x + 2, top + 1, top + 7, z - 2, z + 2, Mat.stone)
-        fill(x - 1, x + 1, top + 8, top + 9, z - 1, z + 1, Mat.metal)
-        var i = 0
-        while i < 12 {
-            let ty = top + 10 + i / 2
-            let tz = z + dirZ * i
-            fill(x - 1, x + 1, ty, ty + 1, tz, tz, Mat.metal)
-            i += 1
-        }
-        let endZ = z + dirZ * 12
-        fill(x - 1, x + 1, top + 16, top + 17, endZ, endZ, Mat.glass)
-        fill(x - 1, x + 1, top + 9, top + 10, z - dirZ,
-             z - dirZ, Mat.black)
-    }
 
     /// Mât de drapeau sur sol `top`.
     private func rpFlag(_ x: Int, _ z: Int, _ top: Int) {
@@ -433,8 +438,6 @@ extension World {
         rpPlatform(376, 404, 3, 18, 64, Mat.pavement)
         rpRailingX(376, 404, 17, 64)
         rpBench(380, 10, 64)
-        rpTelescope(396, 8, 64, 1)
-        rpFlag(378, 5, 64)
         // Deux escaliers sud vers le couloir des jardins (z53-57,
         // pavé le long de la haie nord du domaine).
         fill(30, 445, 4, 4, 53, 56, Mat.pavement)
@@ -460,7 +463,6 @@ extension World {
         rpPlatform(2, 16, 358, 382, 60, Mat.pavement)
         rpRailingZ(358, 382, 15, 60)
         rpBench(4, 366, 60)
-        rpFlag(4, 360, 60)
         // Escalier depuis l'extrémité ouest de l'allée privée.
         fill(39, 52, 4, 4, 284, 301, Mat.pavement)
         rpStairX(286, 299, 38, 5, 12, rpWestCrest(292))
@@ -480,15 +482,14 @@ extension World {
         rpPathSegment(440, 144, 16, 475, 148, 10, 11, Mat.sand)
         rpPathSegment(475, 148, 10, 520, 168, 12, 11, Mat.sand)
         rpPathSegment(520, 168, 12, 545, 180, 20, 11, Mat.sand)
+        // Plateforme et mât seuls : rien ne distrait la caméra
+        // des collines ni ne charge le mamelon.
         rpPlatform(432, 452, 128, 140, 16, Mat.pavement)
         rpCameraMast(440, 140, 16, 34)
-        rpBench(434, 130, 16)
-        rpSign(430, 152, 8)
 
         // --- Portail de l'allée vers les collines et le port.
         rpPathSegment(412, 295, 4, 465, 288, 5, 13, Mat.sand)
         rpSign(416, 282, 4)
-        rpLamp(418, 282, 4)
         // Lacets de l'épaule sud (belvédère y52).
         rpPathSegment(465, 288, 5, 470, 255, 14, 11, Mat.sand)
         rpPathSegment(470, 255, 14, 530, 245, 28, 11, Mat.sand)
@@ -507,7 +508,6 @@ extension World {
         rpPathSegment(635, 150, 52, 660, 185, 68, 11, Mat.sand)
         rpPlatform(646, 674, 172, 198, 68, Mat.pavement)
         rpBench(652, 178, 68)
-        rpFlag(650, 175, 68)
 
         // --- Colline du port : chemin de crête et point de vue.
         rpPathSegment(515, 298, 5, 545, 322, 12, 11, Mat.sand)
@@ -530,8 +530,6 @@ extension World {
         // Mare de source et rochers.
         fill(446, 467, 1, 1, 222, 238, Mat.stone)
         fill(448, 465, 2, 3, 224, 236, Mat.water)
-        rpRock(448, 226, 4, 4)
-        rpRock(464, 234, 4, 5)
         // Chenal nord-sud jusqu'au quai.
         fill(452, 461, 1, 1, 239, 468, Mat.stone)
         fill(452, 461, 2, 3, 239, 468, Mat.water)
@@ -667,7 +665,6 @@ extension World {
         // Rampe du portail des jardins vers le quai ouest du canal.
         rpPathSegment(412, 447, 4, 438, 447, 7, 13, Mat.pavement)
         rpSign(416, 434, 4)
-        rpLamp(418, 434, 4)
         // Rampe sud : prairie vers le quai ouest.
         rpPathSegment(426, 520, 5, 446, 520, 7, 13, Mat.pavement)
 
@@ -675,20 +672,12 @@ extension World {
         // on ressort par les escaliers immergés.
         fill(470, 693, 0, 1, 469, 543, Mat.stone)
         fill(470, 693, 2, 4, 469, 543, Mat.water)
-        // Digue est praticable et brise-lames sud, phare au coin.
+        // Digue est praticable et brise-lames sud, volontairement
+        // nus : grandes surfaces calmes, aucun phare ni mobilier.
         fill(694, 703, 0, 7, 469, 543, Mat.stone)
         fill(694, 703, 8, 8, 469, 543, Mat.pavement)
         fill(560, 703, 0, 7, 536, 543, Mat.stone)
         fill(560, 703, 8, 8, 536, 543, Mat.pavement)
-        rpRailingZ(469, 543, 701, 8)
-        rpBeacon(696, 534, 8)
-        rpLamp(697, 485, 8)
-        rpLamp(697, 515, 8)
-        // Enrochements au pied de la digue et du brise-lames.
-        rpRock(690, 490, 3, 5)
-        rpRock(690, 525, 3, 6)
-        rpRock(600, 532, 3, 5)
-        rpRock(655, 532, 3, 6)
         // Escalier immergé de la digue.
         fill(688, 693, 0, 5, 500, 507, Mat.stone)
         fill(684, 687, 0, 3, 500, 507, Mat.stone)
@@ -702,89 +691,49 @@ extension World {
         var fenderX = 480
         while fenderX < 690 {
             fill(fenderX, fenderX + 4, 3, 6, 469, 469, Mat.black)
-            fenderX += 36
+            fenderX += 72
         }
         var fenderZ = 482
         while fenderZ < 535 {
             fill(470, 470, 3, 6, fenderZ, fenderZ + 4, Mat.black)
-            fenderZ += 36
+            fenderZ += 72
         }
 
         rpBuildHangar()
         rpBuildCrane()
         rpBuildBoat()
-        rpBuildJetty()
 
         // Caméra du port : mât sur le bord nord du quai, ancre
         // (520, 430), regard sud sur hangar, grue et bassin.
         rpCameraMast(520, 430, 7, 33)
-        rpLamp(500, 426, 7)
-        rpLamp(620, 426, 7)
-        rpLamp(690, 426, 7)
-        rpLamp(446, 500, 7)
-        rpLamp(446, 535, 7)
-        // Conteneurs et stockage sur le quai nord-ouest.
+        // Stockage minimal au nord-ouest du hangar, loin de la
+        // caméra et des portes : un conteneur, une palette, deux
+        // barils. Le reste du quai reste une grande surface nue.
         rpContainer(472, 438, 8, Mat.red)
-        rpContainer(472, 438, 21, Mat.blue)
-        rpContainer(472, 454, 8, Mat.emerald)
-        rpPallet(508, 440, 7)
         rpPallet(508, 454, 7)
         rpBarrel(532, 436, 7, Mat.blue)
         rpBarrel(538, 436, 7, Mat.red)
-        rpBarrel(532, 442, 7, Mat.black)
-        rpCrate(626, 8, 438, 7)
-        rpCrate(626, 15, 438, 6)
-        rpCrate(636, 8, 452, 6)
-        rpPallet(618, 454, 7)
-        rpForklift(478, 424, 7)
-        // Bollards le long des quais (gaps : passerelle, jetée, grue).
+        // Bollards espacés le long des quais (gaps : passerelle
+        // du bateau, grue ; amarres du bateau conservées).
         var bx = 478
         while bx < 695 {
-            if !(bx >= 492 && bx <= 520) && !(bx >= 556 && bx <= 578)
+            if !(bx >= 556 && bx <= 578)
                 && !(bx >= 640 && bx <= 690) {
                 rpBollard(bx, 465, 7)
             }
-            bx += 28
+            bx += 56
         }
         var bz = 482
         while bz < 538 {
             rpBollard(464, bz, 7)
-            bz += 28
+            bz += 56
         }
-        rpBench(486, 424, 7)
-        rpSign(466, 426, 7)
+        // Bollards des deux amarres du bateau, sous leurs cordes.
+        rpBollard(532, 465, 7)
+        rpBollard(624, 465, 7)
     }
 
-    /// Phare de digue : tour rayée rouge/blanc, galerie, lampe.
-    private func rpBeacon(_ x: Int, _ z: Int, _ top: Int) {
-        fill(x, x + 5, top + 1, top + 8, z, z + 5, Mat.white)
-        fill(x, x + 5, top + 9, top + 14, z, z + 5, Mat.red)
-        fill(x, x + 5, top + 15, top + 20, z, z + 5, Mat.white)
-        fill(x - 1, x + 6, top + 21, top + 21, z - 1, z + 6, Mat.black)
-        fill(x + 1, x + 4, top + 22, top + 25, z + 1, z + 4, Mat.yellow)
-        fill(x, x + 5, top + 26, top + 27, z, z + 5, Mat.black)
-        fill(x + 2, x + 3, top + 28, top + 28, z + 2, z + 3, Mat.black)
-    }
 
-    /// Chariot élévateur jaune, fourches et palette chargée.
-    private func rpForklift(_ x: Int, _ z: Int, _ top: Int) {
-        fill(x + 1, x + 4, top + 1, top + 5, z, z + 3, Mat.black)
-        fill(x + 1, x + 4, top + 1, top + 5, z + 9, z + 12, Mat.black)
-        fill(x + 11, x + 14, top + 1, top + 5, z, z + 3, Mat.black)
-        fill(x + 11, x + 14, top + 1, top + 5, z + 9, z + 12, Mat.black)
-        fill(x, x + 15, top + 5, top + 10, z + 1, z + 11, Mat.yellow)
-        fill(x + 2, x + 9, top + 11, top + 18, z + 2, z + 10, Mat.black)
-        fill(x + 3, x + 8, top + 12, top + 17, z + 3, z + 9, Mat.glass)
-        fill(x + 1, x + 10, top + 19, top + 20, z + 1, z + 11, Mat.yellow)
-        // Mât de levage et fourches à l'est, palette en l'air reliée.
-        fill(x + 16, x + 17, top + 1, top + 24, z + 1, z + 2, Mat.black)
-        fill(x + 16, x + 17, top + 1, top + 24, z + 10, z + 11, Mat.black)
-        fill(x + 16, x + 17, top + 23, top + 24, z + 1, z + 11, Mat.black)
-        fill(x + 18, x + 27, top + 8, top + 8, z + 2, z + 3, Mat.metal)
-        fill(x + 18, x + 27, top + 8, top + 8, z + 9, z + 10, Mat.metal)
-        fill(x + 18, x + 27, top + 9, top + 9, z + 1, z + 11, Mat.wood)
-        rpCrate(x + 19, top + 10, z + 2, 7)
-    }
 
     /// Hangar de quai x548-612, z434-464 : brique et bois, grande
     /// porte sud ouverte, porte ouest, toit en pente, stockage et
@@ -841,21 +790,16 @@ extension World {
             }
             gz += 1
         }
-        // Intérieur : rayonnages, caisses, barils, établi.
-        fill(552, 608, 8, 20, 437, 439, Mat.woodDark)
+        // Intérieur calme : rayonnage bas sur la moitié ouest du
+        // mur nord, une caisse, rien d'autre — la porte sud et le
+        // butin restent dégagés et lisibles.
+        fill(552, 580, 8, 16, 437, 439, Mat.woodDark)
         var shelfX = 554
-        while shelfX < 604 {
-            fill(shelfX, shelfX + 6, 10, 13, 437, 439, Mat.books)
-            fill(shelfX, shelfX + 6, 16, 19, 437, 439, Mat.wood)
+        while shelfX < 574 {
+            fill(shelfX, shelfX + 6, 10, 13, 437, 439, Mat.wood)
             shelfX += 10
         }
         rpCrate(554, 8, 452, 7)
-        rpCrate(554, 15, 452, 6)
-        rpCrate(596, 8, 446, 7)
-        rpBarrel(602, 456, 7, Mat.blue)
-        rpBarrel(596, 456, 7, Mat.red)
-        fill(600, 608, 8, 13, 440, 446, Mat.wood)
-        fill(600, 608, 14, 14, 440, 446, Mat.woodDark)
         // Butin : caisse-présentoir sous l'ancre (580, 450), surface
         // y11, argenterie métal/blanc autour, visible par la porte.
         rpCrate(576, 8, 446, 8)
@@ -865,7 +809,6 @@ extension World {
         putRaw(577, 12, 452, Mat.white)
         putRaw(583, 12, 452, Mat.white)
         rpLamp(556, 458, 7)
-        rpLamp(604, 458, 7)
     }
 
     /// Grue portique jaune x645-685 : quatre jambes, contreventements,
@@ -910,12 +853,11 @@ extension World {
         fill(665, 666, 28, 43, 484, 485, Mat.black)
         fill(652, 680, 27, 27, 478, 492, Mat.metal)
         rpContainer(652, 478, 14, Mat.blue)
-        rpLamp(648, 464, 7)
     }
 
     /// Bateau de pêche/barge x520-635, z478-505 : coque galbée en
     /// contact avec l'eau et le fond peu profond, pont bois, cabine
-    /// vitrée, cheminée, mât et gréement, caisses sur pont,
+    /// vitrée, cheminée, mât et gréement, pont dégagé,
     /// passerelle depuis le quai et amarres aux bollards.
     private func rpBuildBoat() {
         // Coque pleine par tranches : poupe droite à l'ouest, étrave
@@ -994,14 +936,8 @@ extension World {
         }
         rpRope(597, 50, 491, 633, 14, 491)
         rpRope(596, 50, 490, 524, 14, 490)
-        // Cargaison de pont : caisses, barils, cordage enroulé.
-        rpCrate(578, 10, 484, 7)
-        rpCrate(578, 17, 484, 6)
-        rpBarrel(588, 496, 9, Mat.blue)
-        rpBarrel(582, 496, 9, Mat.red)
-        fill(606, 614, 10, 10, 482, 490, Mat.sand)
-        fill(608, 612, 11, 11, 484, 488, Mat.sand)
-        fill(609, 611, 10, 11, 485, 487, Mat.wood)
+        // Pont dégagé : aucune cargaison, la circulation de la
+        // passerelle à l'étrave reste libre.
         // Passerelle du quai au pont, piles dans l'eau, garde-corps.
         fill(562, 571, 8, 8, 464, 480, Mat.wood)
         fill(562, 563, 0, 7, 470, 472, Mat.woodDark)
@@ -1012,46 +948,6 @@ extension World {
         rpRope(622, 11, 482, 626, 12, 466)
     }
 
-    /// Jetée bois x498-515 vers le bassin, plateforme d'extrémité,
-    /// petit canot amarré à l'ouest, échelle de remontée.
-    private func rpBuildJetty() {
-        fill(498, 515, 7, 8, 469, 505, Mat.wood)
-        var plankZ = 469
-        while plankZ <= 505 {
-            fill(498, 515, 8, 8, plankZ, plankZ, Mat.woodDark)
-            plankZ += 6
-        }
-        fill(490, 523, 7, 8, 496, 512, Mat.wood)
-        for pile in [(499, 472), (512, 472), (499, 490), (512, 490),
-                     (492, 498), (518, 498), (492, 508), (518, 508)] {
-            fill(pile.0, pile.0 + 2, 0, 6, pile.1, pile.1 + 2,
-                 Mat.woodDark)
-        }
-        rpRailingZ(469, 495, 498, 8)
-        rpRailingZ(469, 495, 514, 8)
-        rpRailingX(490, 523, 511, 8)
-        rpBollard(494, 500, 8)
-        rpBollard(516, 500, 8)
-        rpLamp(504, 504, 8)
-        rpCrate(510, 9, 498, 6)
-        // Marches immergées au bout de la jetée.
-        fill(500, 513, 0, 5, 513, 515, Mat.stone)
-        fill(500, 513, 0, 3, 516, 518, Mat.stone)
-        // Canot : coque rouge en contact avec l'eau, bancs, rames.
-        var x = 478
-        while x <= 494 {
-            var halfBeam = 6
-            if x > 488 { halfBeam = 6 - (x - 488) }
-            if x < 482 { halfBeam = 4 + (x - 478) / 2 }
-            fill(x, x, 2, 5, 495 - halfBeam, 495 + halfBeam, Mat.red)
-            fill(x, x, 6, 6, 495 - halfBeam, 495 + halfBeam, Mat.white)
-            x += 1
-        }
-        fill(480, 492, 6, 6, 491, 499, Mat.wood)
-        fill(483, 484, 7, 7, 490, 500, Mat.woodDark)
-        fill(488, 489, 7, 7, 490, 500, Mat.woodDark)
-        rpRope(492, 7, 495, 496, 12, 501)
-    }
 
     // MARK: - Tunnel sous la colline du port
 
@@ -1095,27 +991,17 @@ extension World {
     // MARK: - Refuge du sommet et belvédères
 
     private func rpBuildRefugeAndViewpoints() {
-        // Belvédère de l'épaule sud (y52) : terrasse, pergola, banc,
-        // longue-vue vers la villa et le port.
+        // Belvédère de l'épaule sud (y52) : terrasse nue, garde-
+        // corps et un banc. Ni pergola, ni longue-vue, ni panneau.
         rpPlatform(490, 520, 192, 218, 52, Mat.pavement)
         rpRailingX(490, 520, 217, 52)
         rpRailingZ(192, 218, 490, 52)
-        fill(494, 495, 53, 68, 196, 197, Mat.woodDark)
-        fill(510, 511, 53, 68, 196, 197, Mat.woodDark)
-        fill(494, 495, 53, 68, 206, 207, Mat.woodDark)
-        fill(510, 511, 53, 68, 206, 207, Mat.woodDark)
-        var beamX = 492
-        while beamX <= 512 {
-            fill(beamX, beamX + 1, 69, 70, 194, 209, Mat.woodDark)
-            beamX += 5
-        }
         rpBench(496, 210, 52)
-        rpTelescope(514, 208, 52, 1)
-        rpSign(516, 196, 52)
 
         // Refuge du grand sommet (terrasse y76, sommet sculpté y82
-        // taillé en plateforme) : hutte pierre/bois, toit en pente,
-        // cheminée, intérieur meublé, longue-vue et drapeau.
+        // taillé en plateforme) : hutte pierre/bois, toit en pente
+        // et cheminée, intérieur réduit à une table et au foyer,
+        // drapeau seul dehors comme repère du sommet.
         rpPlatform(552, 598, 84, 116, 76, Mat.pavement)
         rpRailingX(552, 598, 115, 76)
         rpRailingZ(84, 116, 597, 76)
@@ -1139,24 +1025,19 @@ extension World {
         fill(557, 589, 103, 103, 97, 99, Mat.woodDark)
         fill(562, 565, 93, 106, 92, 95, Mat.brick)
         fill(561, 566, 107, 107, 91, 96, Mat.concrete)
-        // Intérieur : table, bancs, lit, cheminée (braises décoratives).
+        // Intérieur : table et foyer (braises décoratives), rien
+        // d'autre ; la porte sud reste le seul accès, dégagé.
         fill(566, 576, 77, 81, 94, 98, Mat.wood)
         fill(565, 577, 82, 82, 93, 99, Mat.woodDark)
-        fill(562, 583, 77, 79, 90, 92, Mat.fabric)
         fill(578, 583, 77, 82, 102, 106, Mat.stone)
         fill(579, 582, 78, 80, 103, 105, Mat.red)
         putRaw(580, 81, 104, Mat.yellow)
-        rpBench(588, 110, 76)
-        rpTelescope(556, 108, 76, 1)
         rpFlag(554, 88, 76)
-        rpSign(592, 110, 76)
 
         // Point de vue de la colline du port (y48) sur le bassin.
         rpPlatform(632, 664, 340, 370, 48, Mat.pavement)
         rpRailingX(632, 664, 369, 48)
         rpBench(640, 362, 48)
-        rpTelescope(656, 360, 48, 1)
-        rpFlag(634, 344, 48)
     }
 
     // MARK: - Végétation et rochers sur le sol réel
@@ -1232,8 +1113,10 @@ extension World {
 
     /// Vrai si un chemin (sable/pavé) passe à portée de canopée.
     private func rpNearPath(_ x: Int, _ z: Int, _ top: Int) -> Bool {
-        let offsets = [(12, 0), (-12, 0), (0, 12), (0, -12),
-                       (9, 9), (9, -9), (-9, 9), (-9, -9)]
+        // Rayon élargi : les chemins respirent, la végétation
+        // reste en masses à distance des couloirs de marche.
+        let offsets = [(16, 0), (-16, 0), (0, 16), (0, -16),
+                       (12, 12), (12, -12), (-12, 12), (-12, -12)]
         for offset in offsets {
             let nx = x + offset.0
             let nz = z + offset.1
@@ -1286,81 +1169,100 @@ extension World {
         if abs(east - top) > 7 || abs(south - top) > 7 { return }
         if rpNearPath(x, z, top) { return }
         let pick = nextRandom()
-        if top >= 22 || pick < 0.45 {
+        if top >= 22 {
             rpPine(x, z, top)
-        } else if pick < 0.85 {
+        } else if pick < 0.55 {
             rpTree(x, z, top)
         } else {
             rpBush(x, z, top)
         }
     }
 
+    /// Point tiré autour d'un centre de masse végétale : la
+    /// végétation pousse en bosquets de bordure et de flanc,
+    /// jamais en semis uniforme sur les grandes surfaces.
+    private func rpClusterPoint(_ centers: [(Int, Int)],
+                                _ spreadX: Int,
+                                _ spreadZ: Int) -> (Int, Int) {
+        let c = centers[Int(nextRandom() * Double(centers.count))]
+        let x = c.0 + Int(nextRandom() * Double(2 * spreadX + 1))
+            - spreadX
+        let z = c.1 + Int(nextRandom() * Double(2 * spreadZ + 1))
+            - spreadZ
+        // Bornes sûres pour rpActualTop et ses voisins x+6/z+6.
+        return (min(690, max(8, x)), min(480, max(20, z)))
+    }
+
     private func rpVegetation() {
-        // Massif de l'est et prairies : forêt dense de pentes.
-        for _ in 0..<460 {
-            let x = 415 + Int(nextRandom() * 284)
-            let z = 18 + Int(nextRandom() * 400)
-            rpTryPlant(x, z)
+        // Masses de l'est : flancs du massif, bordure est et pied
+        // de la colline du port. Prairie centrale, couloirs de
+        // chemin, mamelon caméra et abords du tunnel restent nus
+        // (rpExcluded + rpNearPath veillent en plus).
+        let eastMasses = [(520, 55), (630, 45), (685, 95),
+                          (688, 215), (555, 268), (685, 305),
+                          (675, 398), (472, 392), (448, 196)]
+        for _ in 0..<190 {
+            let point = rpClusterPoint(eastMasses, 34, 26)
+            rpTryPlant(point.0, point.1)
         }
-        // Pentes nord et ouest.
-        for _ in 0..<170 {
-            let x = 8 + Int(nextRandom() * 688)
-            let z = 18 + Int(nextRandom() * 36)
-            rpTryPlant(x, z)
+        // Masses de la pente nord, entre chemin de crête et jardins.
+        let northMasses = [(70, 36), (215, 38), (470, 36), (620, 34)]
+        for _ in 0..<70 {
+            let point = rpClusterPoint(northMasses, 48, 9)
+            rpTryPlant(point.0, point.1)
         }
-        for _ in 0..<130 {
-            let x = 13 + Int(nextRandom() * 22)
-            let z = 40 + Int(nextRandom() * 435)
-            rpTryPlant(x, z)
+        // Masses de la crête ouest, côté est du chemin de crête.
+        let westMasses = [(27, 95), (27, 205), (26, 335), (24, 435)]
+        for _ in 0..<55 {
+            let point = rpClusterPoint(westMasses, 5, 46)
+            rpTryPlant(point.0, point.1)
         }
-        // Rochers de pente et éboulis de pied de falaise.
-        for _ in 0..<110 {
-            let x = 415 + Int(nextRandom() * 284)
-            let z = 18 + Int(nextRandom() * 400)
-            if rpExcluded(x, z) { continue }
-            let top = rpActualTop(x, z)
+        // Rochers rares, seulement dans les masses de l'est et du
+        // nord : aucun éboulis éparpillé sur les pentes calmes.
+        for _ in 0..<30 {
+            let point = rpClusterPoint(eastMasses, 34, 26)
+            if rpExcluded(point.0, point.1) { continue }
+            let top = rpActualTop(point.0, point.1)
             if top < 10 || top > 70 { continue }
-            let m = buildVoxel(x, top, z)
+            let m = buildVoxel(point.0, top, point.1)
             if m != Mat.grass && m != Mat.stone { continue }
-            if rpNearPath(x, z, top) { continue }
-            rpRock(x, z, top, 3 + Int(nextRandom() * 3))
+            if rpNearPath(point.0, point.1, top) { continue }
+            rpRock(point.0, point.1, top, 3 + Int(nextRandom() * 3))
         }
-        for _ in 0..<40 {
-            let x = 8 + Int(nextRandom() * 688)
-            let z = 20 + Int(nextRandom() * 34)
-            if rpExcluded(x, z) { continue }
-            let top = rpActualTop(x, z)
+        for _ in 0..<12 {
+            let point = rpClusterPoint(northMasses, 48, 9)
+            if rpExcluded(point.0, point.1) { continue }
+            let top = rpActualTop(point.0, point.1)
             if top < 8 || top > 60 { continue }
-            if buildVoxel(x, top, z) != Mat.grass { continue }
-            rpRock(x, z, top, 2 + Int(nextRandom() * 3))
+            if buildVoxel(point.0, top, point.1) != Mat.grass {
+                continue
+            }
+            rpRock(point.0, point.1, top, 2 + Int(nextRandom() * 3))
         }
-        // Fleurs des prairies et pieds de pente, sur herbe réelle.
-        for _ in 0..<320 {
-            let x = 12 + Int(nextRandom() * 688)
-            let z = 30 + Int(nextRandom() * 500)
-            if rpExcluded(x, z) { continue }
-            let top = rpActualTop(x, z)
-            if top < 4 || top > 40 { continue }
-            if buildVoxel(x, top, z) != Mat.grass { continue }
-            if buildVoxel(x, top + 1, z) != Mat.air { continue }
+        // Fleurs en quelques taches de prairie, sur herbe réelle ;
+        // plus aucun gravat pré-placé au pied des pentes.
+        let flowerPatches = [(472, 176), (502, 332), (458, 92),
+                             (640, 300)]
+        for _ in 0..<90 {
+            let point = rpClusterPoint(flowerPatches, 30, 22)
+            if rpExcluded(point.0, point.1) { continue }
+            let top = rpActualTop(point.0, point.1)
+            if top < 4 || top > 24 { continue }
+            if buildVoxel(point.0, top, point.1) != Mat.grass {
+                continue
+            }
+            if buildVoxel(point.0, top + 1, point.1) != Mat.air {
+                continue
+            }
             let pick = nextRandom()
             if pick < 0.4 {
-                putRaw(x, top + 1, z, Mat.red)
+                putRaw(point.0, top + 1, point.1, Mat.red)
             } else if pick < 0.75 {
-                putRaw(x, top + 1, z, Mat.yellow)
+                putRaw(point.0, top + 1, point.1, Mat.yellow)
             } else {
-                putRaw(x, top + 1, z, Mat.white)
+                putRaw(point.0, top + 1, point.1, Mat.white)
             }
         }
-        // Quelques gravats pré-placés au pied des ressauts nord.
-        for _ in 0..<36 {
-            let x = 20 + Int(nextRandom() * 660)
-            let z = 46 + Int(nextRandom() * 8)
-            if rpExcluded(x, z) { continue }
-            let top = rpActualTop(x, z)
-            if top < 4 || top > 16 { continue }
-            if buildVoxel(x, top, z) != Mat.grass { continue }
-            putRaw(x, top + 1, z, Mat.rubble)
-        }
+
     }
 }

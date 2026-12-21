@@ -49,6 +49,10 @@ final class World {
     /// L'état est reconstruit depuis la grille au chargement :
     /// aucun format de sauvegarde ne change.
     var doors: [Door] = []
+    /// Centres (mètres) des bonbonnes de propane explosives de la
+    /// Villa Côtière : le contrôleur les fait exploser si leur voxel
+    /// central est détruit/brûlé ou si le feu les atteint.
+    var propaneTanks: [SIMD3<Float>] = []
     private(set) var spawn: SIMD3<Float> = SIMD3(22.2, 0.5, 29.9)
     private(set) var escapeCenter: SIMD3<Float> = SIMD3(34.5, 0.5, 29.4)
 
@@ -1969,6 +1973,7 @@ final class World {
 
     private func buildWorld(variant: Int, legacyGrid: [UInt8]?) {
         alarmPanels = []
+        propaneTanks = []
         grid = [UInt8](repeating: Mat.air, count: grid.count)
         fireTimers.removeAll()
         fireAccumulator = 0
@@ -1976,74 +1981,75 @@ final class World {
         rngState = 0x2545F491
         occupancyDeferred = true
 
-        // Base du quartier (échelle 1), hors emprise du domaine.
+        // Villa Côtière (brief de Noam, inspirée Villa Gordon, tout
+        // procédural) : remplace l'ancien domaine. Grille inchangée
+        // 704 x 128 x 544, coordonnées absolues échelle 1. Une
+        // migration d'ancienne sauvegarde 240 x 90 x 180 construit la
+        // Villa Côtière neuve : l'ancien monde recollé n'a plus de
+        // sens sur la nouvelle carte (les sauvegardes sandbox au
+        // format actuel gardent, elles, leur grille telle quelle).
+        _ = legacyGrid
         buildScale = 1
         buildOffsetX = 0
         buildOffsetZ = 0
-        buildDistrictBase()
+        buildVillaCotiereExterior(variant: variant)
+        buildVillaCotiereComplex(variant: variant)
+        buildDoors(placeLeaves: true)
 
-        // Domaine principal historique, agrandi x1,6.
-        buildScale = World.estateScale
-        buildOffsetX = World.estateOffsetX
-        buildOffsetZ = World.estateOffsetZ
-        buildMainEstate(variant: variant)
-        if let legacy = legacyGrid {
-            pasteLegacyEstate(legacy)
-        }
+        // Spawn devant le poste de garde, fuite maritime sur le pont
+        // du bateau amarré au quai du hangar à bateaux.
+        spawn = SIMD3(10.5, 0.5, 48.0)
+        escapeCenter = SIMD3(50.0, 1.1, 48.2)
 
-        // Aile est, jardins sud, puis relief et port à l'est.
-        buildScale = 1
-        buildOffsetX = 0
-        buildOffsetZ = 0
-        buildEstateAdditions(variant: variant)
-
-        // Passe visuelle monde (props détaillés, densité) : jamais sur
-        // une migration d'ancienne sauvegarde, pour ne pas recouvrir
-        // la destruction du joueur recollée par pasteLegacyEstate.
-        if legacyGrid == nil {
-            buildReliefAndPort()
-            buildVisualExterior()
-            buildVisualInterior()
-        }
-        buildDoors(placeLeaves: legacyGrid == nil)
-
-        spawn = SIMD3(22.2, 0.5, 29.9)
-        escapeCenter = SIMD3(34.5, 0.5, 29.4)
-
-        // Butin : les 6 objets historiques (positions transformées
-        // x' = 3 + 1,6x, z' = 3 + 1,6z) puis 4 nouveaux répartis
-        // dans l'aile est, le pool house, le port et l'orangeraie.
-        // Les missions demandent 3/4/5 objets : les 6 historiques
-        // suffisent toujours, les nouveaux sont des choix plus
-        // lointains et mieux payés.
-        loot = [
-            LootItem(pos: SIMD3(15.72, 1.3, 12.92), name: "Vase du salon", value: 800),
-            LootItem(pos: SIMD3(30.2, 4.72, 20.68), name: "Tableau du bureau", value: 1500),
-            LootItem(pos: SIMD3(16.92, 4.8, 10.04), name: "Bijoux de la chambre", value: 2000),
-            LootItem(pos: SIMD3(30.52, 1.25, 12.52), name: "Lingot du coffre", value: 3000),
-            LootItem(pos: SIMD3(16.12, 1.68, 19.32), name: "Bouteilles de la cuisine", value: 600),
-            LootItem(pos: SIMD3(10.75, 1.55, 18.0), name: "Montre du garage", value: 1200),
-            LootItem(pos: SIMD3(37.1, 1.35, 10.9), name: "Statue de l'aile est", value: 1800),
-            LootItem(pos: SIMD3(24.6, 1.5, 37.1), name: "Caisse du pool house", value: 1000),
-            LootItem(pos: SIMD3(58.0, 1.35, 45.0), name: "Argenterie du port", value: 1600),
-            LootItem(pos: SIMD3(34.6, 1.5, 39.1), name: "Console de l'orangeraie", value: 1400),
+        // Bonbonnes de propane du débarras (centres voxels
+        // (508,306), (517,306), (512,314), base y6, corps rouge).
+        propaneTanks = [
+            SIMD3(50.85, 1.1, 30.65),
+            SIMD3(51.75, 1.1, 30.65),
+            SIMD3(51.25, 1.1, 31.45),
         ]
 
-        // Caméras : les 5 historiques d'abord (mêmes indices qu'avant,
-        // donc les cameraCount actuels du contrôleur gardent leur
-        // sens), puis 5 nouvelles sur l'aile est, le pool house, les
-        // le port, le chemin des collines et l'avenue. yaw 0 = -Z.
+        // Butin : 6 tableaux de mission (alarmes filaires : le vol
+        // déclenche l'alarme, logique existante) répartis poste de
+        // garde, atelier de course, tente, boîte de nuit, sauna et
+        // chambre principale, puis petits butins bonus cachés
+        // (pièces secrètes, gaine d'ascenseur, annexes).
+        loot = [
+            LootItem(pos: SIMD3(5.65, 1.6, 46.0), name: "Tableau du poste de garde", value: 1200),
+            LootItem(pos: SIMD3(12.85, 1.5, 32.8), name: "Tableau de l'atelier de course", value: 1500),
+            LootItem(pos: SIMD3(34.45, 1.4, 40.6), name: "Tableau de la tente de réception", value: 1300),
+            LootItem(pos: SIMD3(22.3, 1.5, 45.45), name: "Tableau de la boîte de nuit", value: 1600),
+            LootItem(pos: SIMD3(52.2, 1.5, 22.05), name: "Tableau du sauna", value: 1800),
+            LootItem(pos: SIMD3(42.15, 7.7, 31.1), name: "Tableau de la chambre principale", value: 2500),
+            LootItem(pos: SIMD3(33.2, 1.5, 21.3), name: "Sculpture du hall", value: 900),
+            LootItem(pos: SIMD3(42.15, 4.6, 16.9), name: "Tableau du bureau", value: 1100),
+            LootItem(pos: SIMD3(18.0, 1.5, 20.2), name: "Trophée de la pièce secrète", value: 700),
+            LootItem(pos: SIMD3(40.0, 1.5, 36.0), name: "Bobine du cinéma secret", value: 800),
+            LootItem(pos: SIMD3(51.05, 7.7, 18.05), name: "Cachette de l'ascenseur", value: 1000),
+            LootItem(pos: SIMD3(11.0, 1.5, 24.5), name: "Montre du garage", value: 600),
+            LootItem(pos: SIMD3(40.0, 1.5, 20.0), name: "Bouteilles de la cuisine", value: 500),
+            LootItem(pos: SIMD3(58.0, 1.5, 24.0), name: "Console de l'aile ado", value: 650),
+            LootItem(pos: SIMD3(60.0, 1.5, 35.5), name: "Bijoux de la maison d'amis", value: 750),
+            LootItem(pos: SIMD3(52.0, 1.5, 38.5), name: "Caisse du jardin d'hiver", value: 550),
+            LootItem(pos: SIMD3(49.5, 1.5, 43.0), name: "Argenterie du hangar à bateaux", value: 850),
+            LootItem(pos: SIMD3(23.5, 1.4, 35.25), name: "Coupe du kiosque", value: 400),
+            LootItem(pos: SIMD3(12.5, 1.2, 41.7), name: "Perles de la piscine", value: 450),
+            LootItem(pos: SIMD3(35.0, 1.2, 5.5), name: "Casque du circuit", value: 500),
+        ]
+
+        // Caméras : ordre = ordre d'activation des missions
+        // (3 / 6 / 10). yaw 0 = -Z.
         cameras = [
-            CameraUnit(pos: SIMD3(22.28, 3.4, 22.52), baseYaw: Float.pi, phase: 0.0),
-            CameraUnit(pos: SIMD3(6.52, 3.0, 16.76), baseYaw: 2.36, phase: 1.3),
-            CameraUnit(pos: SIMD3(12.52, 3.3, 10.28), baseYaw: 2.36, phase: 2.6),
-            CameraUnit(pos: SIMD3(19.96, 6.3, 10.28), baseYaw: Float.pi, phase: 3.9),
-            CameraUnit(pos: SIMD3(19.32, 2.9, 22.52), baseYaw: -2.5, phase: 5.2),
-            CameraUnit(pos: SIMD3(33.7, 3.3, 9.9), baseYaw: 2.36, phase: 0.7),
-            CameraUnit(pos: SIMD3(20.2, 3.0, 34.3), baseYaw: Float.pi, phase: 2.0),
-            CameraUnit(pos: SIMD3(52.0, 3.2, 43.0), baseYaw: Float.pi, phase: 3.3),
-            CameraUnit(pos: SIMD3(44.0, 3.4, 14.0), baseYaw: 2.36, phase: 4.6),
-            CameraUnit(pos: SIMD3(41.0, 3.4, 27.7), baseYaw: -1.57, phase: 5.9),
+            CameraUnit(pos: SIMD3(27.05, 3.2, 30.2), baseYaw: Float.pi, phase: 0.0),
+            CameraUnit(pos: SIMD3(37.0, 3.4, 32.8), baseYaw: Float.pi, phase: 1.3),
+            CameraUnit(pos: SIMD3(13.5, 3.2, 18.6), baseYaw: Float.pi, phase: 2.6),
+            CameraUnit(pos: SIMD3(46.5, 3.2, 23.0), baseYaw: -1.57, phase: 3.9),
+            CameraUnit(pos: SIMD3(13.5, 3.2, 32.6), baseYaw: Float.pi, phase: 5.2),
+            CameraUnit(pos: SIMD3(25.75, 3.2, 46.2), baseYaw: Float.pi, phase: 0.7),
+            CameraUnit(pos: SIMD3(49.5, 3.4, 40.6), baseYaw: Float.pi, phase: 2.0),
+            CameraUnit(pos: SIMD3(59.5, 3.2, 30.6), baseYaw: Float.pi, phase: 3.3),
+            CameraUnit(pos: SIMD3(60.5, 3.2, 39.9), baseYaw: Float.pi, phase: 4.6),
+            CameraUnit(pos: SIMD3(35.0, 3.4, 7.9), baseYaw: Float.pi, phase: 5.9),
         ]
 
         occupancyDeferred = false
@@ -2079,34 +2085,20 @@ final class World {
         // Fond de parcelle nord : haie continue, arbres, lampadaires.
         fill(0, 703, 5, 11, 26, 27, Mat.hedge)
         fill(0, 703, 5, 11, 0, 1, Mat.hedge)
-        tree(70, 14)
-        tree(200, 14)
-        tree(330, 14)
-        tree(470, 14)
-        tree(590, 14)
-        tree(670, 14)
-        sphere(130, 9, 16, 5, Mat.hedge)
-        sphere(400, 9, 16, 6, Mat.hedge)
-        sphere(530, 9, 16, 5, Mat.hedge)
+        tree(120, 14)
+        tree(360, 14)
+        tree(620, 14)
 
         // Bande ouest : haie de limite, arbres, buissons.
         fill(0, 1, 5, 11, 28, 483, Mat.hedge)
-        tree(15, 80)
-        tree(15, 190)
+        tree(15, 150)
         tree(15, 380)
-        sphere(16, 9, 130, 5, Mat.hedge)
-        sphere(16, 9, 300, 5, Mat.hedge)
-        sphere(16, 9, 440, 6, Mat.hedge)
 
         // Bande sud : prairie et arbres, la villa est isolée dans la
         // nature. Le secteur sud-est (x>406) devient le port
         // (buildReliefAndPort) ; ici seulement l'ouest en prairie.
-        tree(90, 512)
-        tree(210, 520)
-        tree(330, 510)
-        sphere(150, 9, 500, 6, Mat.hedge)
-        sphere(280, 9, 528, 5, Mat.hedge)
-        sphere(380, 9, 500, 6, Mat.hedge)
+        tree(120, 516)
+        tree(330, 514)
     }
 
     // MARK: - Domaine principal historique (coordonnées locales 240 x 180,
@@ -2170,18 +2162,14 @@ final class World {
         tree(208, 52)
         tree(214, 104)
         tree(204, 130)
-        sphere(12, 9, 96, 5, Mat.hedge)
-        sphere(12, 9, 116, 5, Mat.hedge)
-        sphere(196, 9, 78, 6, Mat.hedge)
-        sphere(196, 9, 122, 5, Mat.hedge)
-        sphere(48, 8, 34, 5, Mat.hedge)
-        sphere(196, 8, 34, 5, Mat.hedge)
+        sphere(12, 9, 106, 5, Mat.hedge)
+        sphere(196, 9, 100, 5, Mat.hedge)
         // Massifs fleuris le long de la façade sud (hors piscine/terrasse).
         fill(102, 113, 4, 4, 122, 124, Mat.dirt)
         fill(128, 143, 4, 4, 122, 124, Mat.dirt)
         fill(186, 196, 4, 4, 122, 130, Mat.dirt)
         // Fleurs éparses sur la pelouse (déterministes).
-        for _ in 0..<260 {
+        for _ in 0..<80 {
             let fx = 9 + Int(nextRandom() * 222)
             let fz = 21 + Int(nextRandom() * 120)
             if buildVoxel(fx, 4, fz) != Mat.grass { continue }
@@ -2217,15 +2205,8 @@ final class World {
         fill(99, 99, 5, 12, 132, 132, Mat.metal)
         fill(99, 99, 5, 12, 136, 136, Mat.metal)
         fill(99, 99, 12, 12, 132, 136, Mat.metal)
-        // Transats sur la plage est du bassin.
-        fill(101, 105, 5, 6, 130, 136, Mat.wood)
-        fill(101, 105, 7, 10, 130, 131, Mat.fabric)
-        fill(101, 105, 5, 6, 138, 142, Mat.wood)
-        // Parasol au coin nord-est de la plage (disque en couches).
-        fill(103, 103, 5, 24, 124, 124, Mat.woodDark)
-        fill(98, 108, 25, 25, 121, 129, Mat.red)
-        fill(100, 106, 26, 26, 122, 128, Mat.white)
-        fill(101, 105, 27, 27, 122, 126, Mat.red)
+        // Plage volontairement presque vide : l'eau et la margelle
+        // claire portent la zone, comme sur la référence.
 
         // ---------- Terrasse bois sud-est + pergola ----------
         fill(144, 184, 5, 5, 122, 140, Mat.wood)
@@ -2249,14 +2230,8 @@ final class World {
         fill(145, 182, 31, 32, 137, 138, Mat.woodDark)
         // Table de jardin, chaises, barbecue.
         table(158, 172, 128, 134, 6, 13, Mat.wood)
-        chair(160, 122, 6, 0, Mat.fabric)
-        chair(166, 122, 6, 0, Mat.fabric)
-        chair(160, 136, 6, 1, Mat.fabric)
-        chair(166, 136, 6, 1, Mat.fabric)
-        fill(148, 154, 6, 13, 130, 134, Mat.black)
-        fill(148, 154, 14, 15, 130, 134, Mat.metal)
-        plant(176, 126, 6)
-        plant(150, 134, 6)
+        chair(161, 122, 6, 0, Mat.fabric)
+        chair(161, 136, 6, 1, Mat.fabric)
 
         buildGarage()
         buildVillaStructure(vaultClosed: vaultClosed)
@@ -2268,13 +2243,8 @@ final class World {
         if extraProps {
             // Mission 3 : caisses et meubles supplémentaires.
             crate(104, 7, 70, 7)
-            crate(104, 14, 70, 6)
-            crate(176, 7, 112, 6)
             crate(22, 7, 86, 7)
-            crate(22, 14, 87, 6)
             crate(64, 7, 70, 6)
-            crate(50, 5, 132, 6)
-            chair(146, 108, 39, 2, Mat.fabric)
         }
 
         // Supports muraux des 5 caméras historiques (le boîtier est
@@ -2315,8 +2285,6 @@ final class World {
         buildSouthGardens()
         if variant >= 2 {
             crate(340, 7, 156, 7)
-            crate(206, 7, 386, 6)
-            crate(560, 7, 420, 6)
             crate(330, 7, 400, 6)
         }
     }
@@ -2332,42 +2300,6 @@ final class World {
         fill(x + 1, x + 2, 5, 7, z + 1, z + 4, Mat.woodDark)
         fill(x + 14, x + 15, 5, 7, z + 1, z + 4, Mat.woodDark)
         fill(x, x + 16, 10, 15, z, z + 1, Mat.wood)
-    }
-
-    /// Voiture garée le long de x (44 x 18 voxels), nez à l'est.
-    private func carX(_ x: Int, _ z: Int, _ m: UInt8) {
-        fill(x + 4, x + 9, 5, 10, z, z + 3, Mat.black)
-        fill(x + 4, x + 9, 5, 10, z + 14, z + 17, Mat.black)
-        fill(x + 34, x + 39, 5, 10, z, z + 3, Mat.black)
-        fill(x + 34, x + 39, 5, 10, z + 14, z + 17, Mat.black)
-        fill(x, x + 43, 9, 15, z + 1, z + 16, m)
-        fill(x, x + 43, 16, 16, z + 1, z + 16, m)
-        fill(x + 12, x + 31, 17, 22, z + 3, z + 14, Mat.glass)
-        fill(x + 12, x + 13, 17, 22, z + 3, z + 14, m)
-        fill(x + 30, x + 31, 17, 22, z + 3, z + 14, m)
-        fill(x + 11, x + 32, 23, 23, z + 2, z + 15, m)
-        fill(x + 43, x + 43, 12, 14, z + 2, z + 5, Mat.yellow)
-        fill(x + 43, x + 43, 12, 14, z + 12, z + 15, Mat.yellow)
-        fill(x, x, 12, 14, z + 2, z + 5, Mat.red)
-        fill(x, x, 12, 14, z + 12, z + 15, Mat.red)
-    }
-
-    /// Voiture garée le long de z (18 x 44 voxels), nez au sud.
-    private func carZ(_ x: Int, _ z: Int, _ m: UInt8) {
-        fill(x, x + 3, 5, 10, z + 4, z + 9, Mat.black)
-        fill(x + 14, x + 17, 5, 10, z + 4, z + 9, Mat.black)
-        fill(x, x + 3, 5, 10, z + 34, z + 39, Mat.black)
-        fill(x + 14, x + 17, 5, 10, z + 34, z + 39, Mat.black)
-        fill(x + 1, x + 16, 9, 15, z, z + 43, m)
-        fill(x + 1, x + 16, 16, 16, z, z + 43, m)
-        fill(x + 3, x + 14, 17, 22, z + 12, z + 31, Mat.glass)
-        fill(x + 3, x + 14, 17, 22, z + 12, z + 13, m)
-        fill(x + 3, x + 14, 17, 22, z + 30, z + 31, m)
-        fill(x + 2, x + 15, 23, 23, z + 11, z + 32, m)
-        fill(x + 2, x + 5, 12, 14, z + 43, z + 43, Mat.yellow)
-        fill(x + 12, x + 15, 12, 14, z + 43, z + 43, Mat.yellow)
-        fill(x + 2, x + 5, 12, 14, z, z, Mat.red)
-        fill(x + 12, x + 15, 12, 14, z, z, Mat.red)
     }
 
     /// Toit plat : dalle + acrotère.
@@ -2572,9 +2504,7 @@ final class World {
         fill(216, 235, 4, 4, 318, 483, Mat.pavement)
         fill(40, 400, 4, 4, 396, 405, Mat.pavement)
         fill(356, 408, 4, 4, 440, 454, Mat.pavement)
-        lampPost(210, 350, 5)
-        lampPost(240, 430, 5)
-        bench(196, 408)
+        lampPost(210, 390, 5)
         bench(252, 326)
         // Massifs fleuris le long de l'allée principale.
         fill(206, 213, 4, 4, 330, 390, Mat.dirt)
@@ -2585,7 +2515,7 @@ final class World {
             putRaw(211, 5, flowerZ + 2, Mat.yellow)
             putRaw(240, 5, flowerZ, Mat.white)
             putRaw(243, 5, flowerZ + 2, Mat.red)
-            flowerZ += 6
+            flowerZ += 12
         }
 
         // Tennis : court bleu, lignes blanches, filet, haie basse.
@@ -2607,8 +2537,6 @@ final class World {
         fill(175, 176, 5, 9, 334, 395, Mat.hedge)
         fill(175, 176, 5, 9, 406, 432, Mat.hedge)
         bench(96, 326)
-        lampPost(52, 338, 5)
-        lampPost(172, 424, 5)
 
         buildPoolHouse()
         buildOrangery()
@@ -2632,11 +2560,8 @@ final class World {
         sphere(282, 8, 436, 4, Mat.leaves)
 
         // Verger sud-ouest.
-        tree(65, 455)
-        tree(110, 455)
-        tree(155, 455)
-        sphere(88, 9, 440, 5, Mat.hedge)
-        sphere(132, 9, 440, 5, Mat.hedge)
+        tree(80, 458)
+        tree(145, 458)
 
         // Carport sud-est : toit sur poteaux, voiture, établi, caisses.
         fill(324, 400, 4, 4, 428, 472, Mat.pavement)
@@ -2645,13 +2570,10 @@ final class World {
         fill(328, 330, 5, 29, 464, 466, Mat.woodDark)
         fill(392, 394, 5, 29, 464, 466, Mat.woodDark)
         fill(320, 404, 30, 32, 424, 476, Mat.roof)
-        carX(338, 438, Mat.blue)
+        // Carport laissé vide : les trois véhicules du domaine sont
+        // espacés côté cour/allée, pas accumulés dans les jardins.
         fill(386, 398, 5, 12, 430, 446, Mat.wood)
         fill(386, 398, 13, 13, 430, 446, Mat.woodDark)
-        crate(330, 5, 458, 7)
-        crate(342, 5, 460, 6)
-        fill(382, 384, 5, 12, 458, 466, Mat.blue)
-        fill(382, 384, 13, 13, 458, 466, Mat.black)
     }
 
     private func buildPoolHouse() {
@@ -2676,16 +2598,14 @@ final class World {
         fill(229, 263, 14, 14, 367, 375, Mat.marble)
         fill(234, 236, 15, 19, 369, 370, Mat.emerald)
         fill(256, 258, 15, 18, 369, 370, Mat.red)
-        chair(234, 378, 7, 1, Mat.wood)
-        chair(242, 378, 7, 1, Mat.wood)
-        chair(250, 378, 7, 1, Mat.wood)
+        chair(238, 378, 7, 1, Mat.wood)
+        chair(248, 378, 7, 1, Mat.wood)
         // Salon ouest décalé vers le mur : couloir libre entre le
         // canapé/la table et le bar, sinon la moitié sud du pool
         // house (et sa porte sud) est coupée du nord par le mobilier.
         sofaX(202, 228, 348, 356, 7, true, Mat.fabric)
         table(206, 218, 360, 366, 7, 12, Mat.wood)
         plant(202, 390, 7)
-        crate(202, 7, 376, 6)
         // Sauna en bois à l'est.
         fill(268, 292, 7, 28, 348, 349, Mat.wood)
         fill(268, 292, 7, 28, 371, 372, Mat.wood)
@@ -2739,11 +2659,9 @@ final class World {
         }
         fill(317, 399, 31, 31, 337, 407, Mat.glass)
         // Rangées de plantes, fontaine centrale, table.
-        plant(326, 348, 7)
-        plant(326, 366, 7)
+        plant(326, 352, 7)
         plant(326, 384, 7)
-        plant(386, 348, 7)
-        plant(386, 366, 7)
+        plant(386, 352, 7)
         plant(386, 384, 7)
         fill(350, 366, 7, 10, 364, 380, Mat.stone)
         fill(352, 364, 10, 10, 366, 378, Mat.water)

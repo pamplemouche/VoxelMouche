@@ -115,6 +115,8 @@ final class Renderer {
     private var qualityTier = 1
     private var gpuTimeEMA: Double = 1.0 / 60.0
     private var lastTierChangeFrame = 0
+    /// Palier forcé par le menu dev (-1 = adaptatif automatique).
+    private var forcedTier = -1
 
     init?(mtkView: MTKView, world: World) {
         guard let device = mtkView.device ?? MTLCreateSystemDefaultDevice() else {
@@ -259,6 +261,27 @@ final class Renderer {
     /// (fumée, braises, poussière, motes) et son plafond CPU :
     /// la qualité adaptative mesurée pilote donc aussi la matière,
     /// pas seulement la distance de vue.
+    /// Statistiques pour le menu dev : palier courant, distance de
+    /// vue, temps GPU mesuré (EMA du command buffer).
+    var devStats: (tier: Int, forcedTier: Int, viewDistance: Float,
+                   gpuMs: Double) {
+        qualityLock.lock()
+        let tier = qualityTier
+        let forced = forcedTier
+        let gpu = gpuTimeEMA
+        qualityLock.unlock()
+        return (tier, forced, Renderer.viewDistances[tier], gpu * 1000)
+    }
+
+    /// Force un palier qualité (menu dev) ; -1 rend la main à
+    /// l'adaptation automatique mesurée.
+    func setForcedTier(_ tier: Int) {
+        qualityLock.lock()
+        forcedTier = tier
+        if tier >= 0 { qualityTier = min(2, max(0, tier)) }
+        qualityLock.unlock()
+    }
+
     var particleCap: Int {
         qualityLock.lock()
         let tier = qualityTier
@@ -470,7 +493,9 @@ final class Renderer {
             // Changement de palier au plus toutes les 90 frames, avec
             // hystérésis : descente si la frame GPU dépasse ~19 ms,
             // remontée seulement sous ~10,5 ms.
-            if frame - self.lastTierChangeFrame >= 90 {
+            if self.forcedTier >= 0 {
+                self.qualityTier = self.forcedTier
+            } else if frame - self.lastTierChangeFrame >= 90 {
                 if self.gpuTimeEMA > 0.019 && self.qualityTier > 0 {
                     self.qualityTier -= 1
                     self.lastTierChangeFrame = frame

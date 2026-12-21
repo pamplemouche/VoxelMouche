@@ -256,6 +256,25 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var renderScale: CGFloat = 1.15
     private var frameTimeEMA: Float = 1.0 / 60.0
     private var framesSinceScaleCheck = 0
+    // Menu dev (pause + bouton menu) : fermé par défaut, réglages
+    // persistés, aucun effet sur progression/sauvegardes.
+    private var devFPSEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: "vm.devFPS") }
+        set { UserDefaults.standard.set(newValue, forKey: "vm.devFPS") }
+    }
+    private var devUnlockTools: Bool {
+        get { UserDefaults.standard.bool(forKey: "vm.devUnlockTools") }
+        set { UserDefaults.standard.set(newValue, forKey: "vm.devUnlockTools") }
+    }
+    private var devForcedTier: Int {
+        get { UserDefaults.standard.object(forKey: "vm.devTier") as? Int ?? -1 }
+        set { UserDefaults.standard.set(newValue, forKey: "vm.devTier") }
+    }
+    private var devLabel: UILabel!
+    private var devWorstFrame: Float = 0
+    private var devFrameWindow: [Float] = []
+    private var devLabelTimer = 0
+    private var devButtons: [UIButton] = []
 
     // Joueur
     private var playerPos = SIMD3<Float>(22.2, 0.5, 29.9)   // pieds, mètres
@@ -339,17 +358,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private let missions: [MissionDef] = [
-        MissionDef(title: "Mission 1 — Le domaine",
-                   subtitle: "Vole 3 objets dans le domaine. 3 caméras. L'alarme te laisse 90 s.",
-                   requiredLoot: 3, timeLimit: 90, cameraCount: 3, variant: 0,
-                   daylight: 1.0, rewardText: "Débloque : explosifs à poser"),
-        MissionDef(title: "Mission 2 — Le coffre",
-                   subtitle: "Vole 4 objets, dont le lingot. Coffre scellé, aile est ouverte. 6 caméras. 80 s.",
-                   requiredLoot: 4, timeLimit: 80, cameraCount: 6, variant: 1,
+        MissionDef(title: "Mission 1 — Lever du soleil",
+                   subtitle: "Vole 3 tableaux de la Villa Côtière. Alarmes filaires, 3 caméras. Fuite par la mer, 120 s.",
+                   requiredLoot: 3, timeLimit: 120, cameraCount: 3, variant: 0,
+                   daylight: 0.78, rewardText: "Débloque : explosifs à poser"),
+        MissionDef(title: "Mission 2 — Collectionneur",
+                   subtitle: "Vole 4 tableaux, du poste de garde au sauna. 6 caméras. Fuite par la mer, 110 s.",
+                   requiredLoot: 4, timeLimit: 110, cameraCount: 6, variant: 1,
                    daylight: 0.55, rewardText: "Débloque : lance-roquettes"),
         MissionDef(title: "Mission 3 — Nuit de gala",
-                   subtitle: "Vole 5 objets de nuit, domaine, port et collines. 10 caméras. 75 s chrono.",
-                   requiredLoot: 5, timeLimit: 75, cameraCount: 10, variant: 2,
+                   subtitle: "Vole 5 tableaux de nuit dans toute la Villa Côtière. 10 caméras. 100 s chrono.",
+                   requiredLoot: 5, timeLimit: 100, cameraCount: 10, variant: 2,
                    daylight: 0.15, rewardText: "La villa n'aura plus de secret pour toi")
     ]
 
@@ -490,6 +509,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         world.buildVilla(variant: 0)
         renderer = Renderer(mtkView: mtkView, world: world)
+        renderer?.setForcedTier(devForcedTier)
 
         buildHUD()
         buildMenu()
@@ -534,6 +554,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         lastFrameTime = link.timestamp
         dt = min(max(dt, 0.001), 0.05)
         frameTimeEMA = frameTimeEMA * 0.95 + dt * 0.05
+        devFrameWindow.append(dt)
+        if devFrameWindow.count > 120 { devFrameWindow.removeFirst() }
+        devWorstFrame = devFrameWindow.max() ?? dt
+        devLabelTimer += 1
+        if devLabelTimer >= 15 {
+            devLabelTimer = 0
+            updateDevLabel(dt: dt)
+        }
         adaptResolution()
         update(dt: dt)
         mtkView.setNeedsDisplay()
@@ -754,7 +782,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         menuView = makeOverlay()
         let stack = centeredPanel(in: menuView, width: 520, ref: "Réf. 00 — Menu")
         stack.spacing = 9
-        stack.addArrangedSubview(makeLabel("Dossier 01 — Villa de luxe", size: 12,
+        stack.addArrangedSubview(makeLabel("Dossier 01 — Villa Côtière", size: 12,
                                            weight: .bold, color: PlanPalette.orange))
         stack.addArrangedSubview(makeLabel("VoxelMouche", size: 40, weight: .black,
                                            color: PlanPalette.paper))
@@ -780,6 +808,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         row.addArrangedSubview(sandbox)
         row.addArrangedSubview(help)
         stack.addArrangedSubview(row)
+        let dev = makeButton("05 / Dev — compteur FPS", size: 13, align: .left)
+        dev.addTarget(self, action: #selector(devToggleFPS), for: .touchUpInside)
+        stack.addArrangedSubview(dev)
         stack.addArrangedSubview(makeRule())
         stack.addArrangedSubview(makeLabel(
             "Réf. VM-0.1.0  |  3 missions  |  Créateur de map",
@@ -873,7 +904,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         right.addArrangedSubview(makeHelpItem("07", "Matériaux",
             "Métal et or résistent à presque tout. Explosifs et roquettes se débloquent en finissant les missions."))
         right.addArrangedSubview(makeHelpItem("08", "Sandbox et créateur",
-            "Sandbox : tout débloqué, 3 sauvegardes via la pause. Créateur de map : terrain vide ou copie du domaine, voler pour construire, placer butins/caméras/alarmes/fuite, puis tester en mission ou sandbox."))
+            "Sandbox : tout débloqué, 3 sauvegardes via la pause. Créateur de map : terrain vide ou copie de la Villa Côtière, voler pour construire, placer butins/caméras/alarmes/fuite, puis tester en mission ou sandbox."))
         columns.addArrangedSubview(left)
         columns.addArrangedSubview(right)
         stack.addArrangedSubview(columns)
@@ -941,11 +972,33 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             row.addArrangedSubview(load)
             pauseSandboxStack.addArrangedSubview(row)
         }
-        let reset = makeButton("Réinitialiser la villa", size: 13, align: .left)
+        let reset = makeButton("Réinitialiser la Villa Côtière", size: 13, align: .left)
         reset.addTarget(self, action: #selector(resetVillaTapped), for: .touchUpInside)
         pauseSandboxStack.addArrangedSubview(reset)
         columns.addArrangedSubview(pauseSandboxStack)
         stack.addArrangedSubview(columns)
+        // Menu dev : FPS, palier qualité forcé, outils débloqués,
+        // heure de lumière, recharger la map. Réversible, persisté.
+        stack.addArrangedSubview(makeRule())
+        stack.addArrangedSubview(makeLabel(
+            "Dev — performances", size: 12, weight: .bold,
+            color: PlanPalette.orange, align: .left))
+        let devRow = UIStackView()
+        devRow.axis = .horizontal
+        devRow.spacing = 7
+        devRow.distribution = .fillEqually
+        for (title, sel) in [("FPS", #selector(devToggleFPS)),
+                             ("Palier", #selector(devCycleTier)),
+                             ("Outils", #selector(devToggleTools)),
+                             ("Heure", #selector(devCycleDaylight)),
+                             ("Recharger", #selector(restartTapped))] {
+            let b = makeButton(title, size: 11, marker: false, minHeight: 36)
+            b.addTarget(self, action: sel, for: .touchUpInside)
+            devButtons.append(b)
+            devRow.addArrangedSubview(b)
+        }
+        stack.addArrangedSubview(devRow)
+        refreshDevButtons()
     }
 
     private func buildEnd() {
@@ -1187,6 +1240,21 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             pauseButton.widthAnchor.constraint(equalToConstant: 44 * hudScale),
             pauseButton.heightAnchor.constraint(equalToConstant: 44 * hudScale)
         ])
+        // Overlay dev discret sous le bouton pause, masqué par défaut.
+        devLabel = makeLabel("", size: 10, weight: .bold,
+                             color: PlanPalette.orange, align: .left,
+                             scale: hudScale)
+        devLabel.numberOfLines = 0
+        devLabel.backgroundColor = PlanPalette.ink.withAlphaComponent(0.72)
+        devLabel.isHidden = !devFPSEnabled
+        hud(devLabel)
+        NSLayoutConstraint.activate([
+            devLabel.leadingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 10),
+            devLabel.topAnchor.constraint(
+                equalTo: pauseButton.bottomAnchor, constant: 6),
+            devLabel.widthAnchor.constraint(equalToConstant: 230 * hudScale)
+        ])
 
         // Joystick de plan : cadre carré à croix de repérage, curseur
         // carré blanc à centre orange (positionné en frame, dynamique).
@@ -1296,6 +1364,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// Outil verrouillé en histoire tant que la mission qui le débloque
     /// n'est pas terminée. En sandbox, tout est ouvert.
     private func isLocked(_ kind: ToolKind) -> Bool {
+        if devUnlockTools { return false }
         guard isStory else { return false }
         switch kind {
         case .charge: return unlockedMission < 2
@@ -1707,7 +1776,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         mission = nil
         sound.startAmbience()
         world.buildVilla(variant: 0)
-        daylight = 1
+        daylight = 0.78 // lever du soleil, heure par défaut de la Villa Côtière
         interiorFactor = 0; interiorTarget = 0; fireLevel = 0
         particles.removeAll(); charges.removeAll(); rockets.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
         showScreen(.menu)
@@ -1727,6 +1796,80 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         actionHeld = false
         sound.play("click", volume: 0.6)
         showScreen(.paused)
+    }
+
+    // MARK: - Menu dev
+
+    private func refreshDevButtons() {
+        guard devButtons.count == 5 else { return }
+        let tierName = devForcedTier < 0 ? "auto" : "\(devForcedTier)"
+        let titles = ["FPS \(devFPSEnabled ? "oui" : "non")",
+                      "Palier \(tierName)",
+                      "Outils \(devUnlockTools ? "libres" : "normaux")",
+                      "Heure \(String(format: "%.2f", daylight))",
+                      "Recharger"]
+        for (b, t) in zip(devButtons, titles) {
+            b.setTitle(planText(t), for: .normal)
+        }
+    }
+
+    @objc private func devToggleFPS() {
+        devFPSEnabled.toggle()
+        devLabel?.isHidden = !devFPSEnabled
+        refreshDevButtons()
+        toast(devFPSEnabled ? "Compteur FPS activé" : "Compteur FPS masqué")
+    }
+
+    @objc private func devCycleTier() {
+        devForcedTier = devForcedTier >= 2 ? -1 : devForcedTier + 1
+        renderer?.setForcedTier(devForcedTier)
+        refreshDevButtons()
+        toast(devForcedTier < 0 ? "Palier qualité : automatique"
+                                : "Palier qualité forcé : \(devForcedTier)")
+    }
+
+    @objc private func devToggleTools() {
+        devUnlockTools.toggle()
+        rebuildHotbar()
+        refreshDevButtons()
+        toast(devUnlockTools ? "Outils débloqués (dev)"
+                             : "Outils : progression normale")
+    }
+
+    @objc private func devCycleDaylight() {
+        // Lever du soleil, jour, fin d'après-midi, nuit.
+        let steps: [Float] = [0.78, 1.0, 0.55, 0.15]
+        let next = steps.first(where: { $0 < daylight - 0.01 }) ?? steps[0]
+        daylight = next
+        refreshDevButtons()
+        toast("Heure de lumière : \(String(format: "%.2f", daylight))")
+    }
+
+    private func updateDevLabel(dt: Float) {
+        guard devFPSEnabled, let devLabel = devLabel else { return }
+        devLabel.isHidden = false
+        let fps = dt > 0 ? 1 / dt : 0
+        let fpsAvg = frameTimeEMA > 0 ? 1 / frameTimeEMA : 0
+        let stats = renderer?.devStats
+        let tier = stats?.tier ?? -1
+        let forced = (stats?.forcedTier ?? -1) >= 0 ? " forcé" : " auto"
+        let viewDist = stats?.viewDistance ?? 0
+        let gpuMs = stats?.gpuMs ?? 0
+        let drawable = mtkView.drawableSize
+        devLabel.text = planText(String(format:
+            " FPS %.0f  moy %.0f  frame %.1f ms\n"
+            + " pire %.1f ms  GPU %.1f ms\n"
+            + " palier %d%@  vue %.0f m  rendu x%.2f\n"
+            + " drawable %.0fx%.0f  particules %d/%d\n"
+            + " gravats %d  charges %d  roquettes %d\n"
+            + " pos %.1f, %.1f, %.1f  lumière %.2f\n"
+            + " mémoire monde ~104 Mo (grille fixe)",
+            fps, fpsAvg, dt * 1000, devWorstFrame * 1000, gpuMs,
+            tier, forced, viewDist, renderScale,
+            drawable.width, drawable.height,
+            particles.count, particleCap,
+            rubbleChunks.count, charges.count, rockets.count,
+            playerPos.x, playerPos.y, playerPos.z, daylight))
     }
 
     @objc private func resumeTapped() {
@@ -1891,7 +2034,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             rocketAmmo = 6
         case .sandbox:
             mission = nil
-            daylight = 1
+            daylight = 0.78 // lever du soleil
             world.buildVilla(variant: 0)
             for i in world.cameras.indices { world.cameras[i].alive = false }
             timeLeft = 0
@@ -2964,7 +3107,39 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         trimParticles()
     }
 
+    /// Bonbonnes de propane du débarras : si le voxel central rouge
+    /// a été détruit/brûlé, ou si un voxel de feu touche la bonbonne,
+    /// elle explose (chaîne possible entre les trois).
+    private func updatePropaneTanks() {
+        var i = 0
+        while i < world.propaneTanks.count {
+            let pos = world.propaneTanks[i]
+            let c = pos * 10
+            var triggered = world.materialAt(pos) != Mat.red
+            if !triggered {
+                outer: for dy in -6...6 {
+                    for dz in -6...6 {
+                        for dx in -6...6 {
+                            if world.voxel(Int(c.x) + dx, Int(c.y) + dy,
+                                           Int(c.z) + dz) == Mat.fire {
+                                triggered = true
+                                break outer
+                            }
+                        }
+                    }
+                }
+            }
+            if triggered {
+                world.propaneTanks.remove(at: i)
+                explode(at: pos, radiusVoxels: 17, power: 7)
+            } else {
+                i += 1
+            }
+        }
+    }
+
     private func updateFireAndCollapse(dt: Float) {
+        updatePropaneTanks()
         let fire = world.updateFire(dt: dt)
         let scale = particleEmissionScale
         var nearestFire: Float = .greatestFiniteMagnitude
@@ -3407,7 +3582,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// couleurs et intensités du même `daylight`.
     private func sunDirection(daylight: Float) -> SIMD3<Float> {
         let day = SIMD3<Float>(-0.45, 0.85, -0.35)
-        let dusk = SIMD3<Float>(-0.88, 0.34, -0.28)
+        // Soleil bas à l'est : lever du soleil sur la mer (heure par
+        // défaut 0,78) et fin d'après-midi partagent la hauteur basse.
+        let dusk = SIMD3<Float>(0.88, 0.24, -0.20)
         let night = SIMD3<Float>(0.52, 0.82, 0.34)
         let dir: SIMD3<Float>
         if daylight >= 0.55 {
@@ -4204,7 +4381,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                primary: true, align: .left)
         empty.addTarget(self, action: #selector(createEmptyMapTapped),
                         for: .touchUpInside)
-        let domain = makeButton("+ Copie du domaine", size: 14, align: .left, minHeight: 38)
+        let domain = makeButton("+ Copie Villa Côtière", size: 14, align: .left, minHeight: 38)
         domain.addTarget(self, action: #selector(createDomainMapTapped),
                          for: .touchUpInside)
         createRow.addArrangedSubview(empty)
@@ -4243,7 +4420,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         mapListEntries = MapStore.list()
         mapCountLabel.text = planText(
             "\(mapListEntries.count) / \(MapStore.maxMaps) maps"
-            + "  |  terrain vide ou copie du domaine, puis tester")
+            + "  |  terrain vide ou copie Villa Côtière, puis tester")
         for sub in mapListStack.arrangedSubviews {
             mapListStack.removeArrangedSubview(sub)
             sub.removeFromSuperview()
@@ -4252,7 +4429,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             mapListStack.addArrangedSubview(makeLabel(
                 "Aucune map pour l'instant.\n"
                 + "Crée un terrain vide pour construire de zéro, "
-                + "ou copie le domaine pour le remanier.",
+                + "ou copie la Villa Côtière pour la remanier.",
                 size: 12, weight: .medium,
                 color: PlanPalette.paper.withAlphaComponent(0.85),
                 align: .left))
@@ -4271,7 +4448,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let source = meta.source == "vide"
                 ? "Terrain \(Int(meta.bounds.widthMeters)) x "
                     + "\(Int(meta.bounds.depthMeters)) m"
-                : "Copie du domaine"
+                : "Copie Villa Côtière"
             let date = formatter.string(
                 from: Date(timeIntervalSince1970: meta.modifiedAt))
             let kb = max(1, entry.fileSize / 1024)
@@ -4352,7 +4529,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         enterEditor()
         toast(source == "vide"
               ? "Terrain vide — construis, puis MENU pour tester"
-              : "Copie du domaine — remanie, puis MENU pour tester")
+              : "Copie Villa Côtière — remanie, puis MENU pour tester")
     }
 
     @objc private func openMapTapped(_ sender: UIButton) {

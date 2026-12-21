@@ -1,8 +1,10 @@
 import Foundation
 
-// Passe visuelle intérieure : densité et détail façon maison habitée
-// (mobilier détaillé, petit bazar, cadres, étagères pleines, rideaux,
-// plinthes/lambris, poutres, tapis à motif). Tout est procédural et
+// Passe visuelle intérieure allégée : un point focal par pièce,
+// chemins larges, peu de petits objets (doublons, plantes, lampes,
+// livres, bouteilles et décors muraux répétés retirés, environ
+// -40 % d'appels de mobilier/décor par rapport à la passe dense).
+// Tout est procédural et
 // original, en matériaux Mat existants (ids 1-35), entièrement
 // destructible comme le reste du monde.
 //
@@ -1445,80 +1447,48 @@ extension World {
     func viVillaSalon() {
         // Tapis à motif à fleur de dalle, hors arcs de porte.
         viRugV(63, 90, 48, 74, 6, Mat.carpet, Mat.red, Mat.yellow)
-        // Lambris et corniches (segments hors portes et cheminée).
+        // Lambris nord et sud seulement (hors portes et cheminée).
         viWainsZV(57, 82, 42, 7, 15, Mat.plaster)
         viWainsZV(84, 94, 82, 7, 15, Mat.plaster)
-        viWainsXV(42, 50, 57, 7, 15, Mat.plaster)
-        viWainsXV(74, 82, 57, 7, 15, Mat.plaster)
-        viWainsXV(42, 51, 99, 7, 15, Mat.plaster)
-        viCorniceZV(57, 83, 42, 33)
-        viCorniceZV(57, 99, 82, 33)
-        viCorniceXV(42, 82, 57, 33)
-        viCorniceXV(42, 58, 99, 33)
-        viCorniceXV(68, 82, 99, 33)
-        // Poutres de plafond encastrées, hors lustre (78, 62).
+        // Une poutre de plafond encastrée, hors lustre (78, 62).
         viBeamXV(57, 99, 50, 34)
-        viBeamXV(57, 99, 72, 34)
-        // Radiateur sous la fenêtre nord, cadre entre tableau et
-        // cheminée, appliques sur la cloison est.
+        // Radiateur sous la fenêtre nord, un cadre entre tableau et
+        // cheminée.
         viRadiatorZV(68, 82, 42, 7, 1)
         viPaintZV(72, 80, 19, 27, 42, Mat.emerald, Mat.blue)
-        viSconceXV(48, 20, 99, -1)
-        viSconceXV(76, 20, 99, -1)
-        viClockXV(44, 22, 99)
-        // Canapé existant détaillé : coussins, plaid, coutures.
+        // Canapé existant : deux coussins et un plaid, rien de plus.
         viFillV(86, 88, 12, 15, 55, 59, Mat.red)
         viFillV(86, 88, 12, 15, 65, 69, Mat.blue)
         viFillV(84, 91, 16, 16, 69, 72, Mat.yellow)
-        viFillV(84, 84, 12, 15, 69, 72, Mat.yellow)
-        viFillV(84, 88, 11, 11, 57, 57, Mat.woodDark)
-        viFillV(84, 88, 11, 11, 63, 63, Mat.woodDark)
         // Fauteuils existants : coussins d'assise.
         viFillV(75, 77, 13, 13, 47, 49, Mat.red)
         viFillV(75, 77, 13, 13, 75, 77, Mat.blue)
-        // Table basse : plateau, corbeille, mugs, télécommande,
-        // magazines. Le piédestal du vase (x78-81) reste dégagé.
+        // Table basse : corbeille, un mug, magazines. Le piédestal
+        // du vase (x78-81) reste dégagé.
         viFruitBowlV(72, 59, 11)
         viMugV(67, 64, 11, Mat.red)
-        viMugV(70, 64, 11, Mat.blue)
-        viFillV(66, 68, 12, 12, 58, 58, Mat.black)
-        viPutV(67, 12, 58, Mat.red)
         viBooksStackV(66, 60, 11, 3)
-        // Pouf devant la table basse, panier et livres au sol.
-        viFillV(68, 73, 7, 10, 68, 72, Mat.fabric)
-        viFillV(69, 72, 11, 11, 69, 71, Mat.red)
-        viFillV(63, 66, 7, 9, 74, 77, Mat.wood)
-        viFillV(64, 65, 10, 10, 75, 76, Mat.fabric)
-        viBooksStackV(63, 44, 6, 4)
-        // Meuble TV détaillé : portes, console de jeu, manettes,
-        // enceintes colonnes de part et d'autre de l'écran.
+        // Meuble TV : portes, console de jeu, enceintes colonnes de
+        // part et d'autre de l'écran.
         viFillV(61, 61, 7, 11, 56, 56, Mat.wood)
         viFillV(61, 61, 7, 11, 64, 64, Mat.wood)
-        viPutV(61, 9, 55, Mat.gold)
-        viPutV(61, 9, 63, Mat.gold)
         viFillV(58, 60, 12, 13, 56, 58, Mat.black)
         viPutV(59, 14, 57, Mat.blue)
-        viFillV(59, 60, 12, 12, 66, 67, Mat.black)
-        viPutV(59, 13, 66, Mat.red)
         viFillV(62, 64, 7, 20, 49, 51, Mat.black)
         viFillV(62, 64, 7, 20, 73, 75, Mat.black)
         viFillV(64, 64, 15, 18, 49, 51, Mat.metal)
         viFillV(64, 64, 15, 18, 73, 75, Mat.metal)
-        viFillV(64, 64, 9, 12, 49, 51, Mat.yellow)
-        viFillV(64, 64, 9, 12, 73, 75, Mat.yellow)
-        // Cheminée : horloge et cadres sur le manteau, braises,
+        // Cheminée : horloge sur le manteau, braises,
         // panier à bûches, serviteur.
         viClockZV(88, 19, 44)
-        viFillV(89, 91, 10, 12, 45, 46, Mat.yellow)
         viFillV(88, 92, 7, 9, 45, 45, Mat.red)
         viFillV(80, 83, 7, 10, 47, 50, Mat.wood)
         viFillV(81, 82, 11, 12, 48, 49, Mat.trunk)
         viFillV(97, 98, 7, 16, 47, 48, Mat.metal)
         viPutV(97, 17, 47, Mat.black)
         viPutV(98, 17, 48, Mat.gold)
-        // Bibliothèque sud : objets sur le dessus, guitare appuyée
+        // Bibliothèque sud : livres sur le dessus, guitare appuyée
         // au mur entre bibliothèque et porte sud (hors arc x76-83).
-        viPlantSmallV(60, 80, 28)
         viBooksStackV(66, 80, 28, 3)
         viFillV(73, 75, 7, 13, 80, 81, Mat.wood)
         viFillV(74, 74, 14, 20, 81, 81, Mat.woodDark)
@@ -1529,7 +1499,6 @@ extension World {
         viFillV(79, 82, 7, 11, 43, 46, Mat.woodDark)
         viFillV(78, 83, 12, 12, 42, 47, Mat.wood)
         viTableLampV(80, 44, 12)
-        viBooksStackV(79, 45, 12, 2)
         viPlantV(57, 44, 7, false)
         // Piano : partition, métronome, tabouret.
         viFillV(94, 94, 14, 18, 74, 78, Mat.white)
@@ -1548,7 +1517,7 @@ extension World {
         // Damier à fleur de dalle sur toute la pièce.
         viCheckerV(57, 99, 85, 118, 6, Mat.marble, Mat.poolTile, 4)
         // Crédence carrelée au-dessus des plans ouest et sud,
-        // lambris et corniches hors portes, poutres.
+        // lambris hors portes, une poutre.
         viCheckerV(57, 57, 85, 95, 15, Mat.poolTile, Mat.white, 2)
         viFillV(57, 57, 16, 21, 85, 95, Mat.poolTile)
         viFillV(57, 57, 18, 18, 85, 95, Mat.white)
@@ -1556,11 +1525,7 @@ extension World {
         viWainsXV(112, 118, 99, 7, 15, Mat.plaster)
         viWainsZV(57, 67, 85, 7, 15, Mat.plaster)
         viWainsZV(84, 99, 85, 7, 15, Mat.plaster)
-        viCorniceXV(85, 118, 99, 33)
-        viCorniceZV(57, 99, 85, 33)
-        viCorniceZV(57, 99, 118, 33)
         viBeamXV(57, 99, 90, 34)
-        viBeamXV(57, 99, 108, 34)
         // Façades de meubles bas : portes, tiroirs, poignées.
         var kz = 87
         while kz < 118 {
@@ -1576,22 +1541,15 @@ extension World {
             viPutV(kx + 1, 12, 112, Mat.metal)
             kx += 5
         }
-        // Four et plaque : boutons, foyers, bouilloire, casserole.
+        // Four et plaque : bouilloire et casserole seulement.
         viFillV(72, 79, 13, 13, 112, 112, Mat.metal)
-        viPutV(73, 13, 112, Mat.red)
-        viPutV(76, 13, 112, Mat.black)
-        viFillV(73, 74, 15, 15, 114, 115, Mat.metal)
-        viFillV(77, 78, 15, 15, 114, 115, Mat.metal)
         viFillV(73, 75, 15, 18, 113, 115, Mat.metal)
         viFillV(74, 74, 19, 19, 113, 115, Mat.black)
         viFillV(77, 79, 15, 17, 113, 115, Mat.black)
         viFillV(77, 79, 18, 18, 113, 115, Mat.metal)
-        // Micro-ondes, grille-pain, machine à café, bloc couteaux,
-        // pot à ustensiles, planche appuyée au mur sud.
+        // Micro-ondes, grille-pain, machine à café, bloc couteaux.
         viFillV(88, 93, 15, 20, 114, 117, Mat.black)
         viFillV(89, 91, 16, 19, 114, 114, Mat.glass)
-        viPutV(92, 18, 114, Mat.red)
-        viPutV(92, 16, 114, Mat.yellow)
         viFillV(66, 69, 15, 17, 114, 116, Mat.metal)
         viFillV(67, 68, 18, 19, 114, 115, Mat.yellow)
         viFillV(58, 61, 15, 20, 112, 115, Mat.black)
@@ -1600,30 +1558,15 @@ extension World {
         viFillV(82, 84, 15, 18, 115, 117, Mat.woodDark)
         viFillV(83, 83, 19, 21, 115, 115, Mat.metal)
         viFillV(83, 83, 19, 20, 117, 117, Mat.metal)
-        viFillV(85, 87, 15, 17, 115, 117, Mat.terracotta)
-        viFillV(85, 87, 18, 21, 115, 115, Mat.wood)
-        viFillV(85, 87, 18, 20, 117, 117, Mat.metal)
-        viFillV(64, 65, 15, 20, 117, 118, Mat.wood)
-        // Évier détaillé : cuve, égouttoir, liquide vaisselle,
-        // éponge. Herbes sur le rebord de fenêtre sud.
+        // Évier : cuve. Une herbe sur le rebord de fenêtre sud.
         viFillV(58, 62, 14, 14, 92, 98, Mat.metal)
         viFillV(59, 61, 14, 14, 93, 97, Mat.poolTile)
-        viFillV(58, 60, 15, 15, 104, 106, Mat.white)
-        viPutV(62, 15, 91, Mat.emerald)
-        viPutV(62, 15, 99, Mat.yellow)
         viPlantSmallV(66, 117, 14)
-        viPlantSmallV(84, 117, 14)
-        // Frigo américain : distributeur, aimants, cartons dessus.
+        // Frigo américain : distributeur seulement.
         viFillV(91, 92, 14, 18, 92, 92, Mat.black)
-        viPutV(96, 22, 92, Mat.red)
-        viPutV(97, 20, 92, Mat.yellow)
-        viPutV(95, 24, 92, Mat.blue)
-        viPutV(91, 24, 92, Mat.white)
-        viCardboardV(91, 28, 86, 6, 4, 5)
-        viCrateV(92, 28, 91, 4)
-        // Îlot détaillé : lambris de façade, corbeaux, dessus nord
-        // habité (livre de cuisine, planche à pain, mugs, essuie-
-        // tout) ; bord sud libre pour le butin.
+        // Îlot : lambris de façade, dessus nord sobre (livre de
+        // cuisine, planche à pain, un mug) ; bord sud libre pour
+        // le butin.
         var ix = 74
         while ix < 92 {
             viFillV(ix, ix, 7, 13, 101, 101, Mat.woodDark)
@@ -1636,29 +1579,16 @@ extension World {
         viFillV(72, 74, 15, 15, 98, 100, Mat.wood)
         viFillV(72, 73, 16, 17, 98, 99, Mat.yellow)
         viMugV(89, 94, 14, Mat.blue)
-        viMugV(91, 96, 14, Mat.red)
-        viFillV(90, 91, 15, 19, 99, 100, Mat.white)
-        viPutV(90, 20, 99, Mat.woodDark)
         // Tabourets existants : coussins.
         viFillV(74, 78, 12, 12, 104, 108, Mat.red)
         viFillV(82, 86, 12, 12, 104, 108, Mat.blue)
-        // Horloge et cadres au nord, étagère à bocaux, radiateur
-        // est au sud de la porte (hors arc), balai et seau au coin
-        // sud-ouest, poubelle de tri contre le mur sud.
+        // Horloge et cadre au nord, radiateur est au sud de la porte
+        // (hors arc), poubelle de tri contre le mur sud.
         viClockXV(88, 22, 99)
         viPaintZV(58, 66, 18, 26, 85, Mat.yellow, Mat.emerald)
-        viFillV(86, 89, 20, 20, 85, 86, Mat.wood)
-        viBottlesV(86, 85, 20, 2, true)
         viRadiatorXV(112, 117, 99, 7, -1)
-        viFillV(57, 57, 7, 20, 116, 116, Mat.wood)
-        viFillV(57, 58, 7, 9, 117, 118, Mat.yellow)
-        viFillV(59, 61, 7, 10, 115, 117, Mat.blue)
         viFillV(95, 98, 7, 12, 93, 95, Mat.metal)
         viFillV(95, 98, 13, 13, 93, 95, Mat.black)
-        // Rideaux sud existants : cantonnière et embrasses dorées.
-        viFillV(66, 86, 30, 31, 118, 118, Mat.fabric)
-        viFillV(66, 69, 20, 20, 118, 118, Mat.gold)
-        viFillV(83, 86, 20, 20, 118, 118, Mat.gold)
         // Ampoules sous les suspensions de l'îlot.
         viPutV(76, 24, 97, Mat.white)
         viPutV(88, 24, 97, Mat.white)
@@ -1670,31 +1600,18 @@ extension World {
     func viVillaDining() {
         viRugV(150, 178, 88, 113, 6, Mat.carpet, Mat.blue, Mat.yellow)
         viWainsZV(142, 183, 118, 7, 14, Mat.plaster)
-        viWainsXV(85, 94, 142, 7, 15, Mat.plaster)
-        viWainsXV(112, 118, 142, 7, 15, Mat.plaster)
         viWainsZV(159, 183, 85, 7, 15, Mat.plaster)
         viWainsXV(93, 118, 183, 7, 15, Mat.plaster)
-        viCorniceZV(142, 183, 118, 33)
-        viCorniceZV(142, 183, 85, 33)
-        viCorniceXV(85, 118, 142, 33)
-        viCorniceXV(93, 118, 183, 33)
         viBeamXV(142, 183, 90, 34)
-        viBeamXV(142, 183, 108, 34)
-        // Table dressée pour huit : chemin de table, assiettes,
-        // serviettes, verres, chandeliers autour du vase existant.
+        // Table dressée sobrement : chemin de table, assiettes,
+        // un chandelier et corbeille autour du vase existant.
         viFillV(152, 174, 15, 15, 98, 100, Mat.red)
         for px in [155, 162, 169] {
             viFillV(px, px + 2, 15, 15, 95, 97, Mat.white)
             viPutV(px + 1, 15, 96, Mat.blue)
-            viFillV(px + 3, px + 3, 15, 17, 95, 95, Mat.glass)
             viFillV(px, px + 2, 15, 15, 101, 103, Mat.white)
             viPutV(px + 1, 15, 102, Mat.yellow)
-            viFillV(px + 3, px + 3, 15, 17, 103, 103, Mat.glass)
         }
-        viFillV(153, 155, 15, 15, 98, 100, Mat.white)
-        viFillV(171, 173, 15, 15, 98, 100, Mat.white)
-        viFillV(156, 156, 15, 18, 99, 99, Mat.gold)
-        viPutV(156, 19, 99, Mat.yellow)
         viFillV(170, 170, 15, 18, 99, 99, Mat.gold)
         viPutV(170, 19, 99, Mat.yellow)
         viFruitBowlV(158, 97, 15)
@@ -1703,29 +1620,14 @@ extension World {
             viFillV(cx, cx + 4, 13, 13, 88, 92, Mat.red)
             viFillV(cx, cx + 4, 13, 13, 106, 110, Mat.blue)
         }
-        // Buffet est détaillé : portes, plateau, pile d'assiettes,
-        // carafe et verres, petite plante.
+        // Buffet est : portes et carafe seulement.
         var bz = 94
         while bz < 112 {
             viFillV(178, 178, 7, 15, bz, bz, Mat.woodDark)
             viPutV(178, 12, bz + 1, Mat.gold)
             bz += 5
         }
-        viFillV(179, 182, 17, 17, 101, 103, Mat.metal)
-        viFillV(180, 181, 18, 20, 101, 102, Mat.white)
         viBottlesV(180, 106, 16, 2, false)
-        viPlantSmallV(180, 93, 16)
-        // Bahut bas au nord sous le tableau, objets dessus.
-        viFillV(160, 176, 7, 13, 85, 88, Mat.wood)
-        viFillV(159, 177, 14, 14, 85, 88, Mat.marble)
-        var nx = 162
-        while nx < 176 {
-            viFillV(nx, nx, 7, 13, 88, 88, Mat.woodDark)
-            viPutV(nx + 1, 11, 88, Mat.gold)
-            nx += 5
-        }
-        viBooksStackV(162, 86, 14, 3)
-        viBottlesV(170, 86, 14, 2, true)
         // Cave à vin basse sous la fenêtre sud, banquette fenêtre.
         viFillV(146, 160, 7, 13, 115, 118, Mat.woodDark)
         var wx = 147
@@ -1740,8 +1642,8 @@ extension World {
         viFillV(164, 167, 12, 14, 116, 118, Mat.red)
         viFillV(171, 174, 12, 14, 116, 118, Mat.blue)
         viBooksStackV(168, 116, 11, 2)
-        // Desserte ouest détaillée, horloge, appliques, lampadaire
-        // sud-est, radiateur est, cantonnière sud.
+        // Desserte ouest, horloge, appliques, lampadaire sud-est,
+        // radiateur est.
         viFillV(144, 150, 7, 7, 106, 110, Mat.woodDark)
         viClockXV(88, 22, 142)
         viSconceZV(150, 20, 85, 1)
@@ -1749,8 +1651,6 @@ extension World {
         viFloorLampV(179, 114, 7)
         viRadiatorXV(114, 117, 183, 7, -1)
         viFillV(152, 174, 30, 31, 118, 118, Mat.fabric)
-        viFillV(152, 155, 20, 20, 118, 118, Mat.gold)
-        viFillV(171, 174, 20, 20, 118, 118, Mat.gold)
         viPaintXV(106, 114, 18, 27, 183, Mat.emerald, Mat.yellow)
     }
 
@@ -1765,72 +1665,45 @@ extension World {
         // pied d'escalier.
         viFillV(116, 125, 6, 6, 114, 118, Mat.fabric)
         viFillV(117, 124, 6, 6, 115, 117, Mat.woodDark)
-        // Lambris et corniches, segments hors portes.
-        viWainsXV(42, 58, 102, 7, 15, Mat.plaster)
+        // Lambris, segments hors portes.
         viWainsXV(68, 94, 102, 7, 15, Mat.plaster)
-        viWainsXV(104, 118, 102, 7, 15, Mat.plaster)
         viWainsXV(60, 94, 139, 7, 15, Mat.plaster)
         viWainsXV(104, 118, 139, 7, 15, Mat.plaster)
         viWainsZV(102, 139, 42, 7, 15, Mat.plaster)
         viWainsZV(102, 107, 118, 7, 15, Mat.plaster)
         viWainsZV(126, 139, 118, 7, 15, Mat.plaster)
-        viCorniceXV(42, 118, 102, 33)
-        viCorniceXV(42, 118, 139, 33)
-        viCorniceZV(102, 139, 42, 33)
-        viCorniceZV(102, 115, 118, 33)
-        viCorniceZV(126, 139, 118, 33)
-        // Poutres nord et sud, jamais au-dessus de la volée.
+        // Une poutre nord, jamais au-dessus de la volée.
         viBeamXV(102, 139, 46, 34)
-        viBeamXV(102, 139, 114, 34)
-        // Console ouest détaillée : tiroirs, lampe, courrier, clés,
-        // vase fleuri ; appliques de part et d'autre du miroir.
+        // Console ouest : tiroirs et lampe seulement.
         viFillV(108, 108, 7, 13, 89, 89, Mat.wood)
         viPutV(108, 11, 88, Mat.gold)
         viPutV(108, 11, 90, Mat.gold)
         viTableLampV(103, 87, 14)
-        viFillV(104, 106, 15, 15, 90, 91, Mat.white)
-        viFillV(105, 106, 16, 16, 90, 91, Mat.white)
-        viFillV(107, 107, 15, 15, 87, 88, Mat.metal)
-        viPutV(107, 15, 87, Mat.gold)
-        viPlantSmallV(106, 86, 14)
-        viSconceXV(84, 20, 102, 1)
-        viSconceXV(94, 20, 102, 1)
-        // Vestiaire est détaillé : patères, manteaux colorés,
-        // chapeaux dessus, porte-parapluies au sud (hors arc de la
-        // porte est z96-103).
+        // Vestiaire est : patères, manteaux colorés,
+        // porte-parapluies au sud (hors arc de la porte est
+        // z96-103).
         viFillV(134, 134, 7, 24, 88, 88, Mat.woodDark)
         viFillV(135, 137, 10, 20, 87, 87, Mat.red)
         viFillV(135, 137, 10, 19, 89, 89, Mat.blue)
-        viFillV(135, 137, 25, 25, 86, 88, Mat.yellow)
-        viFillV(136, 137, 26, 26, 87, 87, Mat.black)
         viFillV(135, 137, 7, 13, 92, 94, Mat.metal)
         viFillV(136, 136, 14, 22, 93, 93, Mat.woodDark)
         viFillV(135, 137, 20, 24, 92, 94, Mat.blue)
         viFillV(136, 136, 14, 20, 92, 92, Mat.black)
-        // Banc d'entrée : coussin, chaussures dessous et devant,
-        // sac posé dessus.
+        // Banc d'entrée : coussin et sac posé dessus.
         viFillV(129, 136, 11, 11, 114, 117, Mat.fabric)
-        viFillV(130, 132, 7, 8, 118, 118, Mat.black)
-        viFillV(134, 136, 7, 8, 118, 118, Mat.white)
         viFillV(131, 134, 12, 15, 115, 117, Mat.red)
         viFillV(132, 133, 16, 16, 116, 116, Mat.woodDark)
-        // Galerie de cadres ouest et est, horloge est, radiateur
-        // nord, valises empilées au nord-ouest (hors arc z60-67).
+        // Un cadre ouest, un cadre est, horloge est, radiateur nord,
+        // une valise au nord-ouest (hors arc z60-67).
         viPaintXV(44, 52, 18, 26, 102, Mat.blue, Mat.emerald)
-        viPaintXV(70, 78, 18, 26, 102, Mat.yellow, Mat.red)
         viPaintXV(62, 70, 18, 26, 139, Mat.emerald, Mat.blue)
-        viPaintXV(72, 80, 18, 26, 139, Mat.red, Mat.yellow)
         viClockXV(80, 22, 139)
         viRadiatorZV(108, 116, 42, 7, 1)
         viFillV(103, 109, 7, 11, 50, 55, Mat.red)
         viFillV(106, 106, 7, 11, 50, 55, Mat.woodDark)
-        viFillV(104, 108, 12, 15, 51, 54, Mat.blue)
-        viFillV(106, 106, 12, 15, 51, 54, Mat.woodDark)
-        viFillV(105, 107, 16, 16, 52, 53, Mat.black)
-        // Plantes d'angle renforcées, corbeille à courrier au sol
+        // Une plante d'angle, corbeille à courrier au sol
         // près de la console (hors arc de la porte ouest z96-103).
         viPlantV(103, 44, 7, true)
-        viPlantV(133, 44, 7, true)
         viFillV(103, 106, 7, 10, 93, 95, Mat.wood)
         viFillV(104, 105, 11, 12, 94, 94, Mat.white)
     }
@@ -1840,21 +1713,14 @@ extension World {
     /// x156-157 z52-59. Lingot du butin sur piédestal x168-175
     /// z57-60 : dessus et accès dégagés.
     func viVillaVault() {
-        // Antichambre : runner à fleur de dalle côté est, lambris,
-        // étagère au-dessus du lavabo, serviette, savon, papier.
+        // Antichambre : runner à fleur de dalle côté est,
+        // serviette, savon, papier.
         viRugV(151, 155, 60, 80, 6, Mat.carpet, Mat.blue, Mat.white)
-        viWainsZV(142, 155, 42, 7, 15, Mat.plaster)
-        viCorniceXV(42, 82, 142, 33)
-        viCorniceZV(142, 155, 42, 33)
-        viFillV(142, 144, 20, 20, 66, 71, Mat.wood)
-        viBottlesV(143, 66, 20, 3, false)
         viFillV(143, 144, 14, 14, 67, 68, Mat.white)
         viPutV(146, 14, 70, Mat.emerald)
         viFillV(142, 142, 16, 21, 72, 73, Mat.fabric)
         viFillV(147, 147, 12, 14, 76, 77, Mat.white)
         viFillV(142, 146, 12, 12, 74, 79, Mat.woodDark)
-        viPlantV(143, 44, 7, false)
-        viPaintZV(147, 153, 18, 26, 42, Mat.blue, Mat.yellow)
         // Clavier et lecteur près de la porte du coffre, côté
         // antichambre, hors arc (x148-155, z52-59 gardés libres
         // au sol ; le clavier est mural, au nord de la porte).
@@ -1862,18 +1728,17 @@ extension World {
         viPutV(155, 16, 49, Mat.red)
         viPutV(155, 15, 49, Mat.emerald)
         // Salle du coffre : damier métal/béton à fleur de dalle,
-        // doublage mural, poutres métal, néon renforcé.
+        // doublage mural, une poutre métal, néon renforcé.
         viCheckerV(158, 181, 44, 69, 6, Mat.concrete, Mat.metal, 3)
         viFillV(158, 181, 7, 20, 44, 44, Mat.metal)
         viFillV(158, 165, 7, 20, 69, 69, Mat.metal)
         viFillV(170, 181, 7, 20, 69, 69, Mat.metal)
         viFillV(181, 181, 21, 32, 44, 69, Mat.concrete)
         viBeamXV(158, 181, 50, 33)
-        viBeamXV(158, 181, 62, 33)
         viFillV(160, 174, 34, 34, 54, 55, Mat.white)
-        // Coffre-fort détaillé : charnières, volant à rayons,
-        // bandeau d'avertissement à fleur de dalle devant (hors
-        // piédestal du lingot), caisses de documents dessus.
+        // Coffre-fort : charnières, volant à rayons, bandeau
+        // d'avertissement à fleur de dalle devant (hors piédestal
+        // du lingot).
         viFillV(166, 167, 9, 19, 55, 55, Mat.metal)
         viFillV(179, 180, 9, 19, 55, 55, Mat.metal)
         viFillV(172, 174, 10, 10, 56, 56, Mat.gold)
@@ -1886,29 +1751,9 @@ extension World {
                     (stripeX / 2) % 2 == 0 ? Mat.yellow : Mat.black)
             stripeX += 2
         }
-        viCardboardV(168, 22, 45, 6, 4, 5)
-        viCardboardV(175, 22, 46, 5, 3, 4)
-        viFillV(169, 172, 22, 23, 51, 53, Mat.emerald)
-        // Étagères est : étiquettes, coffrets supplémentaires,
-        // échelle appuyée au sud des étagères.
-        viFillV(176, 176, 10, 10, 63, 63, Mat.white)
-        viFillV(176, 176, 16, 16, 63, 63, Mat.white)
-        viFillV(177, 179, 22, 23, 59, 62, Mat.red)
-        viFillV(177, 179, 22, 23, 64, 67, Mat.blue)
-        viFillV(174, 175, 7, 22, 66, 66, Mat.metal)
-        viFillV(174, 175, 7, 22, 69, 69, Mat.metal)
-        var rung = 9
-        while rung < 22 {
-            viFillV(174, 175, rung, rung, 66, 69, Mat.metal)
-            rung += 3
-        }
-        // Sacs de billets et balance au sud, hors accès au lingot.
+        // Un sac de billets au sud, hors accès au lingot.
         viFillV(159, 162, 7, 10, 66, 69, Mat.fabric)
         viFillV(160, 161, 11, 12, 67, 68, Mat.emerald)
-        viFillV(163, 166, 7, 9, 66, 69, Mat.fabric)
-        viPutV(164, 10, 67, Mat.gold)
-        viClockZV(160, 24, 44)
-        viSconceZV(178, 24, 44, 1)
     }
 
     /// Chambre 1 nord-ouest x57-99, z42-82, pieds y39. Portes :
@@ -1917,48 +1762,29 @@ extension World {
     /// dessus, miroir au mur seulement.
     func viVillaBedroom1() {
         viRugV(62, 90, 48, 74, 38, Mat.carpet, Mat.red, Mat.yellow)
-        viWainsZV(57, 61, 42, 39, 47, Mat.plaster)
         viWainsZV(97, 99, 42, 39, 47, Mat.plaster)
-        viWainsXV(42, 48, 57, 39, 47, Mat.plaster)
         viWainsXV(68, 82, 57, 39, 47, Mat.plaster)
         viWainsXV(42, 51, 99, 39, 47, Mat.plaster)
-        viWainsXV(68, 82, 99, 39, 47, Mat.plaster)
         viWainsZV(57, 74, 82, 39, 47, Mat.plaster)
-        viCorniceZV(57, 99, 42, 64)
-        viCorniceZV(57, 99, 82, 64)
-        viCorniceXV(42, 82, 57, 64)
-        viCorniceXV(42, 58, 99, 64)
-        viCorniceXV(68, 82, 99, 64)
         viBeamXV(57, 99, 50, 64)
-        viBeamXV(57, 99, 72, 64)
-        // Lit existant détaillé : plaid au pied, coussins, tête
+        // Lit existant : plaid au pied, coussins, tête
         // capitonnée au-dessus de la tête de lit.
         viFillV(62, 75, 46, 46, 60, 63, Mat.red)
-        viFillV(62, 75, 46, 46, 61, 61, Mat.white)
         viFillV(64, 67, 46, 48, 48, 50, Mat.yellow)
         viFillV(70, 73, 46, 48, 48, 50, Mat.blue)
         viFillV(62, 75, 51, 58, 42, 42, Mat.fabric)
-        var tuft = 64
-        while tuft < 75 {
-            viPutV(tuft, 54, 42, Mat.gold)
-            viPutV(tuft, 57, 42, Mat.gold)
-            tuft += 3
-        }
-        // Tables de nuit : tiroirs, livres, réveil, verre d'eau,
-        // abat-jour évasés sur les lampes existantes.
+        // Tables de nuit : tiroirs, réveil, abat-jour évasés sur les
+        // lampes existantes.
         viFillV(58, 60, 42, 42, 48, 48, Mat.woodDark)
         viPutV(59, 43, 48, Mat.gold)
         viFillV(77, 80, 42, 42, 48, 48, Mat.woodDark)
         viPutV(78, 43, 48, Mat.gold)
-        viBooksStackV(58, 47, 44, 2)
         viFillV(77, 78, 45, 46, 47, 48, Mat.black)
         viPutV(77, 46, 48, Mat.red)
         viFillV(57, 60, 49, 49, 44, 47, Mat.white)
         viFillV(77, 80, 49, 49, 44, 47, Mat.white)
-        viSconceZV(59, 52, 42, 1)
-        viSconceZV(76, 52, 42, 1)
-        // Commode : poignées, miroir mural, tabouret devant
-        // (hors arc de la porte est).
+        // Commode : poignées et miroir mural ; devant dégagé pour
+        // atteindre les bijoux du butin.
         var dx = 86
         while dx < 96 {
             viFillV(dx, dx, 39, 45, 46, 46, Mat.woodDark)
@@ -1966,32 +1792,24 @@ extension World {
             dx += 4
         }
         viPaintZV(89, 96, 52, 62, 42, Mat.glass, Mat.white)
-        viFillV(88, 92, 39, 42, 48, 50, Mat.wood)
-        viFillV(88, 92, 43, 43, 48, 50, Mat.fabric)
-        // Armoire sud-est détaillée, cartons dessus.
+        // Armoire sud-est détaillée, dessus libre.
         var wx = 87
         while wx < 98 {
             viFillV(wx, wx, 39, 60, 78, 78, Mat.woodDark)
             viPutV(wx - 1, 50, 78, Mat.gold)
             wx += 5
         }
-        viFillV(85, 88, 42, 58, 78, 78, Mat.glass)
-        viCardboardV(86, 62, 78, 5, 3, 3)
-        viCardboardV(92, 62, 78, 5, 3, 3)
-        // Coin lecture : coussin, livres et mug sur la table,
-        // lampadaire ouest. Coiffeuse : flacons, miroir mural.
+        // Coin lecture : coussin et livres sur la table, lampadaire
+        // ouest. Coiffeuse : miroir mural seulement.
         viFillV(61, 63, 44, 44, 73, 75, Mat.red)
         viBooksStackV(69, 73, 45, 3)
-        viMugV(72, 75, 45, Mat.blue)
         viFloorLampV(57, 69, 39)
-        viBottlesV(58, 56, 45, 3, false)
         viPaintXV(57, 59, 48, 56, 57, Mat.glass, Mat.white)
-        // Rideaux nord et ouest, cadres est et sud, corbeille à
+        // Rideaux nord et ouest, un cadre est, corbeille à
         // linge au sud-est (hors arcs), plante renforcée.
         viCurtainZV(66, 88, 46, 62, 42, Mat.fabric)
         viCurtainXV(50, 66, 46, 62, 57, Mat.fabric)
         viPaintXV(43, 51, 50, 58, 99, Mat.blue, Mat.yellow)
-        viPaintZV(60, 70, 50, 58, 82, Mat.emerald, Mat.red)
         viFillV(92, 95, 39, 43, 72, 75, Mat.wood)
         viFillV(93, 94, 44, 44, 73, 74, Mat.fabric)
         viPlantV(92, 68, 39, false)
@@ -2003,20 +1821,12 @@ extension World {
     func viVillaBedroom2() {
         viRugV(62, 90, 106, 112, 38, Mat.carpet, Mat.blue, Mat.yellow)
         viFillV(72, 73, 38, 38, 88, 104, Mat.red)
-        viWainsXV(85, 118, 57, 39, 47, Mat.plaster)
         viWainsXV(85, 94, 99, 39, 47, Mat.plaster)
         viWainsXV(112, 118, 99, 39, 47, Mat.plaster)
         viWainsZV(57, 63, 118, 39, 47, Mat.plaster)
         viWainsZV(87, 99, 118, 39, 47, Mat.plaster)
         viWainsZV(57, 74, 85, 39, 47, Mat.plaster)
-        viCorniceXV(85, 118, 57, 64)
-        viCorniceXV(85, 94, 99, 64)
-        viCorniceXV(104, 118, 99, 64)
-        viCorniceZV(57, 99, 118, 64)
-        viCorniceZV(57, 74, 85, 64)
-        viCorniceZV(84, 99, 85, 64)
         viBeamXV(57, 99, 92, 64)
-        viBeamXV(57, 99, 108, 64)
         // Lits existants détaillés : plaids, coussins, peluche.
         viFillV(58, 71, 46, 46, 100, 103, Mat.yellow)
         viFillV(74, 87, 46, 46, 100, 103, Mat.emerald)
@@ -2027,59 +1837,38 @@ extension World {
         viPutV(64, 52, 96, Mat.terracotta)
         viPutV(66, 52, 98, Mat.terracotta)
         viPutV(65, 50, 98, Mat.black)
-        // Table de nuit nord-est : tiroir, livre, réveil, abat-jour.
+        // Table de nuit nord-est : tiroir et abat-jour.
         viFillV(88, 92, 42, 42, 88, 88, Mat.woodDark)
         viPutV(90, 43, 88, Mat.gold)
-        viBooksStackV(88, 86, 44, 2)
-        viFillV(91, 92, 45, 46, 87, 88, Mat.black)
         viFillV(88, 91, 49, 49, 84, 87, Mat.white)
-        // Bureau d'enfant : portable, lampe, pot à crayons, mug,
-        // étagère murale sud avec livres et jouets.
+        // Bureau d'enfant : portable et lampe, étagère murale sud
+        // avec livres et jouets.
         viFillV(90, 94, 46, 46, 112, 115, Mat.black)
         viFillV(90, 94, 47, 51, 115, 115, Mat.blue)
         viTableLampV(94, 110, 45)
-        viFillV(84, 85, 46, 48, 115, 116, Mat.red)
-        viPutV(84, 49, 115, Mat.yellow)
-        viPutV(85, 49, 116, Mat.blue)
-        viMugV(88, 110, 45, Mat.yellow)
         viFillV(88, 96, 52, 52, 117, 118, Mat.wood)
         viBooksStackV(89, 117, 52, 3)
         viFillV(93, 95, 53, 55, 117, 118, Mat.red)
         viPutV(94, 56, 117, Mat.black)
-        // Bazar d'enfant au sol, contre le coffre à jouets :
-        // cubes colorés, ballon, petit train. Hors circulation
-        // centrale et hors arcs.
+        // Jouets au sol, contre le coffre à jouets : cubes colorés
+        // et ballon. Hors circulation centrale et hors arcs.
         viFillV(61, 62, 39, 40, 109, 110, Mat.red)
         viFillV(63, 64, 39, 40, 109, 110, Mat.blue)
         viFillV(62, 63, 41, 42, 109, 110, Mat.yellow)
         viFillV(66, 68, 39, 41, 108, 110, Mat.emerald)
         viFillV(67, 67, 42, 42, 109, 109, Mat.white)
-        viFillV(70, 74, 39, 40, 110, 111, Mat.red)
-        viFillV(71, 72, 41, 42, 110, 111, Mat.black)
-        viFillV(75, 77, 39, 40, 110, 111, Mat.blue)
-        viPutV(70, 39, 112, Mat.black)
-        viPutV(74, 39, 112, Mat.black)
-        // Armoire sud détaillée, cartons dessus, bibliothèque est
-        // coiffée d'une plante et de boîtes.
+        // Armoire sud détaillée, dessus et bibliothèque est libres.
         var wx = 61
         while wx < 74 {
             viFillV(wx, wx, 39, 60, 114, 114, Mat.woodDark)
             viPutV(wx - 1, 50, 114, Mat.gold)
             wx += 5
         }
-        viCardboardV(60, 62, 114, 5, 3, 3)
-        viCardboardV(67, 62, 114, 5, 3, 3)
-        viPlantSmallV(97, 108, 60)
-        viCrateV(97, 61, 113, 3)
-        // Cadres, rideaux ouest, cantonnière sud, lampadaire
+        // Un cadre, rideaux ouest, cantonnière sud, lampadaire
         // nord-est (hors arc de la porte est), radiateur ouest.
         viPaintXV(90, 100, 50, 58, 57, Mat.yellow, Mat.blue)
-        viPaintZV(60, 70, 52, 60, 85, Mat.blue, Mat.red)
-        viPaintXV(86, 92, 50, 58, 99, Mat.red, Mat.emerald)
         viCurtainXV(94, 110, 46, 62, 57, Mat.blue)
         viFillV(66, 86, 62, 63, 118, 118, Mat.fabric)
-        viFillV(66, 69, 52, 52, 118, 118, Mat.gold)
-        viFillV(83, 86, 52, 52, 118, 118, Mat.gold)
         viFloorLampV(94, 86, 39)
         viRadiatorXV(112, 117, 57, 39, 1)
         viClockZV(90, 54, 118)
@@ -2091,40 +1880,24 @@ extension World {
         // Carrelage damier à fleur de dalle, tapis de bain à motif.
         viCheckerV(142, 183, 42, 82, 38, Mat.marble, Mat.poolTile, 3)
         viRugV(160, 170, 52, 68, 38, Mat.fabric, Mat.blue, Mat.white)
-        // Soubassement carrelé, corniches, poutres.
-        viWainsXV(60, 82, 142, 39, 47, Mat.poolTile)
+        // Soubassement carrelé, une poutre.
         viWainsZV(151, 183, 82, 39, 47, Mat.poolTile)
-        viWainsXV(73, 82, 183, 39, 47, Mat.poolTile)
         viWainsZV(171, 183, 42, 39, 47, Mat.poolTile)
-        viCorniceXV(42, 82, 142, 64)
-        viCorniceXV(42, 82, 183, 64)
-        viCorniceZV(142, 183, 42, 64)
-        viCorniceZV(151, 183, 82, 64)
         viBeamXV(142, 183, 56, 64)
-        viBeamXV(142, 183, 70, 64)
-        // Baignoire détaillée : rebord, robinetterie, flacons,
-        // serviette drapée, canard, bougies.
+        // Baignoire : rebord, robinetterie, serviette drapée, une
+        // bougie.
         viFillV(172, 182, 46, 46, 46, 72, Mat.white)
         viFillV(174, 180, 46, 46, 48, 70, Mat.water)
         viFillV(176, 178, 47, 50, 46, 46, Mat.metal)
         viFillV(176, 178, 50, 50, 47, 48, Mat.metal)
-        viBottlesV(180, 48, 46, 3, false)
         viFillV(171, 172, 40, 47, 56, 60, Mat.fabric)
         viFillV(171, 171, 40, 44, 57, 59, Mat.blue)
-        viFillV(176, 177, 46, 47, 58, 59, Mat.yellow)
-        viPutV(177, 48, 58, Mat.red)
         viFillV(173, 173, 47, 49, 70, 70, Mat.white)
         viPutV(173, 50, 70, Mat.yellow)
-        viFillV(181, 181, 47, 49, 70, 70, Mat.white)
-        viPutV(181, 50, 70, Mat.yellow)
-        // Double vasque détaillée : robinets, savon, gobelets,
-        // plateau parfums, tiroirs, appliques des miroirs.
+        // Double vasque : robinets, plateau parfums, tiroirs,
+        // appliques des miroirs.
         viFillV(159, 160, 47, 49, 42, 43, Mat.metal)
         viFillV(165, 166, 47, 49, 42, 43, Mat.metal)
-        viPutV(162, 47, 44, Mat.emerald)
-        viFillV(157, 158, 47, 48, 45, 46, Mat.blue)
-        viPutV(157, 49, 45, Mat.red)
-        viPutV(158, 49, 46, Mat.yellow)
         viFillV(168, 170, 47, 47, 44, 46, Mat.woodDark)
         viBottlesV(168, 44, 47, 2, true)
         var vx = 158
@@ -2141,31 +1914,21 @@ extension World {
         viBottlesV(143, 48, 48, 2, true)
         viFillV(154, 154, 48, 56, 44, 47, Mat.fabric)
         viFillV(143, 152, 38, 38, 43, 49, Mat.poolTile)
-        // WC et bidet : abattant, papier, brosse, serviette.
+        // WC et bidet : abattant, papier, serviette.
         viFillV(176, 181, 44, 44, 76, 79, Mat.white)
         viFillV(174, 175, 44, 46, 78, 79, Mat.white)
-        viFillV(173, 173, 39, 44, 80, 81, Mat.metal)
-        viPutV(173, 45, 80, Mat.blue)
         viFillV(166, 171, 44, 44, 76, 79, Mat.white)
         viFillV(172, 172, 44, 48, 77, 79, Mat.fabric)
-        // Sèche-serviettes sud, panier à linge, tabouret à
-        // serviettes pliées, plante suspendue au coin nord-est
-        // (chaîne au plafond), cadres, rideaux de la fenêtre est.
+        // Sèche-serviettes sud, tabouret à serviettes pliées, un
+        // cadre, rideaux de la fenêtre est.
         viFillV(168, 174, 42, 52, 81, 82, Mat.metal)
         viFillV(169, 173, 44, 50, 81, 81, Mat.white)
-        viFillV(156, 160, 39, 43, 74, 78, Mat.wood)
-        viFillV(157, 159, 44, 44, 75, 77, Mat.fabric)
         viFillV(160, 164, 39, 42, 50, 53, Mat.wood)
         viFillV(160, 164, 43, 43, 50, 53, Mat.white)
         viFillV(161, 163, 44, 45, 51, 52, Mat.blue)
-        viFillV(179, 179, 60, 66, 44, 44, Mat.metal)
-        viFillV(178, 180, 57, 59, 43, 45, Mat.terracotta)
-        viPlantSmallV(178, 43, 59)
         viPaintXV(74, 80, 52, 60, 183, Mat.blue, Mat.emerald)
-        viPaintXV(62, 72, 52, 60, 142, Mat.emerald, Mat.yellow)
         viCurtainXV(52, 68, 49, 62, 183, Mat.white)
         viPlantV(144, 76, 39, false)
-        viClockXV(76, 54, 142)
     }
 
     /// Bureau sud-est x142-183, z85-118, pieds y39. Portes :
@@ -2178,20 +1941,12 @@ extension World {
         viWainsXV(112, 118, 142, 39, 47, Mat.plaster)
         viWainsZV(142, 156, 118, 39, 47, Mat.plaster)
         viWainsZV(174, 183, 118, 39, 47, Mat.plaster)
-        viWainsXV(85, 118, 183, 39, 47, Mat.plaster)
-        viCorniceXV(85, 118, 142, 64)
-        viCorniceXV(85, 118, 183, 64)
-        viCorniceZV(142, 183, 118, 64)
-        viCorniceZV(142, 183, 85, 64)
         viBeamXV(142, 183, 94, 64)
-        viBeamXV(142, 183, 108, 64)
-        // Bureau détaillé : clavier, souris, papiers, mug, lampe
-        // articulée à l'ouest, tiroirs. Écran existant x170-174.
+        // Bureau : clavier, souris, lampe articulée à l'ouest,
+        // tiroirs. Écran existant x170-174.
         viFillV(170, 174, 46, 46, 109, 110, Mat.black)
         viFillV(171, 173, 46, 46, 109, 109, Mat.white)
         viPutV(176, 46, 110, Mat.black)
-        viFillV(168, 169, 46, 46, 109, 111, Mat.white)
-        viMugV(168, 113, 45, Mat.red)
         viFillV(168, 168, 46, 52, 114, 114, Mat.metal)
         viFillV(168, 170, 53, 54, 112, 114, Mat.yellow)
         var dx = 170
@@ -2200,30 +1955,18 @@ extension World {
             viPutV(dx + 1, 42, 108, Mat.gold)
             dx += 4
         }
-        // Fauteuil de bureau : accoudoirs, appuie-tête, roulettes.
+        // Fauteuil de bureau : accoudoirs et appuie-tête.
         viFillV(172, 172, 46, 47, 102, 105, Mat.black)
         viFillV(178, 178, 46, 47, 102, 105, Mat.black)
         viFillV(174, 176, 51, 52, 106, 106, Mat.black)
-        viPutV(173, 39, 102, Mat.metal)
         viPutV(177, 39, 102, Mat.metal)
         viPutV(173, 39, 106, Mat.metal)
-        viPutV(177, 39, 106, Mat.metal)
-        // Canapé et table basse détaillés : coussins, plaid,
-        // livres, mug, portable fermé.
+        // Canapé et table basse : coussins et livres seulement.
         viFillV(149, 152, 45, 48, 93, 95, Mat.red)
         viFillV(159, 162, 45, 48, 93, 95, Mat.yellow)
-        viFillV(146, 148, 45, 45, 92, 99, Mat.blue)
         viBooksStackV(151, 103, 44, 3)
-        viMugV(156, 105, 44, Mat.blue)
-        viFillV(157, 160, 45, 45, 103, 106, Mat.metal)
-        viPutV(158, 46, 104, Mat.white)
-        // Bibliothèques nord : objets sur le dessus, échelle
+        // Bibliothèques nord : dessus libre, échelle
         // appuyée devant (hors arc de la porte nord x143-150).
-        viCardboardV(154, 61, 85, 5, 3, 3)
-        viPlantSmallV(162, 85, 60)
-        viFillV(170, 173, 61, 63, 85, 87, Mat.blue)
-        viPutV(171, 64, 86, Mat.emerald)
-        viCardboardV(176, 61, 85, 5, 3, 3)
         viFillV(160, 160, 39, 58, 88, 88, Mat.wood)
         viFillV(163, 163, 39, 58, 88, 88, Mat.wood)
         var rung = 42
@@ -2231,7 +1974,7 @@ extension World {
             viFillV(160, 163, rung, rung, 88, 88, Mat.woodDark)
             rung += 3
         }
-        // Classeur et imprimante à l'est, cartons au sud-ouest
+        // Classeur et imprimante à l'est, une caisse au sud-ouest
         // (hors arc de la porte-fenêtre), lampadaire est.
         viFillV(180, 182, 39, 52, 104, 107, Mat.metal)
         var fy = 42
@@ -2243,25 +1986,18 @@ extension World {
         viFillV(179, 182, 53, 56, 104, 107, Mat.white)
         viFillV(180, 181, 57, 57, 105, 106, Mat.white)
         viPutV(179, 55, 104, Mat.red)
-        viCardboardV(146, 39, 113, 6, 5, 5)
-        viCardboardV(147, 44, 114, 5, 4, 4)
         viCrateV(153, 39, 114, 4)
         viFloorLampV(179, 100, 39)
-        // Tableau blanc ouest, panneau de liège sud, horloge est,
-        // tringle et panneau de rideau ouest de la porte-fenêtre
+        // Tableau blanc ouest, panneau de liège sud, tringle et
+        // panneau de rideau ouest de la porte-fenêtre
         // (le battant ouvert occupe l'est, x167-174).
         viPaintXV(86, 94, 48, 60, 142, Mat.white, Mat.blue)
         viFillV(142, 142, 52, 52, 88, 92, Mat.red)
         viFillV(142, 142, 56, 56, 87, 90, Mat.emerald)
         viPaintZV(146, 156, 48, 58, 118, Mat.wood, Mat.yellow)
-        viPutV(148, 54, 118, Mat.red)
-        viPutV(151, 51, 118, Mat.blue)
-        viPutV(154, 55, 118, Mat.white)
-        viClockXV(110, 52, 183)
         viFillV(155, 167, 62, 62, 117, 117, Mat.metal)
         viFillV(155, 157, 39, 61, 117, 117, Mat.fabric)
         viFillV(155, 157, 48, 48, 117, 117, Mat.gold)
-        viPlantV(142, 114, 39, false)
         viRadiatorXV(112, 117, 142, 39, 1)
     }
 
@@ -2276,25 +2012,13 @@ extension World {
         viWainsXV(112, 118, 102, 39, 47, Mat.plaster)
         viWainsXV(60, 94, 139, 39, 47, Mat.plaster)
         viWainsXV(104, 118, 139, 39, 47, Mat.plaster)
-        viWainsZV(102, 139, 42, 39, 47, Mat.plaster)
         viWainsZV(102, 139, 118, 39, 47, Mat.plaster)
-        viCorniceXV(42, 118, 102, 64)
-        viCorniceXV(42, 118, 139, 64)
-        viCorniceZV(102, 139, 42, 64)
-        viCorniceZV(102, 139, 118, 64)
         viBeamXV(102, 139, 48, 64)
-        viBeamXV(102, 139, 114, 64)
-        // Console ouest existante détaillée, appliques, cadres.
+        // Console ouest existante, un cadre.
         viFillV(107, 107, 39, 45, 73, 73, Mat.wood)
         viPutV(107, 43, 72, Mat.gold)
         viTableLampV(103, 71, 45)
-        viBooksStackV(104, 74, 45, 2)
-        viSconceXV(68, 52, 102, 1)
-        viSconceXV(80, 52, 102, 1)
         viPaintXV(44, 52, 50, 58, 102, Mat.red, Mat.blue)
-        viPaintXV(62, 70, 50, 58, 139, Mat.blue, Mat.yellow)
-        viPaintXV(72, 80, 50, 58, 139, Mat.yellow, Mat.emerald)
-        viClockXV(84, 54, 139)
         // Banc de palier nord-ouest, bibliothèque nord-est
         // (hors arc de la porte est z52-59), radiateur sud.
         viFillV(103, 110, 39, 42, 46, 49, Mat.wood)
@@ -2302,14 +2026,11 @@ extension World {
         viFillV(104, 106, 44, 46, 47, 49, Mat.red)
         viBooksStackV(107, 47, 43, 2)
         viShelfZV(130, 138, 42, 39, 20, 3, 1)
-        viPlantSmallV(132, 42, 58)
         viRadiatorZV(104, 112, 118, 39, -1)
         viPlantV(103, 112, 39, false)
-        viPlantV(133, 112, 39, false)
-        // Valise et carton au sud-est, hors arc z96-103.
+        // Valise au sud-est, hors arc z96-103.
         viFillV(130, 136, 39, 43, 106, 110, Mat.blue)
         viFillV(133, 133, 39, 43, 106, 110, Mat.woodDark)
-        viCardboardV(131, 44, 107, 5, 3, 3)
     }
 
     /// Garage attenant x18-54, z82-120 (local). Ouverture sud
@@ -2318,20 +2039,12 @@ extension World {
     /// montre du butin sur l'établi x48-52 z86-96 (dessus y13,
     /// côté sud z93-96 dégagé).
     func viGarage() {
-        // Marquages au sol à fleur de dalle : place de parking,
-        // cheminement est rayé, taches d'huile sous la voiture.
+        // Marquages au sol à fleur de dalle : place de parking.
         viFillV(22, 22, 6, 6, 84, 116, Mat.white)
         viFillV(50, 50, 6, 6, 84, 95, Mat.white)
         viFillV(22, 50, 6, 6, 84, 84, Mat.white)
-        var stripeZ = 104
-        while stripeZ < 118 {
-            viFillV(48, 52, 6, 6, stripeZ, stripeZ + 1, Mat.yellow)
-            stripeZ += 4
-        }
-        viFillV(30, 38, 6, 6, 94, 100, Mat.black)
-        viFillV(32, 40, 6, 6, 104, 110, Mat.black)
-        // Établi détaillé : tiroirs, étau au nord, lampe, bacs à
-        // vis, panneau à outils au mur est au-dessus du plateau.
+        // Établi : tiroirs, étau au nord, lampe, panneau à outils
+        // espacés au mur est au-dessus du plateau.
         var dz = 87
         while dz < 96 {
             viFillV(48, 48, 7, 12, dz, dz, Mat.woodDark)
@@ -2342,26 +2055,18 @@ extension World {
         viFillV(49, 49, 18, 18, 86, 88, Mat.black)
         viFillV(51, 52, 14, 20, 89, 90, Mat.metal)
         viFillV(50, 52, 21, 22, 88, 91, Mat.yellow)
-        viFillV(50, 51, 14, 15, 91, 92, Mat.red)
-        viFillV(50, 51, 14, 15, 92, 92, Mat.blue)
         viFillV(52, 52, 16, 27, 86, 95, Mat.woodDark)
         var toolZ = 87
         while toolZ < 95 {
             viFillV(51, 51, 18, 24, toolZ, toolZ, Mat.metal)
             viPutV(51, 25, toolZ, Mat.red)
             viPutV(51, 17, toolZ, Mat.yellow)
-            toolZ += 2
+            toolZ += 4
         }
         viFillV(51, 51, 20, 20, 86, 95, Mat.wood)
-        // Étagères nord : étiquettes, pots de peinture et cartons
-        // sur le dessus.
-        viFillV(24, 26, 25, 27, 84, 86, Mat.metal)
-        viPutV(25, 28, 85, Mat.red)
-        viFillV(28, 30, 25, 27, 84, 86, Mat.metal)
-        viPutV(29, 28, 85, Mat.blue)
+        // Étagères nord : cartons sur le dessus seulement.
         viCardboardV(33, 25, 84, 6, 4, 3)
         viCardboardV(40, 25, 84, 5, 3, 3)
-        viFillV(23, 43, 14, 14, 86, 86, Mat.white)
         // Rangement mural ouest : placards hauts et étagères,
         // hors fenêtre ouest z92-104.
         viFillV(20, 22, 19, 27, 105, 111, Mat.wood)
@@ -2369,13 +2074,9 @@ extension World {
         viPutV(22, 23, 107, Mat.gold)
         viPutV(22, 23, 109, Mat.gold)
         viFillV(20, 22, 20, 20, 112, 118, Mat.wood)
-        viCardboardV(20, 21, 112, 3, 4, 3)
-        viCrateV(20, 21, 116, 3)
         viFillV(20, 22, 20, 20, 85, 91, Mat.wood)
-        viBottlesV(20, 86, 20, 3, false)
         // Vélo existant détaillé contre le mur ouest : roues,
-        // cadre, selle, guidon. Nettoyeur haute pression et
-        // tuyau enroulé entre vélo et pneus.
+        // cadre, selle, guidon.
         viFillV(22, 22, 7, 13, 90, 90, Mat.black)
         viFillV(22, 22, 7, 13, 95, 95, Mat.black)
         viFillV(22, 22, 13, 13, 90, 95, Mat.black)
@@ -2385,31 +2086,15 @@ extension World {
         viFillV(22, 22, 14, 14, 91, 94, Mat.blue)
         viFillV(21, 23, 15, 15, 90, 91, Mat.black)
         viFillV(21, 23, 15, 15, 94, 95, Mat.metal)
-        viFillV(20, 22, 7, 12, 96, 99, Mat.yellow)
-        viFillV(20, 22, 13, 13, 96, 99, Mat.black)
-        viFillV(20, 20, 15, 20, 97, 98, Mat.black)
-        viPutV(21, 21, 97, Mat.metal)
-        // Pneus : troisième pneu sur la pile, pneu appuyé au mur.
+        // Pneus : troisième pneu sur la pile seulement.
         viFillV(20, 25, 13, 15, 100, 105, Mat.black)
         viFillV(22, 23, 13, 15, 102, 103, Mat.metal)
-        viFillV(20, 21, 7, 13, 106, 111, Mat.black)
-        viFillV(20, 21, 9, 11, 108, 109, Mat.metal)
-        // Poutres et suspensions, palan au-dessus de la voiture,
-        // horloge nord, poster ouest, congélateur détaillé.
+        // Une poutre, poster ouest, congélateur détaillé.
         viBeamXV(18, 54, 92, 32)
-        viBeamXV(18, 54, 106, 32)
-        viFillV(34, 36, 25, 31, 100, 102, Mat.metal)
-        viFillV(34, 36, 24, 24, 100, 102, Mat.black)
-        viPutV(35, 23, 101, Mat.gold)
-        viClockZV(46, 24, 84)
         viPaintXV(112, 118, 18, 26, 20, Mat.red, Mat.blue)
         viFillV(48, 52, 18, 18, 84, 85, Mat.metal)
         viPutV(50, 12, 85, Mat.red)
         viFillV(20, 24, 26, 26, 84, 88, Mat.metal)
-        // Cric et caisse à outils au sud-ouest, hors couloir est
-        // et hors ouverture sud centrale.
-        viFillV(20, 23, 7, 9, 118, 119, Mat.red)
-        viFillV(21, 22, 10, 11, 118, 118, Mat.metal)
     }
 
     // MARK: - Aile est (coordonnées monde)
@@ -2422,20 +2107,12 @@ extension World {
     /// x368-374 z106-112 : dessus et accès dégagés.
     func viEastWing() {
         // ---------- Gym ----------
-        // Sol caoutchouc à fleur de dalle, lignes de terrain.
+        // Sol caoutchouc à fleur de dalle, un tapis central.
         viChecker(334, 363, 114, 176, 6, Mat.black, Mat.fabric, 6)
         fill(336, 360, 6, 6, 118, 140, Mat.fabric)
-        fill(338, 358, 6, 6, 120, 120, Mat.white)
-        fill(338, 358, 6, 6, 138, 138, Mat.white)
-        viWainsX(114, 176, 334, 7, 14, Mat.plaster)
         viWainsZ(334, 363, 176, 7, 14, Mat.plaster)
         viWainsX(114, 130, 363, 7, 14, Mat.plaster)
-        viWainsX(142, 176, 363, 7, 14, Mat.plaster)
-        viCorniceX(114, 176, 334, 33)
-        viCorniceZ(334, 363, 176, 33)
         viBeamX(334, 363, 124, 34)
-        viBeamX(334, 363, 144, 34)
-        viBeamX(334, 363, 164, 34)
         // Rack à haltères le long du mur sud, à l'est de l'arc de
         // la galerie (x334-342, z166-174 gardés libres).
         fill(344, 362, 7, 8, 171, 175, Mat.metal)
@@ -2446,23 +2123,10 @@ extension World {
         while dumbX < 360 {
             fill(dumbX, dumbX + 1, 9, 11, 172, 174, Mat.black)
             fill(dumbX, dumbX + 1, 13, 14, 172, 173, Mat.black)
-            putRaw(dumbX, 10, 175, Mat.metal)
-            dumbX += 4
+            dumbX += 6
         }
-        // Kettlebells au nord-ouest, disques sur support ouest,
-        // cage à squat au nord-est du gym (sud du garde-corps).
-        var kbZ = 114
-        while kbZ < 122 {
-            fill(334, 337, 7, 10, kbZ, kbZ + 2, Mat.black)
-            fill(335, 336, 11, 12, kbZ, kbZ + 2, Mat.metal)
-            kbZ += 4
-        }
-        fill(334, 336, 7, 18, 134, 135, Mat.metal)
-        var plateY = 8
-        while plateY < 18 {
-            fill(334, 335, plateY, plateY + 1, 137, 143, Mat.black)
-            plateY += 4
-        }
+        // Cage à squat au nord-est du gym (sud du garde-corps) :
+        // point focal avec le rack et le sac de frappe.
         fill(352, 353, 7, 26, 114, 115, Mat.metal)
         fill(352, 353, 7, 26, 121, 122, Mat.metal)
         fill(361, 362, 7, 26, 114, 115, Mat.metal)
@@ -2472,8 +2136,8 @@ extension World {
         fill(349, 362, 20, 20, 117, 118, Mat.metal)
         fill(349, 350, 17, 23, 116, 119, Mat.black)
         fill(361, 362, 17, 23, 116, 119, Mat.black)
-        // Rameur au centre-ouest, sac de frappe suspendu au sud
-        // du banc de musculation, tapis de yoga roulés à l'est.
+        // Rameur au centre-ouest, sac de frappe suspendu au sud du
+        // banc de musculation.
         fill(336, 350, 7, 8, 136, 138, Mat.metal)
         fill(336, 339, 7, 13, 134, 140, Mat.black)
         fill(342, 345, 9, 10, 135, 139, Mat.fabric)
@@ -2482,75 +2146,33 @@ extension World {
         fill(355, 359, 14, 28, 153, 157, Mat.red)
         fill(355, 359, 20, 22, 153, 157, Mat.black)
         fill(355, 359, 27, 28, 153, 157, Mat.black)
-        var matX = 359
-        while matX <= 362 {
-            fill(matX, matX, 7, 20, 160, 161,
-                 matX % 2 == 0 ? Mat.blue : Mat.emerald)
-            matX += 1
-        }
-        fill(359, 362, 7, 9, 163, 165, Mat.fabric)
-        // Miroir sur la cloison, TV sud au-dessus du rack,
-        // horloge et posters ouest, sac de sport et chaussures.
+        // Miroir sur la cloison, TV sud au-dessus du rack.
         fill(363, 363, 15, 28, 118, 130, Mat.glass)
         fill(363, 363, 14, 14, 118, 130, Mat.woodDark)
         fill(363, 363, 29, 29, 118, 130, Mat.woodDark)
         viTVZ(344, 356, 19, 28, 176, -1)
-        viClockX(142, 22, 334)
-        viPaintX(152, 164, 16, 27, 334, Mat.red, Mat.yellow)
-        fill(344, 349, 7, 11, 152, 155, Mat.fabric)
-        fill(345, 348, 12, 12, 153, 154, Mat.red)
-        fill(351, 353, 7, 8, 153, 155, Mat.white)
-        fill(351, 353, 7, 8, 157, 159, Mat.blue)
-        // Tapis de course et banc existants détaillés : console,
-        // serviette, gourdes, disques du banc.
+        // Tapis de course et banc existants : console et disques.
         fill(334, 340, 17, 19, 146, 147, Mat.black)
         fill(335, 339, 18, 18, 146, 146, Mat.blue)
-        viMug(355, 149, 14, Mat.blue)
-        fill(358, 361, 15, 15, 149, 151, Mat.white)
         fill(352, 353, 11, 16, 148, 152, Mat.black)
         fill(362, 363, 11, 16, 148, 152, Mat.black)
-        viPlant(358, 166, 7, false)
 
         // ---------- Bibliothèque ----------
         viRug(370, 392, 122, 158, 6, Mat.carpet, Mat.red, Mat.gold)
         viWainsZ(366, 396, 98, 7, 14, Mat.plaster)
-        viWainsZ(366, 368, 176, 7, 14, Mat.plaster)
         viWainsZ(388, 396, 176, 7, 14, Mat.plaster)
         viWainsX(98, 118, 396, 7, 14, Mat.plaster)
-        viWainsX(154, 176, 396, 7, 14, Mat.plaster)
-        viCorniceZ(366, 396, 98, 33)
-        viCorniceZ(366, 396, 176, 33)
-        viCorniceX(98, 176, 396, 33)
         viBeamX(366, 396, 124, 34)
-        viBeamX(366, 396, 144, 34)
-        viBeamX(366, 396, 164, 34)
         // Bibliothèques pleines sur la cloison ouest, de part et
         // d'autre de la porte z132-140 (arcs libres), et au sud
         // à l'ouest de la porte sud.
         viShelfX(114, 130, 366, 7, 24, 3, 1)
-        // Bibliothèque est existante coiffée, échelle appuyée.
-        viCardboard(394, 29, 128, 3, 4, 6)
-        viPlantSmall(394, 142, 28)
-        fill(390, 390, 7, 27, 132, 132, Mat.wood)
-        fill(390, 390, 7, 27, 136, 136, Mat.wood)
-        var rung = 10
-        while rung < 27 {
-            fill(390, 390, rung, rung, 132, 136, Mat.woodDark)
-            rung += 3
-        }
-        // Fauteuil de lecture nord-ouest, globe, pouf, table
-        // d'appoint ouest du canapé, lampadaire est du canapé
+        // Bibliothèque est existante, dessus libre.
+        // Fauteuil de lecture nord-ouest, table d'appoint ouest du
+        // canapé, lampadaire est du canapé
         // (hors arc de la porte sud x378-386, z168-176).
         viArmchair(370, 117, 7, 0, Mat.fabric, Mat.red)
-        fill(386, 390, 7, 12, 120, 124, Mat.woodDark)
-        sphere(388, 17, 122, 4, Mat.blue)
-        putRaw(386, 18, 120, Mat.emerald)
-        putRaw(390, 15, 124, Mat.emerald)
-        fill(388, 392, 7, 10, 154, 157, Mat.fabric)
-        fill(389, 391, 11, 11, 155, 156, Mat.yellow)
         viTable(376, 380, 126, 130, 7, 12, Mat.wood)
-        viBooksStack(377, 127, 12, 3)
-        viMug(378, 129, 12, Mat.red)
         viFloorLamp(392, 162, 7)
         // Canapé et table existants détaillés : coussins, plaid,
         // échiquier, théière, livres.
@@ -2584,49 +2206,25 @@ extension World {
         viChecker(334, 363, 148, 176, 38, Mat.marble, Mat.poolTile, 4)
         viRug(356, 362, 148, 166, 38, Mat.fabric, Mat.blue, Mat.white)
         viWainsZ(334, 363, 176, 39, 47, Mat.poolTile)
-        viWainsX(148, 176, 334, 39, 47, Mat.poolTile)
-        viCorniceZ(334, 363, 176, 64)
-        viCorniceX(114, 176, 334, 64)
         viBeamX(334, 363, 124, 64)
-        viBeamX(334, 363, 144, 64)
-        viBeamX(334, 363, 164, 64)
-        // Sauna : banquette basse sud, dossiers à lattes, poêle
-        // et pierres, seau et louche, thermomètre.
+        // Sauna : banquette basse sud, poêle et pierres.
         fill(339, 351, 39, 43, 138, 143, Mat.woodDark)
         fill(339, 351, 44, 46, 138, 143, Mat.wood)
-        var slatX = 339
-        while slatX <= 351 {
-            fill(slatX, slatX, 47, 56, 143, 143, Mat.wood)
-            slatX += 2
-        }
         fill(348, 352, 39, 47, 140, 144, Mat.metal)
         fill(348, 352, 48, 49, 140, 144, Mat.black)
         putRaw(350, 50, 142, Mat.stone)
         putRaw(349, 50, 141, Mat.stone)
-        fill(343, 346, 39, 42, 132, 135, Mat.wood)
-        fill(344, 345, 43, 43, 133, 134, Mat.water)
-        fill(338, 338, 52, 55, 130, 132, Mat.white)
-        putRaw(338, 54, 131, Mat.red)
-        // Serviettes et peignoirs hors sauna, pantoufles au sol
-        // du couloir (hors arc de la porte du sauna z131-137 :
-        // patères au nord, z124-129).
+        // Une serviette hors sauna (hors arc de la porte du sauna
+        // z131-137 : patères au nord, z124-129).
         fill(356, 356, 48, 58, 124, 126, Mat.white)
-        fill(356, 356, 48, 56, 127, 129, Mat.fabric)
-        fill(357, 359, 39, 40, 124, 126, Mat.white)
-        fill(357, 359, 39, 40, 128, 130, Mat.blue)
-        // Bain : rebord, robinetterie, flacons, serviette, canard,
-        // sèche-serviettes sud, panier à linge.
+        // Bain : rebord, robinetterie, serviette, sèche-serviettes
+        // sud.
         fill(336, 352, 46, 46, 154, 172, Mat.white)
         fill(338, 350, 46, 46, 156, 170, Mat.water)
         fill(342, 344, 47, 50, 154, 155, Mat.metal)
-        viBottles(348, 156, 46, 3, false)
         fill(335, 336, 40, 47, 160, 164, Mat.fabric)
-        fill(343, 344, 46, 47, 162, 163, Mat.yellow)
-        putRaw(344, 48, 162, Mat.red)
         fill(340, 350, 42, 52, 175, 176, Mat.metal)
         fill(342, 348, 44, 50, 175, 175, Mat.white)
-        fill(334, 337, 39, 43, 173, 176, Mat.wood)
-        fill(335, 336, 44, 44, 174, 175, Mat.fabric)
         // Vasque au sud-est du couloir, miroir sur la cloison,
         // tabouret, plante renforcée.
         fill(358, 363, 39, 45, 168, 175, Mat.wood)
@@ -2643,15 +2241,8 @@ extension World {
         viPlanks(366, 396, 98, 176, 38)
         viRug(368, 392, 118, 148, 38, Mat.carpet, Mat.blue, Mat.yellow)
         viWainsZ(366, 396, 98, 39, 47, Mat.plaster)
-        viWainsZ(366, 396, 176, 39, 47, Mat.plaster)
         viWainsX(98, 118, 396, 39, 47, Mat.plaster)
-        viWainsX(142, 176, 396, 39, 47, Mat.plaster)
-        viCorniceZ(366, 396, 98, 64)
-        viCorniceZ(366, 396, 176, 64)
-        viCorniceX(98, 176, 396, 64)
         viBeamX(366, 396, 124, 64)
-        viBeamX(366, 396, 144, 64)
-        viBeamX(366, 396, 164, 64)
         // Lit existant détaillé, tables de nuit et lampes.
         fill(372, 385, 46, 46, 134, 138, Mat.blue)
         fill(374, 377, 46, 48, 126, 128, Mat.yellow)
@@ -2660,16 +2251,12 @@ extension World {
         viNightstand(387, 120, 39)
         viTableLamp(367, 121, 44)
         viTableLamp(388, 121, 44)
-        viBooksStack(366, 124, 44, 2)
-        fill(390, 392, 45, 46, 124, 125, Mat.black)
-        // Bureau existant détaillé : écran, clavier, lampe, livres.
+        // Bureau existant : écran, clavier, lampe.
         fill(388, 392, 46, 50, 152, 153, Mat.black)
         fill(389, 391, 47, 49, 152, 152, Mat.blue)
         fill(388, 392, 46, 46, 149, 150, Mat.black)
-        viMug(393, 149, 45, Mat.red)
         viTableLamp(386, 152, 45)
-        fill(386, 387, 46, 46, 149, 151, Mat.white)
-        // Armoire sud détaillée, cartons dessus, bibliothèque
+        // Armoire sud détaillée, dessus libre, bibliothèque
         // nord-est, fauteuil et lampadaire sud-est.
         var wx = 371
         while wx < 384 {
@@ -2677,17 +2264,11 @@ extension World {
             putRaw(wx - 1, 50, 170, Mat.gold)
             wx += 5
         }
-        viCardboard(370, 62, 170, 6, 3, 3)
-        viCardboard(378, 62, 170, 5, 3, 3)
         viShelfZ(388, 394, 98, 39, 22, 3, 1)
         viArmchair(388, 160, 39, 3, Mat.fabric, Mat.blue)
         viFloorLamp(367, 150, 39)
-        viTable(388, 392, 170, 174, 39, 44, Mat.wood)
-        viBooksStack(389, 171, 44, 2)
-        // Rideaux nord et est, cadres, horloge, radiateur sud.
+        // Rideaux nord, horloge, radiateur sud.
         viCurtainZ(372, 390, 47, 61, 98, Mat.fabric)
-        viCurtainX(120, 140, 47, 61, 396, Mat.fabric)
-        viPaintX(148, 158, 50, 60, 396, Mat.emerald, Mat.yellow)
         viClockZ(368, 54, 176)
         viRadiatorZ(386, 394, 176, 39, -1)
         viPlant(368, 168, 39, false)
@@ -2701,27 +2282,18 @@ extension World {
     /// x240-252 gardé dégagé). Arc de la porte du sauna
     /// x260-267, z359-365 gardé libre.
     func viPoolHouse() {
-        // Sol : parquet à fleur de dalle, tapis du salon ouest et
-        // du coin transats, carrelage autour du bar.
+        // Sol : parquet à fleur de dalle, tapis du salon ouest,
+        // carrelage autour du bar.
         viPlanks(198, 294, 342, 402, 6)
         viRug(200, 230, 346, 370, 6, Mat.carpet, Mat.blue, Mat.white)
-        viRug(266, 292, 388, 400, 6, Mat.fabric, Mat.red, Mat.white)
         viChecker(228, 264, 364, 382, 6, Mat.marble, Mat.poolTile, 4)
         viWainsZ(198, 234, 342, 7, 14, Mat.plaster)
-        viWainsZ(254, 294, 342, 7, 14, Mat.plaster)
         viWainsZ(198, 242, 402, 7, 14, Mat.plaster)
         viWainsZ(262, 294, 402, 7, 14, Mat.plaster)
-        viWainsX(342, 402, 198, 7, 14, Mat.plaster)
-        viWainsX(374, 402, 294, 7, 14, Mat.plaster)
-        viCorniceZ(198, 294, 342, 29)
-        viCorniceZ(198, 294, 402, 29)
-        viCorniceX(342, 402, 198, 29)
-        viCorniceX(342, 402, 294, 29)
         viBeamX(198, 294, 356, 30)
-        viBeamX(198, 294, 380, 30)
         // Bar détaillé : lambris de façade sud, repose-pieds,
-        // dessus habité aux extrémités (centre libre pour le
-        // butin), tireuse à l'est, suspensions aux extrémités.
+        // dessus sobre aux extrémités (centre libre pour le butin),
+        // tireuse à l'est, une suspension.
         var barX = 232
         while barX < 262 {
             fill(barX, barX, 7, 13, 374, 374, Mat.woodDark)
@@ -2735,46 +2307,29 @@ extension World {
         fill(260, 262, 15, 20, 371, 373, Mat.metal)
         fill(260, 262, 21, 21, 370, 374, Mat.black)
         putRaw(261, 19, 370, Mat.gold)
-        viMug(238, 372, 14, Mat.blue)
-        viMug(255, 372, 14, Mat.red)
-        fill(236, 239, 15, 15, 368, 370, Mat.white)
         viPendant(234, 371, 32, 23)
-        viPendant(258, 371, 32, 23)
         // Tabourets existants : coussins.
         for sx in [234, 242, 250] {
             fill(sx, sx + 4, 12, 12, 378, 382, Mat.red)
         }
-        // Arrière-bar : étagères à bouteilles et verres au mur
-        // nord, de part et d'autre de la porte, horloge, menu.
+        // Arrière-bar : étagères à bouteilles espacées au mur nord,
+        // de part et d'autre de la porte.
         for shelfY in [18, 25] {
             fill(206, 234, shelfY, shelfY, 342, 344, Mat.wood)
             fill(256, 266, shelfY, shelfY, 342, 344, Mat.wood)
-            viBottles(208, 342, shelfY, 9, true)
-            viBottles(257, 342, shelfY, 3, true)
+            viBottles(208, 342, shelfY, 4, true)
+            viBottles(257, 342, shelfY, 2, true)
         }
-        fill(210, 232, 19, 19, 344, 344, Mat.glass)
-        viPaintZ(268, 272, 16, 24, 342, Mat.black, Mat.white)
-        viClockZ(280, 20, 342)
-        // Salon ouest : canapé détaillé, table basse habitée,
-        // fauteuils face au canapé, TV mur ouest, lampadaire,
-        // bibliothèque ouest, plante nord.
+        // Salon ouest : canapé, un fauteuil face au canapé, TV mur
+        // ouest, lampadaire, bibliothèque ouest, plante nord.
         fill(205, 208, 12, 15, 349, 351, Mat.red)
         fill(219, 222, 12, 15, 349, 351, Mat.blue)
-        fill(202, 204, 12, 12, 348, 356, Mat.yellow)
-        viBooksStack(207, 361, 12, 3)
-        viMug(214, 364, 12, Mat.blue)
-        fill(210, 216, 13, 13, 362, 365, Mat.woodDark)
-        putRaw(212, 14, 363, Mat.red)
-        putRaw(214, 14, 364, Mat.white)
         viArmchair(206, 368, 7, 1, Mat.fabric, Mat.red)
-        viArmchair(218, 368, 7, 1, Mat.fabric, Mat.blue)
         viTVX(352, 364, 16, 26, 198, 1)
         fill(198, 201, 7, 11, 350, 366, Mat.woodDark)
-        fill(199, 201, 12, 13, 354, 356, Mat.black)
         viFloorLamp(200, 344, 7)
         viShelfX(378, 392, 198, 7, 20, 3, 1)
         viPlant(229, 343, 7, false)
-        viPlant(202, 390, 7, true)
         // Baby-foot au sud-est du bar, hors chemin de la porte sud.
         fill(268, 284, 7, 12, 378, 386, Mat.woodDark)
         fill(269, 283, 13, 13, 379, 385, Mat.emerald)
@@ -2788,25 +2343,13 @@ extension World {
         }
         fill(268, 269, 7, 7, 378, 379, Mat.black)
         fill(283, 284, 7, 7, 385, 386, Mat.black)
-        // Transats d'intérieur, table d'appoint, lampadaire,
-        // plante sud-est, peignoirs et banc au mur est.
+        // Transats d'intérieur et banc au mur est.
         viTransat(270, 388, 7, Mat.blue)
         viTransat(282, 388, 7, Mat.red)
-        viTable(278, 281, 396, 400, 7, 12, Mat.wood)
-        viMug(279, 397, 12, Mat.yellow)
-        viFloorLamp(264, 390, 7)
-        viPlant(289, 396, 7, false)
         fill(294, 294, 14, 24, 378, 380, Mat.white)
-        fill(294, 294, 14, 24, 382, 384, Mat.fabric)
-        fill(294, 294, 14, 22, 386, 388, Mat.blue)
         fill(291, 294, 7, 10, 378, 388, Mat.wood)
         fill(291, 294, 11, 11, 378, 388, Mat.fabric)
-        // Planche de surf appuyée au mur est, au sud du sauna.
-        fill(293, 294, 7, 26, 374, 377, Mat.blue)
-        fill(293, 293, 7, 26, 375, 376, Mat.white)
-        fill(293, 294, 24, 26, 374, 377, Mat.yellow)
-        // Sauna : banquette basse sud, poêle, seau, dossiers,
-        // serviettes et pantoufles dehors (nord de l'arc).
+        // Sauna : banquette basse sud, poêle, seau.
         fill(272, 289, 7, 11, 364, 369, Mat.woodDark)
         fill(272, 289, 12, 14, 364, 369, Mat.wood)
         fill(286, 290, 7, 15, 352, 356, Mat.metal)
@@ -2814,15 +2357,6 @@ extension World {
         putRaw(288, 18, 354, Mat.stone)
         fill(280, 283, 7, 10, 358, 361, Mat.wood)
         fill(281, 282, 11, 11, 359, 360, Mat.water)
-        var slatX = 272
-        while slatX <= 289 {
-            fill(slatX, slatX, 15, 22, 369, 369, Mat.wood)
-            slatX += 2
-        }
-        fill(264, 266, 14, 24, 352, 354, Mat.white)
-        fill(264, 266, 14, 22, 355, 357, Mat.fabric)
-        fill(262, 264, 7, 8, 352, 354, Mat.white)
-        fill(262, 264, 7, 8, 356, 358, Mat.blue)
         // Rideaux des baies sud, centre ouvert. Au nord,
         // l'arrière-bar occupe la baie : pas de rideau.
         viCurtainZ(210, 240, 11, 28, 402, Mat.fabric)
@@ -2835,7 +2369,6 @@ extension World {
         fill(263, 263, 11, 25, 402, 402, Mat.woodDark)
         fill(284, 284, 11, 25, 402, 402, Mat.woodDark)
         fill(262, 265, 15, 15, 402, 402, Mat.gold)
-        fill(282, 285, 15, 15, 402, 402, Mat.gold)
         viPaintX(392, 400, 16, 26, 294, Mat.blue, Mat.yellow)
         viSconceX(348, 20, 198, 1)
         viSconceX(396, 20, 198, 1)
@@ -2846,29 +2379,20 @@ extension World {
     /// x340-352, z388-394 (dessus y12) : dessus de table et
     /// accès gardés dégagés, rien posé sur la table.
     func viOrangery() {
-        // Allées à fleur de dalle : gravier clair et bordures,
-        // tapis sous la table sud (à fleur, hors accès au butin).
+        // Allées à fleur de dalle : gravier clair, accès à la table
+        // sud et au butin entièrement libre.
         viChecker(318, 398, 338, 406, 6, Mat.pavement, Mat.sand, 8)
-        viRug(336, 356, 384, 398, 6, Mat.fabric, Mat.emerald, Mat.white)
-        fill(318, 348, 6, 6, 362, 362, Mat.terracotta)
-        fill(318, 348, 6, 6, 370, 370, Mat.terracotta)
-        // Établi de rempotage au nord : plateau, pots, outils,
-        // sac de terreau, arrosoirs.
+        // Établi de rempotage au nord : plateau, un pot, un
+        // arrosoir.
         viTable(324, 344, 340, 346, 7, 13, Mat.wood)
         fill(324, 344, 14, 14, 340, 346, Mat.woodDark)
         viPlantSmall(326, 341, 14)
-        viPlantSmall(331, 341, 14)
-        viPlantSmall(336, 341, 14)
         fill(340, 343, 15, 17, 341, 344, Mat.terracotta)
         fill(341, 342, 18, 18, 342, 343, Mat.dirt)
-        fill(326, 329, 7, 11, 348, 351, Mat.dirt)
-        fill(326, 329, 12, 12, 348, 351, Mat.emerald)
         fill(332, 335, 7, 11, 348, 350, Mat.blue)
         fill(335, 337, 9, 10, 349, 349, Mat.blue)
-        fill(338, 341, 7, 11, 348, 350, Mat.red)
-        fill(341, 343, 9, 10, 349, 349, Mat.red)
-        // Étagères à plantes au mur est vitré, pots étagés.
-        for shelfY in [12, 19, 26] {
+        // Deux étagères à plantes au mur est vitré, pots étagés.
+        for shelfY in [12, 21] {
             fill(394, 397, shelfY, shelfY, 352, 384, Mat.wood)
             var potZ = 354
             while potZ < 382 {
@@ -2880,66 +2404,45 @@ extension World {
         }
         fill(394, 394, 7, 26, 352, 352, Mat.woodDark)
         fill(394, 394, 7, 26, 384, 384, Mat.woodDark)
-        // Pots en terre cuite empilés au sud-ouest, caisses,
-        // banc de jardin sud-est avec coussins.
+        // Un grand pot en terre cuite au sud-ouest, banc de jardin
+        // sud-est avec un coussin.
         fill(322, 327, 7, 11, 392, 397, Mat.terracotta)
-        fill(323, 326, 12, 15, 393, 396, Mat.terracotta)
-        fill(329, 333, 7, 10, 394, 398, Mat.terracotta)
-        viCrate(322, 7, 400, 6)
-        viCardboard(330, 7, 400, 7, 5, 6)
         fill(368, 386, 7, 10, 396, 402, Mat.wood)
         fill(368, 386, 11, 11, 396, 402, Mat.fabric)
         fill(368, 386, 12, 17, 400, 402, Mat.wood)
         fill(370, 374, 12, 15, 397, 399, Mat.red)
-        fill(380, 384, 12, 15, 397, 399, Mat.yellow)
-        viBooksStack(376, 397, 11, 2)
         // Chaises de bistrot autour de la table sud, décalées
         // pour laisser l'accès au butin par l'ouest et le sud.
         viChair(342, 380, 7, 0, Mat.metal, Mat.fabric)
         viChair(354, 390, 7, 3, Mat.metal, Mat.fabric)
-        // Fontaine détaillée : margelle, nénuphars, sphère au
-        // centre, plantes aux coins du bassin.
+        // Fontaine, point focal : margelle, un nénuphar, sphère au
+        // centre, une plante au coin du bassin.
         fill(350, 366, 11, 11, 364, 365, Mat.stone)
         fill(350, 366, 11, 11, 379, 380, Mat.stone)
         fill(350, 351, 11, 11, 364, 380, Mat.stone)
         fill(365, 366, 11, 11, 364, 380, Mat.stone)
         fill(353, 356, 11, 11, 367, 369, Mat.leaves)
         putRaw(354, 12, 368, Mat.red)
-        fill(360, 363, 11, 11, 374, 376, Mat.leaves)
-        putRaw(362, 12, 375, Mat.white)
         sphere(358, 15, 372, 3, Mat.metal)
         viPlant(346, 354, 7, false)
-        viPlant(368, 382, 7, false)
-        // Agrumes : fruits dans les feuillages existants,
-        // étiquettes au pied des rangées de plantes.
+        // Agrumes : quelques fruits dans les feuillages existants.
         putRaw(338, 16, 348, Mat.yellow)
-        putRaw(346, 20, 356, Mat.yellow)
         putRaw(370, 16, 348, Mat.yellow)
-        putRaw(378, 20, 356, Mat.yellow)
-        for labelZ in [352, 370, 388] {
-            fill(331, 331, 7, 10, labelZ, labelZ, Mat.woodDark)
-            fill(330, 332, 11, 12, labelZ, labelZ, Mat.white)
-            fill(391, 391, 7, 10, labelZ, labelZ, Mat.woodDark)
-            fill(390, 392, 11, 12, labelZ, labelZ, Mat.white)
-        }
-        // Plantes suspendues aux poutres vitrées, feuillage bas
-        // à y25 (1,8 m au-dessus du sol), hors allée de la porte.
+        // Deux plantes suspendues au nord aux poutres vitrées,
+        // feuillage bas à y25, hors allée de la porte.
         for hangX in [332, 384] {
-            for hangZ in [352, 392] {
+            for hangZ in [352] {
                 fill(hangX, hangX, 29, 30, hangZ, hangZ, Mat.metal)
                 fill(hangX - 2, hangX + 2, 28, 29, hangZ - 2, hangZ + 2,
                      Mat.terracotta)
                 sphere(hangX, 27, hangZ, 2, Mat.leaves)
             }
         }
-        // Brouette et outils au nord-est, thermomètre au mur nord.
+        // Brouette au nord-est.
         fill(376, 386, 9, 12, 342, 348, Mat.emerald)
         fill(376, 386, 13, 13, 342, 348, Mat.dirt)
         fill(380, 382, 7, 8, 349, 350, Mat.black)
         fill(377, 377, 7, 9, 340, 342, Mat.wood)
         fill(385, 385, 7, 9, 340, 342, Mat.wood)
-        fill(348, 350, 16, 22, 338, 338, Mat.white)
-        putRaw(349, 20, 338, Mat.red)
-        viClockZ(360, 20, 338)
     }
 }

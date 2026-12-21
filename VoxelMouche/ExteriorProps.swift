@@ -1,6 +1,12 @@
 import Foundation
 
-// Passe visuelle extérieure du domaine (villa isolée, aucune ville).
+// Passe visuelle extérieure du domaine (villa isolée, aucune ville),
+// allégée : la villa reste le héros, la cour pavée et les grandes
+// surfaces (piscine, terrasses, jardins) restent largement vides,
+// le petit bazar extérieur est réduit de moitié environ et la
+// végétation se concentre en bordures. Trois voitures seulement,
+// espacées ; tout le chantier d'entretien tient dans une seule
+// poche latérale, au nord de l'aile est.
 //
 // Appelée par buildWorld à l'échelle 1, coordonnées voxel monde
 // directes, après buildEstateAdditions et buildReliefAndPort, jamais
@@ -13,8 +19,9 @@ import Foundation
 // - rien à l'est de x406 (collines, prairie, port : autre volet),
 //   donc aucune voiture ni prop urbain, pas de rue de ville ;
 // - pas de deuxième grue : la grue iconique est celle du quai, le
-//   chantier d'entretien du domaine garde conteneurs, échafaudage,
-//   palettes, caisses, barils, cônes et gravats ;
+//   chantier d'entretien du domaine (poche nord de l'aile est)
+//   garde conteneurs, échafaudage, palettes, planches, gravats,
+//   caisses et barils, et rien n'est éparpillé ailleurs ;
 // - seuils et 1,5 m devant chaque entrée libres (arc des portes
 //   ouvrables), allées principales, spawn (222,299), fuite camion
 //   (345,294), portails est (z280-310 et z438-456), pont de l'étang
@@ -91,8 +98,8 @@ extension World {
         // Allée privée en gravier : joints de pierre et zones tassées,
         // dalles de pas du portail (pavement) intactes.
         vxGroundJoint(34, 402, 274, 316, 16, Mat.sand, Mat.stone)
-        vxGroundWear(34, 402, 274, 316, 90, Mat.sand, Mat.dirt)
-        vxGroundWear(34, 402, 274, 316, 60, Mat.sand, Mat.pavement)
+        vxGroundWear(34, 402, 274, 316, 35, Mat.sand, Mat.dirt)
+        vxGroundWear(34, 402, 274, 316, 25, Mat.sand, Mat.pavement)
         // Descente de garage et allée piétonne : joints sombres.
         vxGroundJoint(62, 108, 224, 262, 12, Mat.asphalt, Mat.concrete)
         vxGroundJoint(215, 230, 224, 262, 10, Mat.pavement, Mat.stone)
@@ -107,7 +114,7 @@ extension World {
         // Prolongement prairie du chemin du portail sud.
         fill(218, 233, 4, 4, 484, 540, Mat.sand)
         vxGroundJoint(218, 233, 484, 540, 12, Mat.sand, Mat.stone)
-        vxGroundWear(218, 233, 484, 540, 16, Mat.sand, Mat.dirt)
+        vxGroundWear(218, 233, 484, 540, 6, Mat.sand, Mat.dirt)
     }
 
     // MARK: - Petits props génériques (tous posés au sol y5)
@@ -225,44 +232,6 @@ extension World {
         }
     }
 
-    /// Table de jardin + 4 chaises, parasol optionnel au centre.
-    private func vxTableSet(_ x: Int, _ z: Int, _ baseY: Int,
-                            _ cloth: UInt8, _ parasol: UInt8?) {
-        fill(x, x + 15, baseY + 6, baseY + 7, z, z + 9, Mat.wood)
-        fill(x + 1, x + 14, baseY + 8, baseY + 8, z + 1, z + 8, cloth)
-        fill(x + 1, x + 2, baseY, baseY + 5, z + 1, z + 2, Mat.woodDark)
-        fill(x + 13, x + 14, baseY, baseY + 5, z + 1, z + 2, Mat.woodDark)
-        fill(x + 1, x + 2, baseY, baseY + 5, z + 7, z + 8, Mat.woodDark)
-        fill(x + 13, x + 14, baseY, baseY + 5, z + 7, z + 8, Mat.woodDark)
-        // Assiettes et vase posés sur la nappe.
-        fill(x + 3, x + 5, baseY + 9, baseY + 9, z + 2, z + 4, Mat.white)
-        fill(x + 10, x + 12, baseY + 9, baseY + 9, z + 5, z + 7, Mat.white)
-        fill(x + 7, x + 8, baseY + 9, baseY + 11, z + 4, z + 5, Mat.blue)
-        putRaw(x + 7, baseY + 12, z + 4, Mat.red)
-        putRaw(x + 8, baseY + 12, z + 5, Mat.yellow)
-        // Chaises nord et sud.
-        var chairX = x + 2
-        while chairX <= x + 9 {
-            fill(chairX, chairX + 4, baseY + 4, baseY + 5,
-                 z - 6, z - 2, Mat.wood)
-            fill(chairX, chairX + 4, baseY + 6, baseY + 11,
-                 z - 6, z - 6, Mat.fabric)
-            fill(chairX, chairX, baseY, baseY + 3, z - 6, z - 6, Mat.woodDark)
-            fill(chairX + 4, chairX + 4, baseY, baseY + 3,
-                 z - 2, z - 2, Mat.woodDark)
-            fill(chairX, chairX + 4, baseY + 4, baseY + 5,
-                 z + 11, z + 15, Mat.wood)
-            fill(chairX, chairX + 4, baseY + 6, baseY + 11,
-                 z + 15, z + 15, Mat.fabric)
-            fill(chairX, chairX, baseY, baseY + 3, z + 15, z + 15, Mat.woodDark)
-            fill(chairX + 4, chairX + 4, baseY, baseY + 3,
-                 z + 11, z + 11, Mat.woodDark)
-            chairX += 7
-        }
-        if let shade = parasol {
-            vxParasol(x + 7, z + 4, baseY, shade)
-        }
-    }
 
     /// Parasol : mât soutenu au sol, toile en couches qui se
     /// recouvrent (chaque couche touche la précédente et le mât).
@@ -285,48 +254,7 @@ extension World {
         fill(x + 5, x + 5, baseY, baseY + 3, z + 12, z + 13, Mat.woodDark)
     }
 
-    /// Poubelle / bac de tri avec couvercle et poignée.
-    private func vxBin(_ x: Int, _ z: Int, _ m: UInt8) {
-        fill(x, x + 5, 5, 12, z, z + 5, m)
-        fill(x, x + 5, 9, 9, z, z + 5, Mat.black)
-        fill(x - 1, x + 6, 13, 13, z - 1, z + 6, Mat.black)
-        fill(x + 2, x + 3, 14, 14, z + 2, z + 3, Mat.black)
-        fill(x + 1, x + 4, 6, 8, z + 5, z + 5, Mat.white)
-    }
 
-    /// Vélo lisible appuyé le long d'un mur (axe z), roues au sol,
-    /// cadre en tubes qui se rejoignent, selle et guidon.
-    private func vxBikeZ(_ x: Int, _ z: Int, _ frame: UInt8) {
-        // Roues : anneaux carrés approchés, moyeux, rayons en croix.
-        var wheel = 0
-        while wheel < 2 {
-            let wz = z + wheel * 13
-            fill(x, x + 1, 5, 6, wz + 1, wz + 5, Mat.black)
-            fill(x, x + 1, 11, 12, wz + 1, wz + 5, Mat.black)
-            fill(x, x + 1, 7, 10, wz, wz, Mat.black)
-            fill(x, x + 1, 7, 10, wz + 6, wz + 6, Mat.black)
-            fill(x, x + 1, 8, 9, wz + 2, wz + 4, Mat.stone)
-            putRaw(x, 7, wz + 3, Mat.stone)
-            putRaw(x, 10, wz + 3, Mat.stone)
-            wheel += 1
-        }
-        // Cadre : tube supérieur, diagonal, fourche, haubans.
-        fill(x, x + 1, 13, 14, z + 4, z + 15, frame)
-        fill(x, x + 1, 9, 12, z + 8, z + 10, frame)
-        fill(x, x + 1, 12, 13, z + 11, z + 13, frame)
-        fill(x, x + 1, 10, 11, z + 6, z + 7, frame)
-        fill(x, x + 1, 9, 13, z + 15, z + 16, frame)
-        fill(x, x + 1, 9, 10, z + 3, z + 5, frame)
-        fill(x, x + 1, 11, 12, z + 4, z + 4, frame)
-        // Selle, tige, guidon, panier avant, béquille au sol.
-        fill(x, x + 1, 14, 15, z + 3, z + 4, Mat.black)
-        fill(x - 1, x + 2, 16, 16, z + 2, z + 5, Mat.woodDark)
-        fill(x, x + 1, 14, 16, z + 16, z + 16, Mat.black)
-        fill(x - 2, x + 3, 17, 17, z + 15, z + 17, Mat.black)
-        fill(x - 2, x + 3, 11, 14, z + 17, z + 19, Mat.wood)
-        fill(x - 1, x + 2, 15, 15, z + 17, z + 19, Mat.woodDark)
-        fill(x + 2, x + 2, 5, 8, z + 9, z + 9, Mat.black)
-    }
 
     /// Clôture basse en bois le long de x (portillon exclu : on
     /// appelle la fonction par tronçons, passages toujours libres).
@@ -341,29 +269,7 @@ extension World {
         fill(x0, x1, 12, 13, z, z + 1, Mat.wood)
     }
 
-    /// Clôture basse en bois le long de z.
-    private func vxFenceZ(_ x: Int, _ z0: Int, _ z1: Int) {
-        var z = z0
-        while z <= z1 {
-            fill(x, x + 1, 5, 14, z, z + 1, Mat.woodDark)
-            z += 16
-        }
-        fill(x, x + 1, 5, 14, z1 - 1, z1, Mat.woodDark)
-        fill(x, x + 1, 8, 9, z0, z1, Mat.wood)
-        fill(x, x + 1, 12, 13, z0, z1, Mat.wood)
-    }
 
-    /// Panneau d'orientation sur deux poteaux (texte suggéré par
-    /// des lignes claires, aucun asset copié).
-    private func vxSign(_ x: Int, _ z: Int, _ board: UInt8) {
-        fill(x, x + 1, 5, 20, z, z + 1, Mat.woodDark)
-        fill(x + 12, x + 13, 5, 20, z, z + 1, Mat.woodDark)
-        fill(x - 1, x + 14, 15, 24, z, z + 1, board)
-        fill(x + 1, x + 11, 22, 22, z + 1, z + 1, Mat.white)
-        fill(x + 1, x + 8, 19, 19, z + 1, z + 1, Mat.white)
-        fill(x + 1, x + 10, 16, 16, z + 1, z + 1, Mat.white)
-        fill(x - 2, x + 15, 25, 25, z - 1, z + 2, Mat.woodDark)
-    }
 
     // MARK: - Végétation et rochers
 
@@ -780,38 +686,7 @@ extension World {
         }
     }
 
-    /// Brouette : caisse, roue avant au sol, pieds et brancards,
-    /// charge de terre/gravats dedans.
-    private func vxWheelbarrow(_ x: Int, _ z: Int) {
-        fill(x + 3, x + 14, 8, 11, z, z + 7, Mat.hedge)
-        fill(x + 2, x + 15, 12, 12, z - 1, z + 8, Mat.hedge)
-        fill(x + 4, x + 13, 12, 13, z + 1, z + 6, Mat.dirt)
-        putRaw(x + 7, 14, z + 3, Mat.stone)
-        putRaw(x + 10, 14, z + 4, Mat.brick)
-        fill(x + 15, x + 17, 5, 9, z + 3, z + 4, Mat.black)
-        fill(x + 16, x + 16, 7, 7, z + 2, z + 5, Mat.stone)
-        fill(x + 13, x + 15, 7, 8, z + 3, z + 4, Mat.black)
-        fill(x + 4, x + 5, 5, 7, z + 1, z + 2, Mat.black)
-        fill(x + 4, x + 5, 5, 7, z + 5, z + 6, Mat.black)
-        fill(x - 4, x + 3, 9, 10, z, z + 1, Mat.woodDark)
-        fill(x - 4, x + 3, 9, 10, z + 6, z + 7, Mat.woodDark)
-    }
 
-    /// Barrière de chantier : pieds, cadre, panneaux rayés.
-    private func vxBarrier(_ x: Int, _ z: Int) {
-        fill(x, x + 2, 5, 5, z - 2, z + 3, Mat.black)
-        fill(x + 17, x + 19, 5, 5, z - 2, z + 3, Mat.black)
-        fill(x + 1, x + 1, 6, 16, z, z + 1, Mat.black)
-        fill(x + 18, x + 18, 6, 16, z, z + 1, Mat.black)
-        fill(x + 1, x + 18, 15, 16, z, z + 1, Mat.white)
-        fill(x + 1, x + 18, 8, 9, z, z + 1, Mat.white)
-        var stripe = x + 2
-        while stripe < x + 18 {
-            fill(stripe, stripe + 2, 10, 14, z, z + 1, Mat.red)
-            stripe += 6
-        }
-        fill(x + 8, x + 11, 17, 19, z, z + 1, Mat.yellow)
-    }
 
     /// Projecteur de chantier sur trépied, tête reliée au mât.
     private func vxFloodlight(_ x: Int, _ z: Int) {
@@ -829,143 +704,95 @@ extension World {
     private func vxDrivewayAndGate() {
         // Jardinières et topiaires flanquant le portail piéton, hors
         // de l'ouverture (x215-230) et de l'allée (x215-230, z223+).
+        // La cour pavée devant la villa reste vide : seuls le seuil
+        // planté, deux lanternes et les haies de bordure subsistent.
         vxPlanter(196, 263, 14, 8, 5, Mat.terracotta, Mat.red)
         vxPlanter(238, 263, 14, 8, 5, Mat.terracotta, Mat.yellow)
         vxTopiary(202, 282, true)
         vxTopiary(246, 282, true)
         vxLamp(192, 292)
         vxLamp(258, 292)
-        // Boîte aux lettres détaillée et bac à colis, côté est du
-        // portail, sur le bord de l'allée (passage libre).
+        // Boîte aux lettres détaillée, côté est du portail, sur le
+        // bord de l'allée (passage libre).
         fill(256, 257, 5, 13, 266, 267, Mat.black)
         fill(253, 260, 14, 19, 264, 269, Mat.blue)
         fill(253, 260, 20, 20, 264, 269, Mat.black)
         fill(255, 258, 16, 17, 269, 269, Mat.white)
         putRaw(260, 18, 267, Mat.red)
-        vxCrate(264, 264, 5, 8, Mat.wood)
-        // Bacs de tri alignés le long de la haie sud, ouest du portail.
-        vxBin(168, 264, Mat.blue)
-        vxBin(176, 264, Mat.yellow)
-        vxBin(184, 264, Mat.black)
-        // Panneau du domaine au bord de l'allée, face au spawn.
-        vxSign(150, 276, Mat.woodDark)
-        // Bordures plantées le long de l'allée : haies basses et
-        // arbustes en retrait, voie centrale et spawn dégagés.
+        // Haies basses en bordure nord de l'allée, voie centrale,
+        // spawn et fuite entièrement dégagés.
         vxHedgeBlock(120, 266, 34, 6, 5, Mat.red)
         vxHedgeBlock(282, 266, 40, 6, 5, Mat.yellow)
-        vxShrub(56, 268, 5, Mat.red)
-        vxShrub(330, 268, 5, Mat.white)
-        vxShrub(368, 290, 6, Mat.yellow)
-        vxRocks(340, 268, false)
-        // Cônes et barrière marquant le chantier d'entretien ouest
-        // (voir vxWorkYard), sans fermer la voie nord de l'allée.
-        vxCone(108, 296)
-        vxCone(108, 308)
-        vxBarrier(84, 292)
     }
 
     private func vxCars() {
-        // Allée privée, bord sud : deux voitures garées, voie nord
-        // (z273-296), spawn (222,299), dalles du portail (x215-230),
-        // camion de fuite (x273-338) et portail est libres.
+        // Trois voitures seulement, très espacées : deux visibles
+        // aux deux bouts de l'allée privée (bord sud, voie nord
+        // z273-296, spawn (222,299), dalles du portail (x215-230),
+        // camion de fuite (x273-338) et portail est libres), la
+        // troisième sous le carport des jardins sud.
         vxCar(110, 297, 0, Mat.blue, Mat.white, false)
-        vxCar(34, 297, 1, Mat.terracotta, Mat.black, true)
         // Extrémité est de l'allée, bord sud : passage du portail
         // est (z280-310) libre par la voie nord, fuite dégagée.
         vxCar(356, 300, 0, Mat.white, Mat.blue, false)
-        // Carport des jardins sud : remplacement sculpté de la
-        // voiture bleue existante, même emprise, établi intact.
+        // Carport : remplacement sculpté de la voiture bleue
+        // existante, même emprise, établi intact ; le reste du
+        // carport et le portail est (z438-456) restent vides.
         vxCar(338, 438, 0, Mat.blue, Mat.white, true)
-        // Deuxième voiture du carport, rang sud, nez ouest ; le
-        // passage du portail est (z438-456) reste libre au nord.
-        vxCar(344, 458, 1, Mat.red, Mat.black, false)
-        // Voiture d'invité au sud de l'orangeraie, hors de sa porte
-        // ouest, de la transversale (z396-405) et du portail est.
-        vxCar(330, 412, 0, Mat.yellow, Mat.black, false)
     }
 
-    // MARK: - Cour d'entretien nord de l'aile est + carport
+    // MARK: - Chantier d'entretien : poche unique nord de l'aile est
 
     private func vxWorkYard() {
+        // Tout le chantier tient ici, en poche latérale au nord de
+        // l'aile est : conteneurs, échafaudage, palettes, planches,
+        // gravats, caisse et barils. Plus rien sur l'allée privée
+        // ni sous le carport, qui redeviennent des surfaces vides.
         // Conteneurs empilés alignés (le haut repose sur le bas),
-        // cour nord de l'aile est, aucune porte sur cette façade.
+        // aucune porte sur cette façade.
         vxContainer(334, 38, 5, Mat.blue)
         vxContainer(334, 38, 31, Mat.terracotta)
         // Échafaudage contre la façade nord de l'aile est (mur z96),
         // planchers et échelle, fenêtres en rénovation derrière.
         vxScaffold(338, 390, 88)
-        // Stocks au sol entre conteneurs et échafaudage, passage
-        // piéton conservé au centre (x352-366, z64-86).
+        // Stocks groupés entre conteneurs et échafaudage : palettes
+        // à l'ouest, planches le long de l'échafaudage, gravats à
+        // l'est, barils et projecteur au bout de la poche. Un
+        // passage piéton subsiste au centre (x362-367, z64-87).
         vxPallet(336, 66, 5, Mat.brick)
-        vxPallet(336, 78, 5, Mat.concrete)
-        vxPallet(350, 66, 5, nil)
-        vxPallet(350, 66, 9, Mat.wood)
-        vxCrate(352, 78, 5, 9, Mat.wood)
-        vxCrate(352, 78, 14, 7, Mat.wood)
-        vxBarrel(386, 66, 5, Mat.blue)
-        vxBarrel(386, 74, 5, Mat.yellow)
-        vxBarrel(386, 82, 5, Mat.red)
-        vxCone(364, 62)
-        vxCone(364, 84)
-        vxWheelbarrow(368, 72)
+        vxPallet(350, 66, 5, Mat.wood)
+        vxPlankStack(336, 78, 28)
+        vxRubblePile(368, 66, 20, 14)
+        vxCrate(364, 80, 5, 7, Mat.wood)
+        vxBarrel(390, 72, 5, Mat.blue)
+        vxBarrel(390, 80, 5, Mat.yellow)
+        vxCone(330, 80)
         vxFloodlight(398, 70)
-        // Tas de gravats et brouette à l'extrémité ouest de l'allée
-        // privée, bord sud, barrière et cônes déjà posés.
-        vxRubblePile(86, 300, 20, 14)
-        vxWheelbarrow(64, 302)
-        vxBarrel(56, 300, 5, Mat.blue)
-        vxBarrel(56, 308, 5, Mat.black)
-        vxPallet(40, 282, 5, Mat.brick)
-        // Carport : stocks d'entretien le long du mur nord du toit,
-        // établi existant (x386-398, z430-446) intact, passage du
-        // portail est libre.
-        vxPallet(330, 430, 5, Mat.wood)
-        vxBarrel(352, 430, 5, Mat.blue)
-        vxBarrel(360, 430, 5, Mat.yellow)
-        vxCrate(368, 430, 5, 8, Mat.wood)
-        vxCone(398, 460)
-        vxCone(390, 468)
-        // Vélos contre le poteau du carport et près du garage,
-        // hors des portes et des descentes.
-        vxBikeZ(322, 446, Mat.red)
-        vxBikeZ(112, 232, Mat.blue)
     }
 
     // MARK: - Façade sud villa, piscine, terrasse
 
     private func vxVillaSouthPoolTerrace() {
-        // Pots flanquant la terrasse et la piscine, seuil de la
-        // porte d'entrée (x217-230, z223+) entièrement libre.
+        // Pots flanquant la terrasse, seuil de la porte d'entrée
+        // (x217-230, z223+) entièrement libre. Terrasse et plage
+        // piscine restent de grandes surfaces vides : un barbecue,
+        // une guirlande, deux transats et un parasol, rien d'autre.
         vxPot(248, 228, 5, Mat.red)
         vxPot(328, 228, 5, Mat.yellow)
-        vxPlanter(262, 252, 20, 6, 6, Mat.stone, Mat.red)
-        // Terrasse : deuxième salon de jardin à l'est, barbecue
-        // détaillé à l'ouest, guirlande sous la pergola.
-        vxLounger(308, 230, 6, Mat.blue)
+        // Barbecue détaillé à l'ouest de la terrasse, guirlande
+        // unique sous la pergola.
         fill(268, 275, 6, 13, 228, 234, Mat.black)
         fill(268, 275, 14, 15, 228, 234, Mat.stone)
         fill(269, 274, 16, 16, 229, 233, Mat.black)
         fill(270, 273, 17, 17, 230, 232, Mat.red)
         fill(271, 272, 18, 20, 231, 231, Mat.concrete)
         vxStringLights(266, 232, 318, 232, 29)
-        vxStringLights(266, 247, 318, 247, 29)
-        // Piscine : transats et parasol sur la plage nord-ouest,
-        // bouée posée sur la plage, serviettes à fleur de dalle,
-        // pots aux angles, échelle déjà existante intacte.
+        // Piscine calme : deux transats et un parasol sur la plage
+        // nord-ouest, échelle déjà existante intacte, le reste de
+        // la plage et l'eau sans aucun prop.
         vxLounger(119, 228, 5, Mat.blue)
         vxLounger(119, 244, 5, Mat.red)
         vxParasol(122, 240, 5, Mat.blue)
-        fill(188, 195, 5, 6, 228, 229, Mat.red)
-        fill(188, 195, 5, 6, 234, 235, Mat.red)
-        fill(188, 189, 5, 6, 230, 233, Mat.white)
-        fill(194, 195, 5, 6, 230, 233, Mat.white)
-        fill(142, 150, 5, 5, 228, 232, Mat.fabric)
-        fill(154, 162, 5, 5, 228, 232, Mat.yellow)
-        vxLamp(112, 252)
-        // Haies sculptées et arbustes le long de la haie sud du
-        // jardin, de part et d'autre de l'allée piétonne.
-        vxShrub(206, 248, 5, Mat.yellow)
-        vxShrub(240, 248, 5, Mat.red)
     }
 
     /// Guirlande : câble en marches adjacentes entre deux poteaux
@@ -993,18 +820,13 @@ extension World {
 
     private func vxEastCourt() {
         // Bande est entre villa (x327), chemin de l'aile est
-        // (x356-390) et haie est : topiaires, banc, pots, sans
-        // toucher la porte sud de l'aile est (x378-386, z178) ni
-        // les portails est (z280-310, z438-456).
-        vxTopiary(294, 186, false)
+        // (x356-390) et haie est : un topiaire, un banc et la
+        // végétation en bordures, sans toucher la porte sud de
+        // l'aile est (x378-386, z178) ni les portails est
+        // (z280-310, z438-456). Le centre de la cour reste vide.
         vxTopiary(340, 188, true)
         vxHedgeBlock(330, 210, 6, 20, 5, Mat.white)
         vxBench(330, 232, true)
-        vxLamp(352, 228)
-        vxPot(348, 196, 5, Mat.red)
-        vxPot(348, 220, 5, Mat.white)
-        vxBin(344, 260, Mat.black)
-        vxShrub(398, 196, 5, Mat.white)
         vxShrub(398, 238, 6, Mat.yellow)
         vxHedgeBlock(392, 210, 8, 22, 6, Mat.red)
     }
@@ -1012,48 +834,30 @@ extension World {
     // MARK: - Jardins sud : tennis, pool house, orangeraie
 
     private func vxSouthGardens() {
-        // Tennis : mobilier hors des haies, centre du court libre,
-        // ouverture est (z396-405) dégagée.
+        // Jardins calmés : de grandes pelouses et surfaces vides,
+        // quelques points focaux espacés, végétation en bordures.
+        // Tennis : un seul banc hors des haies, centre du court
+        // libre, ouverture est (z396-405) dégagée.
         vxBench(70, 322, true)
-        vxBench(130, 322, true)
-        vxSign(104, 324, Mat.hedge)
-        vxBin(178, 340, Mat.blue)
-        vxBin(178, 420, Mat.black)
-        vxPlanter(52, 436, 18, 7, 5, Mat.terracotta, Mat.white)
-        vxPlanter(150, 436, 18, 7, 5, Mat.terracotta, Mat.red)
-        // Ramasse-balles et balles jaunes près du banc nord.
-        fill(92, 97, 5, 10, 322, 327, Mat.black)
-        fill(93, 96, 11, 12, 323, 326, Mat.yellow)
-        putRaw(100, 5, 324, Mat.yellow)
-        putRaw(102, 5, 326, Mat.yellow)
-        putRaw(60, 5, 438, Mat.yellow)
-        // Lanternes au sud de l'étang, accès du pont libre.
+        // Une lanterne au sud de l'étang, accès du pont libre.
         vxLamp(206, 470)
-        vxLamp(256, 470)
-        vxBench(160, 462, true)
-        // Pool house : terrasse sud meublée aux deux extrémités,
-        // porte sud (x244-252) et table existante dégagées.
+        // Pool house : deux transats et un parasol à l'ouest de la
+        // terrasse sud, porte sud (x244-252) et table existante
+        // dégagées, reste de la terrasse vide.
         vxLounger(204, 410, 6, Mat.blue)
         vxLounger(212, 410, 6, Mat.white)
         vxParasol(216, 414, 6, Mat.red)
-        vxTableSet(268, 410, 6, Mat.fabric, Mat.yellow)
-        vxPot(290, 406, 6, Mat.yellow)
         vxPlanter(198, 328, 16, 7, 5, Mat.stone, Mat.red)
-        vxPlanter(272, 328, 18, 7, 5, Mat.stone, Mat.white)
-        vxBikeZ(188, 350, Mat.terracotta)
-        // Orangeraie : pots et jardinières nord/sud, porte ouest
-        // (x316, z362-370) et son seuil libres sur 1,5 m.
+        // Orangeraie : jardinières en bordure nord seulement. Le
+        // couloir ouest (x297-315) entre pool house et orangeraie
+        // reste entièrement libre : c'est le seul accès à la porte
+        // ouest (x316, z362-370), un arbuste à chaque bout le
+        // fermait au joueur de 0,6 m (prouvé par simulation BFS).
         vxPlanter(322, 326, 20, 7, 5, Mat.terracotta, Mat.yellow)
         vxPlanter(362, 326, 20, 7, 5, Mat.terracotta, Mat.red)
-        vxPot(322, 420, 5, Mat.white)
-        vxPot(380, 420, 5, Mat.yellow)
-        vxShrub(306, 340, 5, Mat.white)
-        vxShrub(306, 392, 5, Mat.red)
         // Fontaine entre tennis et étang, hors du pont et de
-        // l'ouverture du tennis.
+        // l'ouverture du tennis : seul point focal du secteur.
         vxFountain(186, 446)
-        vxLamp(180, 462)
-        vxRocks(186, 424, false)
     }
 
     /// Fontaine de jardin : bassin pierre, eau, colonne, vasque
@@ -1083,9 +887,9 @@ extension World {
     // MARK: - Étang, verger
 
     private func vxPondOrchard() {
-        // Roseaux sur la margelle pierre de l'étang, nénuphars
-        // reliés à la margelle, rochers et lanternes aux coins.
-        // Pont (x239-249, z424-470) et ses accès libres.
+        // Étang calme : quelques roseaux espacés sur la margelle
+        // pierre, un nénuphar relié à la margelle, un groupe de
+        // rochers. Pont (x239-249, z424-470) et ses accès libres.
         var reed = 0
         while reed < 8 {
             let rx = 204 + reed * 11
@@ -1095,31 +899,16 @@ extension World {
                 fill(rx + 4, rx + 5, 6, 11, 466, 467, Mat.leaves)
                 putRaw(rx + 4, 12, 466, Mat.terracotta)
             }
-            reed += 1
+            reed += 2
         }
         fill(198, 206, 5, 5, 432, 436, Mat.leaves)
         putRaw(203, 6, 434, Mat.red)
-        fill(282, 290, 5, 5, 452, 456, Mat.leaves)
-        putRaw(285, 6, 454, Mat.white)
-        fill(198, 205, 5, 5, 456, 460, Mat.leaves)
-        vxRocks(188, 470, false)
         vxRocks(298, 424, false)
-        vxLamp(232, 420)
-        vxLamp(256, 420)
-        vxBench(298, 446, false)
-        // Verger : fruitiers supplémentaires, ruches, échelle,
-        // caisses de récolte, clôture basse au sud (portail libre).
-        vxTree(185, 455, 0, Mat.red)
+        // Verger : deux fruitiers en bordure sud, une seule ruche,
+        // clôture basse au sud (portail libre), pelouse vide.
         vxTree(88, 470, -4, Mat.yellow)
         vxTree(132, 470, -4, Mat.red)
         vxBeehive(52, 446)
-        vxBeehive(52, 458)
-        vxBeehive(168, 446)
-        vxCrate(92, 446, 5, 8, Mat.wood)
-        vxCrate(100, 446, 5, 7, Mat.wood)
-        putRaw(95, 14, 449, Mat.red)
-        putRaw(103, 14, 449, Mat.yellow)
-        vxLadder(112, 448)
         vxFenceX(40, 200, 474)
         vxFenceX(252, 400, 474)
     }
@@ -1133,68 +922,39 @@ extension World {
         fill(x + 3, x + 4, 7, 8, z + 7, z + 7, Mat.black)
     }
 
-    /// Échelle appuyée à un arbre du verger, pieds au sol, haut
-    /// contre le tronc (arbre existant en (110,455)).
-    private func vxLadder(_ x: Int, _ z: Int) {
-        var step = 0
-        while step < 8 {
-            let y = 5 + step * 3
-            fill(x - step / 2, x - step / 2, y, y + 2, z, z, Mat.woodDark)
-            fill(x - step / 2, x - step / 2, y, y + 2, z + 5, z + 5, Mat.woodDark)
-            fill(x - step / 2, x - step / 2, y + 2, y + 2, z, z + 5, Mat.wood)
-            step += 1
-        }
-    }
 
     // MARK: - Pelouses du domaine et prairie sud (ouest)
 
     private func vxLawnsAndPrairie() {
-        // Nord de la villa et ouest du garage : grands arbres,
-        // pins et bouleaux en points focaux d'orbite, hors des
+        // Nord de la villa et ouest du garage : quelques grands
+        // arbres en bordure, pelouse centrale vide, hors des
         // bandes relief (x>=40, z>=40 ici).
         vxTree(70, 110, 6, Mat.red)
         vxPine(52, 70, 4)
-        vxBirch(96, 62)
         vxTree(150, 62, 2, Mat.white)
         vxPine(250, 58, 0)
-        vxBirch(300, 66)
-        vxShrub(120, 76, 6, Mat.red)
-        vxShrub(210, 70, 7, Mat.yellow)
-        vxRocks(180, 58, true)
-        vxBench(160, 80, true)
-        vxLamp(140, 84)
-        // Est de la villa, sud de l'aile est : arbres d'alignement
-        // le long de la haie est, portails (z280-310) libres.
+        // Est de la villa, sud de l'aile est : un arbre et un
+        // arbuste le long de la haie est, portails (z280-310) libres.
         vxTree(338, 246, -2, Mat.yellow)
         vxShrub(398, 326, 5, Mat.red)
-        // Jardins sud, bordures ouest et nord : pins et arbustes,
-        // tennis et allées libres.
+        // Jardins sud, bordure ouest : pins et un arbre, tennis
+        // et allées libres, pelouses vides.
         vxPine(44, 360, 0)
         vxPine(44, 410, 4)
         vxTree(52, 326, -4, Mat.white)
-        vxShrub(184, 326, 6, Mat.red)
-        vxShrub(306, 326, 6, Mat.yellow)
         // Prairie sud-ouest (z>483) : villa isolée dans la nature,
         // chemin de gravier du portail prolongé, clôture basse de
-        // part et d'autre du chemin, arbres et rochers épars.
+        // part et d'autre du chemin, arbres épars en bordures.
         vxFenceX(40, 206, 486)
         vxFenceX(246, 400, 486)
         vxTree(70, 516, 4, Mat.red)
-        vxPine(140, 528, 2)
         vxBirch(300, 520)
         vxTree(360, 512, 0, Mat.yellow)
-        vxPine(384, 528, 0)
         vxShrub(110, 500, 7, Mat.white)
-        vxShrub(262, 500, 6, Mat.red)
-        vxShrub(330, 534, 7, Mat.yellow)
         vxRocks(180, 536, true)
-        vxRocks(256, 532, false)
-        vxBench(238, 492, false)
-        vxLamp(212, 492)
-        vxSign(240, 488, Mat.hedge)
     }
 
-    // MARK: - Dispersion nature déterministe (fleurs, herbes, débris)
+    // MARK: - Dispersion nature déterministe (fleurs et herbes)
 
     /// Fleurs et touffes sur pelouse libre uniquement : vérifie le
     /// sol (grass en y4) et l'air au-dessus (y5) avant de poser,
@@ -1222,35 +982,16 @@ extension World {
         }
     }
 
-    /// Débris épars soutenus au sol sur gravier/pavement libre.
-    private func vxScatterDebris(_ x0: Int, _ x1: Int, _ z0: Int,
-                                 _ z1: Int, _ count: Int) {
-        for _ in 0..<count {
-            let x = x0 + Int(nextRandom() * Float(x1 - x0 + 1))
-            let z = z0 + Int(nextRandom() * Float(z1 - z0 + 1))
-            let ground = buildVoxel(x, 4, z)
-            if ground != Mat.sand && ground != Mat.pavement
-                && ground != Mat.concrete {
-                continue
-            }
-            if buildVoxel(x, 5, z) != Mat.air { continue }
-            let pick = nextRandom()
-            putRaw(x, 5, z, pick < 0.4 ? Mat.stone
-                : (pick < 0.7 ? Mat.brick : Mat.wood))
-        }
-    }
 
     private func vxScatterNature() {
-        // Pelouses du domaine (zones choisies hors bâtiments/allées,
-        // le test grass+air écarte tout le reste).
-        vxScatterFlowers(40, 405, 34, 92, 500)
-        vxScatterFlowers(40, 112, 96, 258, 500)
-        vxScatterFlowers(330, 405, 182, 270, 350)
-        vxScatterFlowers(34, 405, 322, 476, 900)
-        vxScatterFlowers(34, 405, 488, 540, 700)
-        // Débris d'entretien sur l'allée et la cour est, hors spawn
-        // immédiat (le test d'air écarte voitures et props).
-        vxScatterDebris(36, 200, 276, 314, 60)
-        vxScatterDebris(326, 402, 428, 472, 30)
+        // Fleurs et touffes clairsemées sur les pelouses (zones
+        // choisies hors bâtiments/allées, le test grass+air écarte
+        // tout le reste). Aucun débris épars : les surfaces pavées
+        // et l'allée restent nettes.
+        vxScatterFlowers(40, 405, 34, 92, 200)
+        vxScatterFlowers(40, 112, 96, 258, 200)
+        vxScatterFlowers(330, 405, 182, 270, 140)
+        vxScatterFlowers(34, 405, 322, 476, 360)
+        vxScatterFlowers(34, 405, 488, 540, 280)
     }
 }

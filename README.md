@@ -1,45 +1,58 @@
 # VoxelMouche
 
-Jeu de casse voxel en vue à la première personne pour iPhone et iPad, inspiré des
-jeux de casse voxel : on s'infiltre dans un domaine de luxe isolé —
-villa, aile est, pool house, jardins, collines et port, sans ville
-autour — on détruit tout
-ce qui peut l'être, murs, meubles, verre, et on ressort avant que
-l'alarme ne sonne trop fort. Direction artistique « Plan de casse » :
-papier blanc, encre, gris sobres, orange réservé au gameplay.
+Jeu de casse voxel en vue à la première personne pour iPhone et iPad :
+on s'infiltre au lever du soleil dans la **Villa Côtière**, grande
+villa ultra-moderne en bord de mer d'un collectionneur d'art passionné
+de course automobile (inspirée de Villa Gordon, tout est procédural,
+aucun asset copié), on vole ses tableaux et on s'enfuit par la mer.
+Direction artistique « Plan de casse » pour l'interface ; le ciel, lui,
+vise le réalisme atmosphérique.
 
 Écrit en Swift natif + Metal, sans moteur tiers, sans assets : les sons,
 la musique et l'icône sont générés par le code.
 
 ## Fonctionnalités (V1)
 
-- **Mode histoire** : 3 missions dans le domaine, avec objectifs
-  progressifs et outils débloqués au fil des missions. 10 objets de
-  butin répartis entre la villa, l'aile est, le pool house,
-  l'orangeraie et le hangar du port ; 10 caméras surveillent le
-  domaine, le port et le chemin des collines.
+- **Mode histoire** : 3 missions de vol d'œuvres (3/4/5 tableaux,
+  alarmes filaires, 3/6/10 caméras, fuite par le bateau du hangar à
+  bateaux), lever du soleil, fin d'après-midi puis nuit de gala.
+  6 tableaux de mission (poste de garde, atelier de course, tente de
+  réception, boîte de nuit, sauna, chambre principale) et 14 petits
+  butins bonus cachés (pièces secrètes, gaine d'ascenseur, annexes).
 - **Mode sandbox** : tout est débloqué dès le départ, avec plusieurs
   emplacements de sauvegarde pour reprendre sa destruction plus tard.
-- **Destruction voxel fine** : le monde est une grille de
-  704 × 128 × 544 voxels de 0,1 m (70,4 × 12,8 × 54,4 m) ; presque
-  tout peut être cassé, creusé ou soufflé, du mobilier au bateau du port.
-- **Villa isolée, relief et port** : aucune ville autour. Le domaine
-  est entouré de petites montagnes sculptées (sommets jusqu'à
-  ~8 m au-dessus du jardin, chemins en lacets, belvédère, refuge,
-  tunnel voûté, ruisseau) et, au sud-est, d'un port complet : quai
-  avec hangar, grue portique jaune et conteneur suspendu, bassin
-  d'eau, bateau de pêche détaillé, jetée, digue et phare. L'eau est
-  non solide : on marche au fond peu profond et on ressort par les
-  escaliers immergés (pas de nage). Props destructibles partout :
-  voitures sculptées du domaine, chantier d'entretien, mobilier
-  intérieur détaillé pièce par pièce, végétation dense.
-- **Portes qu'on peut ouvrir** : 21 portes du domaine (entrée,
-  pièces, aile est, pool house, orangeraie, sauna...) s'ouvrent et se
-  ferment en visant le battant de près : le bouton d'action devient
-  OUVRIR/FERMER, le battant pivote puis se plaque au mur, collision
-  réelle ouverte comme fermée. Une porte détruite reste détruite.
-  Le coffre des missions 2/3 reste scellé. Dans le créateur, on peut
-  aussi placer ses propres portes.
+- **Destruction voxel fine** : grille de 704 × 128 × 544 voxels de
+  0,1 m (70,4 × 12,8 × 54,4 m) ; presque tout peut être cassé, creusé
+  ou soufflé, du mobilier au bateau. Les 3 bonbonnes de propane du
+  débarras explosent au feu ou aux dégâts, en chaîne possible.
+- **Villa Côtière** : garage principal 2 étages (4 voitures,
+  passerelle vers le hall), pièce secrète derrière le chariot à
+  outils, hall à mezzanine (sculpture dragon, globe), résidence
+  3 niveaux (cuisine, bar, sauna, ascenseur décoratif à cachette
+  au-dessus de la cabine, bureau, salon 3 TV, chambre principale),
+  aile ado en désordre avec bain à remous, salle cinéma secrète
+  (crédits à l'écran), circuit privé arrière, piscines dont une
+  vide, front de mer et hangar à bateaux, garage-atelier (voiture de
+  course sans roues), maison d'amis, jardin d'hiver, poste de garde,
+  kiosque, tente de réception, petite boîte de nuit, parc de
+  véhicules et engins en props destructibles (conduite plus tard).
+  Composition respirante : cour dégagée, zones distinctes, pas de
+  surcharge.
+- **Ciel réaliste** : dégradé atmosphérique selon l'heure, soleil bas
+  doré au lever du jour, diffusion de Mie, nuages doux en deux
+  couches qui dérivent, cirrus, étoiles fines et lune la nuit,
+  brume de mer fondue dans le fog. Coût borné par palier qualité.
+- **Menu dev** : compteur FPS (instantané, moyen, pire frame, temps
+  GPU), palier qualité et distance de vue, résolution de rendu,
+  particules/gravats, position ; interrupteurs FPS, palier forcé,
+  outils débloqués, heure de lumière, recharger la map. Fermé par
+  défaut, réglages persistés, depuis la pause et le menu principal.
+- **Portes qu'on peut ouvrir** : 49 portes (complexe, annexes,
+  pièces secrètes) s'ouvrent et se ferment en visant le battant de
+  près : le bouton d'action devient OUVRIR/FERMER, le battant pivote
+  puis se plaque au mur, collision réelle ouverte comme fermée. Une
+  porte détruite reste détruite. Dans le créateur, on peut aussi
+  placer ses propres portes.
 - **Feu** : les matériaux inflammables prennent feu et la flamme se propage.
 - **Effondrements et gravats** : ce qui n'est plus soutenu tombe ; les morceaux rebondissent puis restent en tas de gravats au sol (dégageables à la masse), au lieu de disparaître. Un voxel non brûlé garde la texture de son matériau d'origine pendant la chute et une fois posé (brique, bois, béton, marbre...) ; seul ce qui a brûlé devient cendre.
 - **Caméras et alarmes** : se faire repérer déclenche l'alarme ; pas
@@ -48,7 +61,7 @@ la musique et l'icône sont générés par le code.
   et boucle musicale calme sont synthétisés en code (AVAudioEngine).
 - **Créateur de map** : jusqu'à 12 maps du joueur, depuis un terrain
   vide délimité de 36 × 32 m (sol quadrillé façon plan, haie
-  périmétrale) ou une copie complète du domaine. Édition en vol libre
+  périmétrale) ou une copie complète de la Villa Côtière. Édition en vol libre
   (joystick + monter/descendre, visée au viseur central) :
   construire / détruire / peindre au pinceau sphérique
   (0,1 à 1,5 m), palette complète de 34 matériaux, annuler/rétablir
@@ -187,7 +200,12 @@ script, le repo ne contient que du texte.
 - **Grille de 704 × 128 × 544 voxels** de 0,1 m (soit
   70,4 × 12,8 × 54,4 m, 49 millions de voxels) : grille CPU et
   texture GPU de 49 Mo chacune, ~104 Mo persistants au total avec
-  les structures d'accélération.
+  les structures d'accélération. Échelle de référence type
+  Teardown (1 voxel = 0,10 m) : joueur 1,8 m, portes 0,9 × 2,2 m,
+  plafonds 3,0 m, voitures 4,5 × 1,8 m, camionnette 5,3 × 2,1 m ;
+  emprise volontairement adaptée au mobile (70,4 × 54,4 m, pas une
+  grille dense de 350-400 m) pour tenir mémoire et frame time sur
+  iPhone 13 et iPad 9.
 - **DDA hiérarchique** : deux textures d'occupation (briques de
   8³ voxels, super-briques de 32³) permettent au shader de sauter le
   vide d'un coup au lieu de marcher voxel par voxel dans le ciel ;

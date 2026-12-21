@@ -736,7 +736,7 @@ float3 sunLightColor(constant Uniforms &u) {
 float3 ambientLight(float3 n, constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
     float hemi = n.y * 0.5 + 0.5;
-    float3 skyDay   = float3(0.37, 0.45, 0.56);
+    float3 skyDay   = float3(0.34, 0.47, 0.66);
     float3 skyDusk  = float3(0.42, 0.42, 0.46);
     float3 skyNight = float3(0.17, 0.21, 0.31);
     float3 skyAmb = mix(skyNight, skyDay, dayAmount(daylight));
@@ -758,10 +758,10 @@ float3 ambientLight(float3 n, constant Uniforms &u) {
 // encre bleutée la nuit. Le fog s'y referme exactement.
 float3 horizonColor(constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
-    float3 col = mix(float3(0.055, 0.065, 0.095),
-                     float3(0.96, 0.92, 0.83),
+    float3 col = mix(float3(0.045, 0.060, 0.095),
+                     float3(0.82, 0.88, 0.94),
                      smoothstep(0.05, 0.95, daylight));
-    col = mix(col, float3(0.86, 0.75, 0.64),
+    col = mix(col, float3(0.92, 0.72, 0.58),
               duskAmount(daylight) * 0.55);
     return col;
 }
@@ -814,12 +814,12 @@ float3 gradeColor(float3 col, constant Uniforms &u) {
     float day = dayAmount(daylight);
     float3 clamped = clamp(col, 0.0, 1.0);
     float3 sCurve = clamped * clamped * (3.0 - 2.0 * clamped);
-    col = mix(col, sCurve, mix(0.16, 0.20, day));
+    col = mix(col, sCurve, mix(0.16, 0.17, day));
     float lum = dot(col, float3(0.299, 0.587, 0.114));
-    // Saturation monde relevée le jour (verts, brique, carrosseries),
-    // contenue la nuit : la mission 3 reste encre acier, l'orange
-    // gameplay n'est pas délavé.
-    col = mix(float3(lum), col, mix(0.96, 1.13, day));
+    // Saturation monde sobre le jour : grandes surfaces calmes,
+    // accents réservés à la grue, aux véhicules et au gameplay.
+    // Contenue la nuit : mission 3 encre acier, orange non délavé.
+    col = mix(float3(lum), col, mix(0.96, 1.04, day));
     float night = nightAmount(daylight);
     // Teinte chaude de jour, pointe acier la nuit, en un seul mix.
     float3 tint = mix(float3(0.93, 0.98, 1.07),
@@ -878,96 +878,148 @@ float valueNoise(float2 p) {
     return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
 }
 
-// Ciel de plan : dégradé papier/acier, nuages plats à contour
-// encre qui dérivent lentement, étoiles et lune la nuit, disque
-// et halo du soleil le jour. Le bas du ciel vaut exactement la
-// couleur du fog dans cette direction : le domaine s'y dissout.
+// Ciel réaliste (refonte demandée par Noam) : dégradé
+// atmosphérique type Rayleigh selon l'heure du plan — lever du
+// soleil doré sur la mer, jour bleu franc, crépuscule ambré, nuit
+// profonde — diffusion de Mie autour du soleil, deux couches de
+// nuages doux en fbm qui dérivent (basse cumulus éclairée par le
+// soleil avec liseré argenté, haute voile cirrus), étoiles fines
+// la nuit, disque solaire/lunaire sans anneau dessiné, horizon et
+// brume de mer fondus dans la couleur du fog : aucun bord de
+// monde visible. Coût borné par le palier qualité (misc.w) :
+// octaves nuages 2 au palier bas, 3 au-dessus, cirrus seulement
+// aux paliers supérieurs. Aucun uniform nouveau.
 float3 skyColor(float3 rd, constant Uniforms &u) {
     float daylight = u.camForwardDaylight.w;
     float time = u.cameraPosTime.w;
-    float3 zenith = mix(float3(0.015, 0.025, 0.050),
-                        float3(0.44, 0.64, 0.88),
-                        dayAmount(daylight));
-    zenith = mix(zenith, float3(0.43, 0.51, 0.64),
-                 duskAmount(daylight) * 0.7);
-    float t = pow(smoothstep(-0.08, 0.55, rd.y), 0.85);
-    float3 col = mix(fogColor(rd, u), zenith, t);
-
+    float day = dayAmount(daylight);
+    float dusk = duskAmount(daylight);
+    float night = nightAmount(daylight);
     float3 sunDir = normalize(u.sunDirAlarm.xyz);
     float sunDot = max(dot(rd, sunDir), 0.0);
+    float sunAzimuth = max(dot(normalize(float3(rd.x, 0.0, rd.z) + 1e-5),
+                               normalize(float3(sunDir.x, 0.0, sunDir.z) + 1e-5)),
+                           0.0);
 
-    // Nuages de plan : formes plates projetées sur un plafond,
-    // seuil franc, liseré encre sur le contour, ombre acier dans
-    // les creux. Octaves selon le palier qualité (misc.w) : le
-    // ciel ne doit jamais coûter plus que le monde qu'il coiffe.
+    // Dégradé atmosphérique : zénith, mi-ciel, horizon. Au lever du
+    // soleil (daylight ~0,78) et au crépuscule, l'horizon côté
+    // soleil vire à l'orange/rose, l'opposé reste bleu-gris.
+    float3 zenith = mix(float3(0.008, 0.014, 0.035),
+                        float3(0.16, 0.38, 0.78), day);
+    zenith = mix(zenith, float3(0.22, 0.30, 0.52), dusk * 0.65);
+    float3 midSky = mix(float3(0.03, 0.05, 0.10),
+                        float3(0.42, 0.62, 0.88), day);
+    midSky = mix(midSky, float3(0.55, 0.48, 0.55), dusk * 0.6);
+    float3 horizon = fogColor(rd, u);
+    float warm = pow(sunAzimuth, 3.0)
+        * (dusk * 0.85 + smoothstep(0.62, 0.82, daylight)
+           * (1.0 - smoothstep(0.86, 1.0, daylight)) * 0.75);
+    horizon = mix(horizon, float3(1.02, 0.55, 0.28),
+                  warm * smoothstep(0.28, 0.0, rd.y));
+    horizon = mix(horizon, float3(0.98, 0.72, 0.52),
+                  warm * 0.45 * smoothstep(0.45, 0.05, rd.y));
+    float h = clamp(rd.y, -0.05, 1.0);
+    float3 col = mix(horizon, midSky, smoothstep(0.0, 0.22, h));
+    col = mix(col, zenith, smoothstep(0.16, 0.75, h));
+
+    // Diffusion de Mie : halo large et chaud autour du soleil,
+    // renforcé quand il est bas (lever/coucher).
+    float sunLow = 1.0 - clamp(sunDir.y, 0.0, 1.0);
+    float3 mieCol = mix(float3(1.0, 0.88, 0.70),
+                        float3(1.05, 0.52, 0.24), sunLow * 0.8);
+    col += mieCol * (pow(sunDot, 8.0) * 0.10
+                     + pow(sunDot, 64.0) * 0.22
+                     + pow(sunDot, 350.0) * 0.45)
+         * sunAmount(daylight) * (0.55 + 0.75 * sunLow);
+    col += float3(0.55, 0.65, 0.88) * pow(sunDot, 90.0) * 0.08 * night;
+
+    // Nuages : couche basse douce (fbm seuillé en douceur, jamais de
+    // contour franc), éclairée côté soleil, ventre gris-bleu ;
+    // voile cirrus étiré aux paliers supérieurs. Dérive lente.
     float cloudCover = 0.0;
-    if (rd.y > 0.012) {
-        float2 cuv = rd.xz / (rd.y + 0.14) * 0.85
-                   + float2(time * 0.006, time * 0.0022);
-        float fbm = valueNoise(cuv) * 0.55
-                  + valueNoise(cuv * 2.13 + 7.3) * 0.30;
+    if (rd.y > 0.008) {
+        float horizonFade = smoothstep(0.008, 0.14, rd.y);
+        float2 cuv = rd.xz / (rd.y + 0.16) * 0.72
+                   + float2(time * 0.005, time * 0.0018);
+        float fbm = valueNoise(cuv) * 0.52
+                  + valueNoise(cuv * 2.17 + 7.3) * 0.31;
         if (u.misc.w > 0.5) {
-            fbm += valueNoise(cuv * 4.41 + 13.7) * 0.15;
+            fbm += valueNoise(cuv * 4.53 + 13.7) * 0.17;
         } else {
-            fbm /= 0.85;
+            fbm /= 0.83;
         }
-        float horizonFade = smoothstep(0.012, 0.16, rd.y);
-        cloudCover = smoothstep(0.54, 0.62, fbm) * horizonFade;
-        float3 cloudPaper = mix(float3(0.10, 0.12, 0.17),
-                                float3(1.0, 0.97, 0.91),
-                                dayAmount(daylight));
-        cloudPaper = mix(cloudPaper, float3(0.90, 0.83, 0.75),
-                         duskAmount(daylight) * 0.6);
-        float3 cloudShade = mix(float3(0.05, 0.06, 0.09),
-                                float3(0.54, 0.61, 0.73),
-                                dayAmount(daylight));
-        float3 cloudCol = mix(cloudShade, cloudPaper,
-                              smoothstep(0.56, 0.88, fbm));
-        // Liseré encre : bande étroite juste sous le seuil.
-        float contour = (smoothstep(0.505, 0.54, fbm)
-                         - smoothstep(0.54, 0.575, fbm))
-                      * horizonFade;
-        float inkStrength = mix(0.35, 0.55, dayAmount(daylight));
-        col = mix(col, cloudCol, cloudCover * 0.92);
-        col = mix(col, float3(0.043, 0.051, 0.055),
-                  contour * inkStrength);
+        float density = smoothstep(0.50, 0.78, fbm);
+        cloudCover = density * horizonFade;
+        float lit = clamp(0.35 + 0.65 * pow(sunDot, 2.0)
+                          + 0.35 * smoothstep(0.55, 0.85, fbm), 0.0, 1.0);
+        float3 cloudLit = mix(float3(0.16, 0.18, 0.24),
+                              float3(1.04, 1.0, 0.96), day);
+        cloudLit = mix(cloudLit, float3(1.05, 0.66, 0.42),
+                       warm * 0.75 + dusk * 0.35);
+        float3 cloudShade = mix(float3(0.045, 0.055, 0.085),
+                                float3(0.52, 0.60, 0.74), day);
+        cloudShade = mix(cloudShade, float3(0.42, 0.36, 0.42),
+                         dusk * 0.5);
+        float3 cloudCol = mix(cloudShade, cloudLit, lit);
+        // Liseré argenté/doré sur les bords minces côté soleil.
+        float rim = smoothstep(0.50, 0.60, fbm)
+                  * (1.0 - smoothstep(0.60, 0.78, fbm))
+                  * pow(sunDot, 3.0);
+        cloudCol += mieCol * rim * 0.55 * sunAmount(daylight);
+        col = mix(col, cloudCol, cloudCover * 0.88);
+        if (u.misc.w > 0.5) {
+            float2 cir = float2(cuv.x * 0.35 + cuv.y * 1.4,
+                                cuv.y * 2.6 - cuv.x * 0.2)
+                       + float2(time * 0.003, 0.0);
+            float cirrus = smoothstep(0.58, 0.85, valueNoise(cir))
+                         * 0.16 * horizonFade
+                         * smoothstep(0.08, 0.35, rd.y);
+            float3 cirCol = mix(float3(0.10, 0.12, 0.18),
+                                float3(1.0, 0.97, 0.94), day);
+            cirCol = mix(cirCol, float3(1.0, 0.70, 0.50), warm * 0.7);
+            col = mix(col, cirCol, cirrus * (1.0 - cloudCover));
+            cloudCover = clamp(cloudCover + cirrus, 0.0, 1.0);
+        }
     }
 
-    // Étoiles : points papier sur grille de direction, scintillement
-    // discret, masquées par les nuages et près de l'horizon.
-    float night = nightAmount(daylight);
-    if (night > 0.01 && rd.y > 0.03) {
-        float2 suv = rd.xz / (rd.y + 0.45) * 26.0;
-        float2 cell = floor(suv);
-        float starHash = hash21(cell + 31.7);
-        float2 starPos = float2(hash21(cell + 3.1),
-                                hash21(cell + 17.9)) * 0.7 + 0.15;
-        float starDist = length(fract(suv) - starPos);
-        float star = step(0.985, starHash)
-            * smoothstep(0.10, 0.015, starDist);
-        float twinkle = 0.75 + 0.25 * sin(time * 2.0 + starHash * 80.0);
-        col += float3(0.92, 0.94, 0.97) * star * twinkle * night
-             * (1.0 - cloudCover) * smoothstep(0.03, 0.20, rd.y);
+    // Étoiles fines, deux échelles, scintillement léger, voie
+    // lactée suggérée par un voile de bruit la nuit profonde.
+    if (night > 0.01 && rd.y > 0.02) {
+        float starFade = night * (1.0 - cloudCover)
+                       * smoothstep(0.02, 0.22, rd.y);
+        for (int layer = 0; layer < 2; layer++) {
+            float scale = layer == 0 ? 34.0 : 61.0;
+            float2 suv = rd.xz / (rd.y + 0.45) * scale
+                       + float(layer) * 19.7;
+            float2 cell = floor(suv);
+            float starHash = hash21(cell + 31.7);
+            float2 starPos = float2(hash21(cell + 3.1),
+                                    hash21(cell + 17.9)) * 0.7 + 0.15;
+            float starDist = length(fract(suv) - starPos);
+            float star = step(0.988, starHash)
+                * smoothstep(0.09, 0.01, starDist);
+            float twinkle = 0.8 + 0.2 * sin(time * 1.7 + starHash * 80.0);
+            col += float3(0.92, 0.94, 0.98) * star * twinkle * starFade
+                 * (layer == 0 ? 0.85 : 0.45);
+        }
+        float milky = valueNoise(rd.xz / (rd.y + 0.5) * 2.2 + 4.0);
+        col += float3(0.45, 0.52, 0.70) * smoothstep(0.55, 0.9, milky)
+             * 0.05 * starFade;
     }
 
-    // Disque du soleil le jour / de la lune la nuit, halo papier
-    // ou acier. La lune porte un fin anneau encre, comme dessinée
-    // au compas sur le plan.
-    float disc = smoothstep(0.99930, 0.99965, sunDot);
-    float3 discCol = mix(float3(0.90, 0.93, 0.97),
-                         float3(1.0, 0.92, 0.78),
+    // Disque solaire petit et intense / lune pâle à mers sombres
+    // suggérées par bruit, aucun anneau dessiné.
+    float disc = smoothstep(0.99955, 0.99985, sunDot);
+    float3 discCol = mix(float3(0.88, 0.91, 0.96),
+                         float3(1.05, 0.94, 0.80),
                          sunAmount(daylight));
-    float discStrength = mix(0.85 * night, 1.25, sunAmount(daylight));
-    col += discCol * disc * discStrength * (1.0 - cloudCover * 0.85);
-    float ring = (smoothstep(0.99905, 0.99930, sunDot)
-                  - smoothstep(0.99930, 0.99955, sunDot)) * night;
-    col = mix(col, float3(0.043, 0.051, 0.055),
-              ring * 0.6 * (1.0 - cloudCover));
-    float halo = pow(sunDot, 320.0) * 0.14 * sunAmount(daylight)
-               + pow(sunDot, 10.0) * 0.035 * sunAmount(daylight)
-               + pow(sunDot, 240.0) * 0.10 * night
-               + pow(sunDot, 6.0) * 0.05 * duskAmount(daylight);
-    col += discCol * halo * (1.0 - cloudCover * 0.7);
+    discCol = mix(discCol, float3(1.06, 0.58, 0.30), sunLow * 0.55
+                  * sunAmount(daylight));
+    float discStrength = mix(0.75 * night, 1.6, sunAmount(daylight));
+    float maria = mix(1.0, 0.82 + 0.18 * valueNoise(rd.xz * 90.0),
+                      night);
+    col += discCol * disc * discStrength * maria
+         * (1.0 - cloudCover * 0.9);
     return col;
 }
 
