@@ -2379,7 +2379,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
             updateBurningVehicles(dt: dt)
             // Pivotement des portes + intégrité des battants.
-            for event in world.updateDoors(dt: dt) {
+            for event in world.updateDoors(dt: dt,
+                                          avoidingPlayer: playerPos) {
                 let dist = simd_length(event.center - playerPos)
                 if dist < 14 {
                     lightHaptic.impactOccurred(

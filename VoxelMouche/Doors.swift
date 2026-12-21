@@ -457,7 +457,7 @@ extension World {
     /// Phase 0 : si l'encadrement porteur (montant côté charnière
     /// + linteau) a disparu, le battant ne flotte plus : il tombe
     /// en gravats au seuil et la porte passe détruite.
-    func refreshDoorIntegrity() {
+    func refreshDoorIntegrity(avoidingPlayer: SIMD3<Float>) {
         for i in doors.indices {
             let door = doors[i]
             guard door.state == .closed || door.state == .open
@@ -495,12 +495,13 @@ extension World {
                 if !captured.isEmpty {
                     let c = door.centerMeters
                     depositRubble(
-                        center: SIMD3<Int>(
-                            Int(c.x / World.voxelSize),
-                            door.baseY,
-                            Int(c.z / World.voxelSize)),
+                        center: SIMD3<Float>(
+                            c.x,
+                            Float(door.baseY) * World.voxelSize,
+                            c.z),
                         material: Mat.wood,
-                        count: min(240, captured.count))
+                        voxelCount: min(240, captured.count),
+                        avoidingPlayer: avoidingPlayer)
                 }
                 doors[i].state = .destroyed
                 doors[i].animCells = []
@@ -616,7 +617,8 @@ extension World {
     /// Avance les pivotements ; à la fin repose les voxels
     /// survivants dans la position finale et émet un événement
     /// (claquement). Vérifie aussi l'intégrité des portes au repos.
-    func updateDoors(dt: Float) -> [DoorAnimEvent] {
+    func updateDoors(dt: Float,
+                     avoidingPlayer: SIMD3<Float>) -> [DoorAnimEvent] {
         var events: [DoorAnimEvent] = []
         for i in doors.indices where doors[i].state == .animating {
             doors[i].animTime += dt
@@ -642,7 +644,7 @@ extension World {
                                             center: door.centerMeters))
             }
         }
-        refreshDoorIntegrity()
+        refreshDoorIntegrity(avoidingPlayer: avoidingPlayer)
         return events
     }
 
