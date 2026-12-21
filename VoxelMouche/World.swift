@@ -105,6 +105,8 @@ final class World {
     var alarmPanels: [AlarmPanel] = []
     var doors: [Door] = []
     var propaneTanks: [SIMD3<Float>] = []
+    /// Véhicules dynamiques conduisibles (voir Vehicles.swift).
+    var vehicles: [VehicleState] = []
     private(set) var spawn: SIMD3<Float> = SIMD3(8, World.groundMeters, 41)
     private(set) var escapeCenter: SIMD3<Float> = SIMD3(94, 4.0, 112)
     /// Vrai après le chargement d'une sauvegarde dense ancienne :
@@ -826,6 +828,7 @@ final class World {
         loot = []
         cameras = []
         propaneTanks = []
+        vehicles = []
         resetSparseWorld()
         fireTimers.removeAll()
         fireAccumulator = 0
@@ -1711,6 +1714,8 @@ final class World {
                 }
             }
         }
+        // Trailer véhicules VMV1 (position, dégâts, modèle voxel).
+        appendVehicleTrailer(&bytes)
         return Data(bytes)
     }
 
@@ -1802,10 +1807,19 @@ final class World {
                     parsed.append((bi, nil, brick))
                 } else { return false }
             }
-            guard pos == bytes.count else { return false }
+            // Trailer véhicules optionnel : les sauvegardes VMW2
+            // d'avant les véhicules conduisibles n'en ont pas, leurs
+            // voitures restent des props voxel statiques de la grille.
+            var parsedVehicles: [VehicleState] = []
+            if pos < bytes.count {
+                guard let trailer = parseVehicleTrailer(bytes, from: pos)
+                else { return false }
+                parsedVehicles = trailer
+            }
             fireTimers.removeAll(); fireAccumulator = 0
             disturbanceSeeds.removeAll()
             resetSparseWorld()
+            vehicles = parsedVehicles
             for entry in parsed {
                 if let recipe = entry.1 {
                     setSentinelBrick(entry.0, recipe: recipe)
@@ -1844,6 +1858,7 @@ final class World {
         fireTimers.removeAll(); fireAccumulator = 0
         disturbanceSeeds.removeAll()
         resetSparseWorld()
+        vehicles = []
         installGroundSentinels(surface: Mat.grass)
         loadedLegacySave = true
         legacyOffsetVoxels = ((World.width - w) / 2, World.groundY - 4,

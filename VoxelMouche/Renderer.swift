@@ -72,7 +72,7 @@ private struct VMConeVertexGPU {
 final class Renderer {
 
     // Capacités des buffers dynamiques préalloués (par frame en vol).
-    private static let maxBoxes = 1024
+    private static let maxBoxes = 6144  // véhicules voxel fusionnés inclus
     private static let maxViewmodelBoxes = 128
     private static let maxParticles = 8192
     private static let maxConeVertices = 8192

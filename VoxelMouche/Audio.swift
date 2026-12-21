@@ -501,6 +501,28 @@ final class SoundEngine {
             return latch + creak + breath + thud
         }
 
+        // Moteur : grondement grave rejoué en boucle courte par le
+        // contrôleur, volume selon gaz/vitesse.
+        add("engine", duration: 0.30) { time, _ in
+            let f = 55.0 + 18.0 * sin(Double.pi * 2 * time / 0.30)
+            return (sine(frequency: f, time: time) * 0.55
+                    + sine(frequency: f * 2.02, time: time) * 0.25
+                    + sine(frequency: f * 3.01, time: time) * 0.12)
+                * Float(0.75 + 0.25 * sin(Double.pi * 2 * time / 0.30))
+        }
+
+        // Crash véhicule : choc métallique + verre + tôle froissée.
+        var crashNoise = NoiseGenerator(seed: 0xB0B0_0009)
+        var crashSmoothed: Float = 0
+        add("crash", duration: 0.55) { time, _ in
+            crashSmoothed += 0.10 * (crashNoise.next() - crashSmoothed)
+            let env = envelope(time: time, duration: 0.55, decay: 5.5)
+            let metal = sine(frequency: 180, time: time) * 0.45
+                + sine(frequency: 920, time: time) * 0.16
+                + sine(frequency: 2_100, time: time) * 0.10
+            return (crashSmoothed * 2.4 + metal) * env
+        }
+
         // Armement de la charge : double bip électronique.
         add("arm", duration: 0.30,
             generator: noteSequence([(1_567.98, 0, 0.09),

@@ -352,6 +352,18 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var lookTouch: UITouch?
     private var lookLast = CGPoint.zero
 
+    // Véhicules conduisibles
+    private var drivingIndex: Int? = nil
+    private var gasHeld = false
+    private var brakeHeld = false
+    private var handbrakeHeld = false
+    private var camYawOffset: Float = 0
+    private var camPitchOffset: Float = 0
+    private var engineSoundTimer: Float = 0
+    private var vehiclePromptButton: UIButton!
+    private var handbrakeButton: UIButton!
+    private var vehicleHUDLabel: UILabel!
+
     // Progression persistante
     private var unlockedMission: Int {
         get { max(1, UserDefaults.standard.integer(forKey: "vm.unlockedMission")) }
@@ -1342,6 +1354,57 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             jumpButton.heightAnchor.constraint(equalToConstant: 48 * hudScale)
         ])
 
+        // Véhicule : prompt Conduire/Sortir centré bas, frein à main
+        // à gauche de la colonne gaz/frein, compteur vitesse/état.
+        vehiclePromptButton = makeButton("Conduire", size: 13,
+                                         primary: true, marker: false,
+                                         scale: hudScale)
+        vehiclePromptButton.addTarget(self,
+            action: #selector(vehiclePromptTapped), for: .touchUpInside)
+        vehiclePromptButton.isHidden = true
+        hud(vehiclePromptButton)
+        handbrakeButton = makeButton("Frein à main", size: 11,
+                                     marker: false, scale: hudScale)
+        handbrakeButton.addTarget(self,
+            action: #selector(handbrakeDown), for: .touchDown)
+        handbrakeButton.addTarget(self, action: #selector(handbrakeUp),
+            for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        handbrakeButton.isHidden = true
+        hud(handbrakeButton)
+        vehicleHUDLabel = makeLabel("", size: 14, weight: .black,
+                                    color: PlanPalette.paper,
+                                    scale: hudScale)
+        vehicleHUDLabel.numberOfLines = 1
+        styleTag(vehicleHUDLabel, border: PlanPalette.orange)
+        vehicleHUDLabel.isHidden = true
+        hud(vehicleHUDLabel)
+        NSLayoutConstraint.activate([
+            vehiclePromptButton.centerXAnchor.constraint(
+                equalTo: view.centerXAnchor),
+            vehiclePromptButton.bottomAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+                constant: -76 * hudScale),
+            vehiclePromptButton.widthAnchor.constraint(
+                equalToConstant: 190 * hudScale),
+            vehiclePromptButton.heightAnchor.constraint(
+                equalToConstant: 48 * hudScale),
+            handbrakeButton.trailingAnchor.constraint(
+                equalTo: actionButton.leadingAnchor, constant: -8),
+            handbrakeButton.bottomAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+                constant: -12),
+            handbrakeButton.widthAnchor.constraint(
+                equalToConstant: 92 * hudScale),
+            handbrakeButton.heightAnchor.constraint(
+                equalToConstant: 48 * hudScale),
+            vehicleHUDLabel.centerXAnchor.constraint(
+                equalTo: view.centerXAnchor),
+            vehicleHUDLabel.bottomAnchor.constraint(
+                equalTo: vehiclePromptButton.topAnchor, constant: -8),
+            vehicleHUDLabel.heightAnchor.constraint(
+                equalToConstant: 30 * hudScale)
+        ])
+
         // Barre d'outils = cartouche technique : aplat encre, filet
         // blanc, cases carrées séparées par des filets.
         hotbarStack = UIStackView()
@@ -1711,6 +1774,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         } else {
             alarmBorder.isHidden = false
         }
+        refreshVehicleHUDVisibility()
+        if s == .playing { refreshVehiclePrompt() }
         if s == .missions { refreshMissionButtons() }
         if s == .mapList { refreshMapList() }
         if s == .paused {
@@ -1780,6 +1845,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         daylight = 0.78 // lever du soleil, heure par défaut de la Villa Côtière
         interiorFactor = 0; interiorTarget = 0; fireLevel = 0
         particles.removeAll(); charges.removeAll(); rockets.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
+        exitVehicleState()
         showScreen(.menu)
     }
 
@@ -1795,6 +1861,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
         guard screen == .playing else { return }
         actionHeld = false
+        gasHeld = false; brakeHeld = false; handbrakeHeld = false
         sound.play("click", volume: 0.6)
         showScreen(.paused)
     }
@@ -1880,7 +1947,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             world.sentinelBrickCount, world.brickCapRefusals,
             Float(world.worldMemoryBytes(
                 atlasCapacityBricks: renderer?.atlasCapacityBricks ?? 0))
-                / 1_048_576))
+                / 1_048_576)
+            + vehicleDevLine())
     }
 
     @objc private func resumeTapped() {
@@ -1946,6 +2014,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 playerPos = world.spawn
             }
             charges.removeAll(); rockets.removeAll(); particles.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
+            exitVehicleState()
+            playerPos = world.spawn
             sound.play("success", volume: 0.6)
             toast("Emplacement \(sender.tag) chargé")
             showScreen(.playing)
@@ -1955,7 +2025,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func slotTapped(_ sender: UIButton) {
-        guard sender.tag < slots.count else { return }
+        guard sender.tag < slots.count, drivingIndex == nil else { return }
         let kind = slots[sender.tag]
         if isLocked(kind) {
             sound.play("click", volume: 0.35)
@@ -1985,6 +2055,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func actionDown() {
+        if drivingIndex != nil { gasHeld = true; return }
         actionHeld = true
         doorActionConsumedHold = false
         impactHaptic.prepare()
@@ -1992,12 +2063,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func actionUp() {
+        gasHeld = false
         actionHeld = false
         doorActionConsumedHold = false
     }
 
     @objc private func jumpDown() {
         guard screen == .playing else { return }
+        if drivingIndex != nil { brakeHeld = true; return }
         if inWater {
             playerVel.y = 3.6
         } else if onGround {
@@ -2008,8 +2081,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func jumpUp() {
-        // État pressé porté par l'inversion PlanButton, rien à restaurer.
+        brakeHeld = false
     }
+
+    @objc private func handbrakeDown() { handbrakeHeld = true }
+    @objc private func handbrakeUp() { handbrakeHeld = false }
 
     // MARK: - Démarrage de partie
 
@@ -2029,6 +2105,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         collapseTimer = -1
         explosionFlash = nil
         actionHeld = false
+        exitVehicleState()
         doorActionConsumedHold = false
         aimedDoorIndex = nil
         actionCooldown = 0
@@ -2184,8 +2261,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 // Sur iPad, un point est physiquement plus grand :
                 // sensibilité par point réduite pour le même geste.
                 let lookSensitivity: Float = isPad ? 0.0032 : 0.0042
-                yaw += dx * lookSensitivity
-                pitch = clampf(pitch - dy * lookSensitivity, -1.45, 1.45)
+                if drivingIndex != nil {
+                    camYawOffset = clampf(
+                        camYawOffset + dx * lookSensitivity, -2.6, 2.6)
+                    camPitchOffset = clampf(
+                        camPitchOffset - dy * lookSensitivity, -0.7, 0.7)
+                } else {
+                    yaw += dx * lookSensitivity
+                    pitch = clampf(pitch - dy * lookSensitivity, -1.45, 1.45)
+                }
                 lookSway.x = clampf(lookSway.x + dx * 0.0016, -0.05, 0.05)
                 lookSway.y = clampf(lookSway.y + dy * 0.0012, -0.04, 0.04)
             }
@@ -2271,7 +2355,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 flash.timer -= dt
                 explosionFlash = flash.timer > 0 ? flash : nil
             }
-            updatePlayer(dt: dt)
+            if drivingIndex != nil {
+                updateDriving(dt: dt)
+            } else {
+                updatePlayer(dt: dt)
+            }
+            updateBurningVehicles(dt: dt)
             // Pivotement des portes + intégrité des battants.
             for event in world.updateDoors(dt: dt) {
                 let dist = simd_length(event.center - playerPos)
@@ -2281,7 +2370,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                                   0.15, 0.7)))
                 }
             }
-            if actionHeld && !doorActionConsumedHold {
+            if drivingIndex == nil && actionHeld && !doorActionConsumedHold {
                 if currentKind == .torch {
                     torchTick(dt: dt)
                 } else if actionCooldown <= 0 {
@@ -2338,6 +2427,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             timerLabel.isHidden = true
             alarmBorder.layer.borderColor = PlanPalette.alert.withAlphaComponent(0).cgColor
         }
+        refreshVehiclePrompt()
     }
 
     /// Porte visée à portée d'interaction (~3 m), battant touché
@@ -2355,6 +2445,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// même taille, aucun élément permanent en plus dans le HUD.
     private func refreshActionButtonLabel() {
         guard actionButton != nil else { return }
+        if drivingIndex != nil {
+            actionButton.setTitle(planText("Gaz"), for: .normal)
+            actionButton.accessibilityLabel = "Gaz"
+            jumpButton.setTitle(planText("Frein"), for: .normal)
+            jumpButton.accessibilityLabel = "Frein / marche arrière"
+            return
+        }
+        jumpButton.setTitle(planText("↑ Saut"), for: .normal)
+        jumpButton.accessibilityLabel = "Saut"
         if screen == .playing, let index = aimedDoorIndex,
            world.doors.indices.contains(index) {
             let label = world.doors[index].state == .open
@@ -2375,6 +2474,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func refreshCrosshair(dt: Float) {
         hitmarkerLabel.alpha = hitmarkerTimer > 0
             ? CGFloat(clampf(hitmarkerTimer / 0.16, 0, 1)) : 0
+        if drivingIndex != nil {
+            crosshairTicks.forEach { $0.isHidden = true }
+            crosshairDot.isHidden = true
+            return
+        }
+        crosshairTicks.forEach { $0.isHidden = screen != .playing && screen != .editor }
+        crosshairDot.isHidden = screen != .playing && screen != .editor
         crosshairTimer -= dt
         guard crosshairTimer <= 0 else { return }
         crosshairTimer = 0.08
@@ -2431,6 +2537,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     // MARK: Joueur
 
     private func collides(at pos: SIMD3<Float>) -> Bool {
+        if drivingIndex == nil
+            && world.pointInsideVehicle(pos + SIMD3(0, 0.9, 0),
+                                        ignoring: nil) {
+            return true
+        }
         let half: Float = 0.3
         let height: Float = 1.8
         let minX = Int(floor((pos.x - half) * 10))
@@ -2682,7 +2793,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func tryAction(fromPress: Bool) {
-        guard screen == .playing, actionCooldown <= 0 else { return }
+        guard screen == .playing, actionCooldown <= 0,
+              drivingIndex == nil else { return }
         if fromPress && tryToggleAimedDoor() { return }
         let dir = forwardVector(yaw: yaw, pitch: pitch)
         switch currentKind {
@@ -2706,6 +2818,30 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 sound.play("break", volume: 0.9)
                 showHitmarker()
                 impactHaptic.impactOccurred(intensity: 0.9)
+                return
+            }
+            if let vhit = world.raycastVehicles(origin: eyePos,
+                                                direction: dir,
+                                                maxDistance: 3.6) {
+                let result = world.damageVehicleSphere(
+                    index: vhit.index, center: vhit.point,
+                    radius: 0.34, ignite: false)
+                if result.removed > 0 {
+                    addRubbleChunks([RubbleChunk(
+                        pos: vhit.point,
+                        vel: dir * 1.5 + SIMD3(0, 1, 0),
+                        material: vhit.material, size: 0.22,
+                        voxelCount: max(1, result.removed / 2),
+                        yaw: 0, pitch: 0, spinYaw: 2, spinPitch: 1)])
+                    sound.play("crash", volume: 0.75)
+                    spawnImpactBurst(at: vhit.point, normal: dir * -1,
+                                     material: vhit.material, count: 14,
+                                     speed: 1)
+                    shake = min(0.35, shake + 0.08)
+                    showHitmarker()
+                    impactHaptic.impactOccurred(intensity: 0.8)
+                    if isMission { triggerAlarm(reason: "Véhicule saccagé !") }
+                }
                 return
             }
             if let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 3.6) {
@@ -2859,6 +2995,29 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if torchHapticTimer <= 0 {
             torchHapticTimer = 0.32
             lightHaptic.impactOccurred(intensity: 0.22)
+        }
+        if let vhit = world.raycastVehicles(origin: eyePos,
+                                            direction: dir,
+                                            maxDistance: 4.2) {
+            torchAccumulator += dt
+            if torchAccumulator >= 0.05 {
+                torchAccumulator = 0
+                _ = world.damageVehicleSphere(index: vhit.index,
+                                              center: vhit.point,
+                                              radius: 0.20, ignite: true)
+                showHitmarker()
+            }
+            for _ in 0..<3 {
+                particles.append(Particle(
+                    pos: vhit.point,
+                    vel: SIMD3(Float.random(in: -0.8...0.8),
+                               Float.random(in: 0.4...1.6),
+                               Float.random(in: -0.8...0.8)),
+                    life: 0.4, maxLife: 0.4, size: 0.045,
+                    color: SIMD4(1, 0.72, 0.2, 0.95), gravity: 9))
+            }
+            trimParticles()
+            return
         }
         guard let hit = world.raycast(origin: eyePos, direction: dir, maxDistance: 4.2) else {
             torchAccumulator = 0
@@ -3044,6 +3203,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 destroyPanel(at: i)
             }
         }
+        for i in world.vehicles.indices {
+            let vdist = simd_length(world.vehicles[i].pos
+                                    + SIMD3(0, 0.7, 0) - pos)
+            if vdist < blastMeters + 2.4 && !world.vehicles[i].exploded {
+                _ = world.damageVehicleSphere(
+                    index: i, center: pos,
+                    radius: max(0.4, blastMeters + 1.2 - vdist * 0.4),
+                    ignite: true)
+            }
+        }
         scheduleCollapse()
         trimParticles()
         if isMission && !alarmTriggered {
@@ -3081,7 +3250,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             var exploded = false
             for _ in 0..<steps {
                 rockets[i].pos += step / Float(steps)
-                if Mat.isSolid(world.materialAt(rockets[i].pos)) {
+                if world.raycastVehicles(origin: rockets[i].pos,
+                                         direction: simd_normalize(rockets[i].vel),
+                                         maxDistance: 0.12) != nil
+                    || Mat.isSolid(world.materialAt(rockets[i].pos)) {
                     exploded = true
                     break
                 }
@@ -3548,6 +3720,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
 
         hintTimer = max(0, hintTimer - dt)
+        // Fuite en véhicule par le portail d'entrée (histoire).
+        if isStory && drivingIndex != nil && alarmTriggered
+            && lootTaken >= def.requiredLoot
+            && playerPos.x < 7 && playerPos.z > 37 && playerPos.z < 45 {
+            victory()
+            return
+        }
         let dx = playerPos.x - world.escapeCenter.x
         let dz = playerPos.z - world.escapeCenter.z
         if dx * dx + dz * dz < 2.3 * 2.3
@@ -3594,6 +3773,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             nextMissionButton.isHidden = true
         }
         actionHeld = false
+        gasHeld = false; brakeHeld = false; handbrakeHeld = false
         showScreen(.ended)
     }
 
@@ -3664,15 +3844,37 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             camYaw = yaw
             camPitch = pitch
         case .playing, .paused, .ended:
-            let bob = sin(bobPhase) * 0.035
-            var pos = eyePos + SIMD3(0, bob, 0)
-            if shake > 0.01 {
-                pos += SIMD3(Float.random(in: -1...1), Float.random(in: -1...1),
-                             Float.random(in: -1...1)) * shake * 0.05
+            if let index = drivingIndex,
+               world.vehicles.indices.contains(index) {
+                let v = world.vehicles[index]
+                camYaw = v.yaw + camYawOffset
+                camPitch = -0.20 + camPitchOffset
+                let back = forwardVector(yaw: camYaw, pitch: 0)
+                let anchor = v.pos + SIMD3(0, 1.5, 0)
+                var dist: Float = 8.2
+                if let hit = world.raycast(
+                    origin: anchor, direction: back * -1,
+                    maxDistance: dist) {
+                    dist = max(2.6, hit.distance - 0.4)
+                }
+                var pos = anchor - back * dist + SIMD3(0, 2.4, 0)
+                if shake > 0.01 {
+                    pos += SIMD3(Float.random(in: -1...1),
+                                 Float.random(in: -1...1),
+                                 Float.random(in: -1...1)) * shake * 0.05
+                }
+                cameraPos = pos
+            } else {
+                let bob = sin(bobPhase) * 0.035
+                var pos = eyePos + SIMD3(0, bob, 0)
+                if shake > 0.01 {
+                    pos += SIMD3(Float.random(in: -1...1), Float.random(in: -1...1),
+                                 Float.random(in: -1...1)) * shake * 0.05
+                }
+                cameraPos = pos
+                camYaw = yaw
+                camPitch = pitch
             }
-            cameraPos = pos
-            camYaw = yaw
-            camPitch = pitch
         }
 
         let sunDir = sunDirection(daylight: daylight)
@@ -3741,6 +3943,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 yaw: panel.yaw, pitch: 0,
                 color: SIMD4(0.043, 0.051, 0.055, 1), emissive: 0))
         }
+
+        // Véhicules dynamiques (modèles voxel fusionnés).
+        boxes.append(contentsOf: world.vehicleBoxes())
 
         // Battants de porte en plein pivotement (voxels retirés
         // pendant l'animation, reposés à l'arrivée).
@@ -3907,7 +4112,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         // Outil en main
         var viewmodel: [BoxInstance] = []
-        if screen == .playing || screen == .paused {
+        if (screen == .playing || screen == .paused)
+            && drivingIndex == nil {
             viewmodel = makeViewmodel(eye: cameraPos, aspect: aspect, fovY: fovY)
         }
 
@@ -3915,7 +4121,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // = 8 maximum, le plafond du renderer.
         var fireLights = world.fireLightPositions(limit: 6)
         // Lueur du chalumeau : la flamme éclaire ce qu'elle coupe.
-        if screen == .playing && actionHeld && currentKind == .torch {
+        if screen == .playing && drivingIndex == nil
+            && actionHeld && currentKind == .torch {
             let dir = forwardVector(yaw: yaw, pitch: pitch)
             let glowPos = cameraPos + dir * 1.5
             let flicker = 1.5 + 0.35 * sin(elapsed * 43)
@@ -4401,6 +4608,279 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             return parts
         }
     }
+
+    // MARK: - Véhicules conduisibles
+
+    private func exitVehicleState() {
+        drivingIndex = nil
+        gasHeld = false; brakeHeld = false; handbrakeHeld = false
+        camYawOffset = 0; camPitchOffset = 0
+        refreshVehicleHUDVisibility()
+        refreshActionButtonLabel()
+    }
+
+    private func refreshVehicleHUDVisibility() {
+        guard vehiclePromptButton != nil else { return }
+        let playing = screen == .playing
+        handbrakeButton.isHidden = !(playing && drivingIndex != nil)
+        vehicleHUDLabel.isHidden = !(playing && drivingIndex != nil)
+        if !playing { vehiclePromptButton.isHidden = true }
+        hotbarStack.isHidden = screen == .editor || drivingIndex != nil
+            || !(screen == .playing || screen == .paused)
+        refreshActionButtonLabel()
+    }
+
+    private func nearestVehicle() -> Int? {
+        var best: Int? = nil
+        var bestDist: Float = 3.6
+        for (i, v) in world.vehicles.enumerated() where v.drivable {
+            let d = simd_length(v.pos + SIMD3(0, 0.8, 0)
+                                - (playerPos + SIMD3(0, 0.8, 0)))
+                - v.lengthM / 2
+            if d < bestDist {
+                bestDist = d
+                best = i
+            }
+        }
+        return best
+    }
+
+    private func refreshVehiclePrompt() {
+        guard vehiclePromptButton != nil, screen == .playing else {
+            return
+        }
+        if let index = drivingIndex,
+           world.vehicles.indices.contains(index) {
+            let v = world.vehicles[index]
+            vehiclePromptButton.isHidden = false
+            vehiclePromptButton.setTitle(planText("Sortir du véhicule"),
+                                         for: .normal)
+            let kmh = Int(abs(v.speed) * 3.6)
+            let state = v.exploded ? "Détruit"
+                : (v.burningTimer >= 0 ? "En feu !"
+                   : "État \(Int(v.health)) %")
+            vehicleHUDLabel.text = planText(
+                "  \(v.name) · \(kmh) km/h · \(state)  ")
+            vehicleHUDLabel.isHidden = false
+            handbrakeButton.isHidden = false
+        } else if let index = nearestVehicle() {
+            let v = world.vehicles[index]
+            vehiclePromptButton.isHidden = false
+            vehiclePromptButton.setTitle(
+                planText(v.usable ? "Conduire — \(v.name)"
+                                  : "\(v.name) inutilisable"),
+                for: .normal)
+            vehicleHUDLabel.isHidden = true
+            handbrakeButton.isHidden = true
+        } else {
+            vehiclePromptButton.isHidden = true
+            vehicleHUDLabel.isHidden = true
+            handbrakeButton.isHidden = true
+        }
+    }
+
+    @objc private func vehiclePromptTapped() {
+        guard screen == .playing else { return }
+        if drivingIndex != nil {
+            exitVehicle()
+        } else if let index = nearestVehicle() {
+            enterVehicle(index: index)
+        }
+    }
+
+    private func enterVehicle(index: Int) {
+        guard world.vehicles.indices.contains(index) else { return }
+        let v = world.vehicles[index]
+        guard v.usable else {
+            toast("\(v.name) est inutilisable")
+            sound.play("empty", volume: 0.7)
+            return
+        }
+        drivingIndex = index
+        gasHeld = false; brakeHeld = false; handbrakeHeld = false
+        actionHeld = false
+        camYawOffset = 0; camPitchOffset = 0
+        yaw = v.yaw
+        playerPos = v.pos + SIMD3(0, 0.55, 0)
+        playerVel = SIMD3(0, 0, 0)
+        sound.play("door", volume: 0.8)
+        sound.play("engine", volume: 0.55)
+        toast("Joystick : direction · Gaz / Frein à droite")
+        refreshVehicleHUDVisibility()
+        refreshVehiclePrompt()
+    }
+
+    private func exitVehicle() {
+        guard let index = drivingIndex,
+              world.vehicles.indices.contains(index) else {
+            exitVehicleState()
+            return
+        }
+        let v = world.vehicles[index]
+        if abs(v.speed) > 4 {
+            toast("Ralentis avant de sortir")
+            return
+        }
+        // Sortie côté gauche puis droit, premier emplacement libre.
+        let ext = v.solidExtents()
+        var placed = false
+        for side in [-1.0, 1.0] as [Float] {
+            for back in [0.0, -1.2, 1.2] as [Float] {
+                let candidate = v.pos
+                    + v.right * (side * (ext.maxX + 0.75))
+                    + v.forward * back
+                let feet = SIMD3(candidate.x,
+                                 max(v.pos.y, candidate.y),
+                                 candidate.z)
+                if !collides(at: feet) {
+                    playerPos = feet
+                    placed = true
+                    break
+                }
+            }
+            if placed { break }
+        }
+        if !placed {
+            playerPos = v.pos - v.forward * (ext.maxZ + 1.0)
+                + SIMD3(0, 0.2, 0)
+        }
+        yaw = v.yaw
+        pitch = 0
+        playerVel = SIMD3(0, 0, 0)
+        sound.play("door", volume: 0.75)
+        exitVehicleState()
+        refreshVehiclePrompt()
+    }
+
+    private func updateDriving(dt: Float) {
+        guard let index = drivingIndex,
+              world.vehicles.indices.contains(index) else {
+            exitVehicleState()
+            return
+        }
+        // Joystick horizontal = direction ; vertical aussi accepté
+        // en appoint gaz/frein si les boutons ne sont pas tenus.
+        var throttle: Float = 0
+        if gasHeld { throttle = 1 }
+        if brakeHeld { throttle = -1 }
+        if throttle == 0 {
+            let jy = Float(-joystickVector.y)
+            if abs(jy) > 0.35 { throttle = clampf(jy, -1, 1) }
+        }
+        let steer = clampf(Float(joystickVector.x) * 1.25, -1, 1)
+        let events = world.updateDrivenVehicle(
+            index: index, dt: dt,
+            input: VehicleInput(throttle: throttle, steer: steer,
+                                handbrake: handbrakeHeld))
+        let v = world.vehicles[index]
+        playerPos = v.pos + SIMD3(0, 0.55, 0)
+        playerVel = v.forward * v.speed
+        yaw = v.yaw
+        // Retour progressif de la caméra derrière le véhicule.
+        camYawOffset *= max(0, 1 - dt * 0.7)
+        camPitchOffset *= max(0, 1 - dt * 0.7)
+        // Moteur procédural rejoué, volume selon régime.
+        engineSoundTimer -= dt
+        if engineSoundTimer <= 0 {
+            engineSoundTimer = 0.26
+            let load = clampf(abs(throttle) * 0.6
+                              + abs(v.speed) / max(1, v.maxSpeed) * 0.5,
+                              0, 1)
+            sound.play("engine", volume: 0.18 + load * 0.5)
+        }
+        for event in events {
+            handleVehicleEvent(event)
+        }
+        if v.burningTimer >= 0 {
+            shake = min(0.5, shake + dt * 0.4)
+        }
+        if !v.usable && v.exploded {
+            toast("Véhicule détruit — sors vite !")
+        }
+    }
+
+    private func handleVehicleEvent(_ event: VehicleEvent) {
+        addRubbleChunks(event.chunks)
+        if event.impactSpeed > 2.2 {
+            sound.play("crash",
+                       volume: clampf(event.impactSpeed / 13, 0.25, 1))
+            impactHaptic.impactOccurred(
+                intensity: CGFloat(clampf(event.impactSpeed / 14,
+                                          0.3, 1)))
+            shake = min(0.85, shake
+                        + clampf(event.impactSpeed / 26, 0.05, 0.5))
+            spawnImpactBurst(at: event.pos,
+                             normal: SIMD3(0, 1, 0),
+                             material: event.material,
+                             count: min(34, 8 + event.destroyedWorld / 18),
+                             speed: clampf(event.impactSpeed / 7, 0.5, 2))
+            if event.impactSpeed > 9 {
+                damage((event.impactSpeed - 9) * 2.2,
+                       reason: "Crash trop violent")
+            }
+            if isMission && (event.destroyedWorld > 15
+                             || event.impactSpeed > 7) {
+                triggerAlarm(reason: "Crash entendu !")
+            }
+            if event.destroyedWorld > 30 {
+                scheduleCollapse()
+            }
+        }
+    }
+
+    /// Feu des véhicules : flammes/fumée aux particules existantes,
+    /// explosion au bout du compte à rebours.
+    private func updateBurningVehicles(dt: Float) {
+        for i in world.vehicles.indices
+        where world.vehicles[i].burningTimer >= 0
+            && !world.vehicles[i].exploded {
+            let v = world.vehicles[i]
+            world.vehicles[i].smokeTimer -= dt
+            if world.vehicles[i].smokeTimer <= 0 {
+                world.vehicles[i].smokeTimer = 0.06
+                let base = v.pos + v.forward * (v.lengthM * 0.28)
+                    + SIMD3(0, v.heightM * 0.75, 0)
+                particles.append(Particle(
+                    pos: base + SIMD3(Float.random(in: -0.3...0.3), 0,
+                                      Float.random(in: -0.3...0.3)),
+                    vel: SIMD3(0, Float.random(in: 1.2...2.2), 0),
+                    life: 0.55, maxLife: 0.55, size: 0.30,
+                    color: SIMD4(1, 0.5, 0.1, 0.9), gravity: -3))
+                if smokeAliveCount < 1200 {
+                    particles.append(Particle(
+                        pos: base + SIMD3(0, 0.35, 0),
+                        vel: SIMD3(0, 1.5, 0),
+                        life: 2.4, maxLife: 2.4, size: 0.34,
+                        color: SIMD4(0.16, 0.16, 0.17, 0.32),
+                        gravity: -0.55, drag: 0.55, growth: 0.3,
+                        isSmoke: true))
+                }
+            }
+        }
+        for index in world.updateBurningVehicles(dt: dt) {
+            let v = world.vehicles[index]
+            explode(at: v.pos + SIMD3(0, 0.8, 0),
+                    radiusVoxels: 17, power: 7)
+            if drivingIndex == index {
+                damage(34, reason: "Le véhicule a explosé")
+            }
+        }
+        trimParticles()
+    }
+
+    private func vehicleDevLine() -> String {
+        if let index = drivingIndex,
+           world.vehicles.indices.contains(index) {
+            let v = world.vehicles[index]
+            return String(format: "\n véhicule %@ %.1f m/s état %.0f %%"
+                          + " moteur %.0f %% roues %.0f %%",
+                          v.name, v.speed, v.health,
+                          v.engineDamage * 100, v.wheelDamage * 100)
+        }
+        return "\n véhicules \(world.vehicles.count) "
+            + "conduisibles \(world.vehicles.filter { $0.usable }.count)"
+    }
+
     // MARK: - Créateur de map : liste des maps
 
     private var mapListEntries: [MapListEntry] = []

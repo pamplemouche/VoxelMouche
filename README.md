@@ -36,7 +36,8 @@ la musique et l'icône sont générés par le code.
   vide, front de mer et hangar à bateaux, garage-atelier (voiture de
   course sans roues), maison d'amis, jardin d'hiver, poste de garde,
   kiosque, tente de réception, petite boîte de nuit, parc de
-  véhicules et engins en props destructibles (conduite plus tard).
+  10 véhicules terrestres conduisibles et destructibles voxel par
+  voxel (voiture de course sans roues et bateau en props).
   Composition respirante : cour dégagée, zones distinctes, pas de
   surcharge.
 - **Ciel réaliste** : dégradé atmosphérique selon l'heure, soleil bas
@@ -142,6 +143,13 @@ Paysage uniquement.
   allumer...), de taille raisonnable pour ne pas masquer l'écran.
   Viser une porte de près le transforme en OUVRIR/FERMER.
 - **Bouton de saut** : au-dessus du bouton d'action, en colonne à droite.
+- **Véhicules** : approcher une voiture affiche « Conduire » ; joystick
+  = direction, boutons Gaz / Frein (marche arrière) et Frein à main,
+  caméra troisième personne. Foncer dans un mur détruit les voxels du
+  mur selon la vitesse et écrase la carrosserie voxel par voxel ;
+  vitres, roues et moteur endommagés affectent la conduite, un
+  véhicule en feu explose. Fuite de mission possible en véhicule par
+  le portail d'entrée.
 - **Barre d'outils** : choisir l'outil ou, en sandbox, un matériau.
 - **Matériau sélectionné = construire** : en sandbox, quand un matériau
   est sélectionné, le bouton d'action pose des voxels au lieu de détruire.
@@ -252,7 +260,7 @@ script, le repo ne contient que du texte.
   sandbox loin de toute casse reste en l'air jusqu'à ce qu'on casse
   quelque chose qui la touche. En mission, couper un pilier fait
   toujours tomber ce qu'il portait.
-- **Pas de véhicules** pour l'instant (prévus après la V1).
+- **Bateau non conduisible** : fuite par la zone du ponton, comme avant.
 - **Physique simplifiée** : effondrements et débris sont approximatifs,
   pas une simulation rigide complète.
 - **Non testé pour l'App Store** : la V1 est distribuée en IPA non
@@ -262,7 +270,7 @@ script, le repo ne contient que du texte.
 
 - Plus de cartes et de missions (maison, entrepôt, bureau...), et
   partage des maps du créateur entre joueurs.
-- Véhicules destructibles et conduisables.
+- Bateau conduisible et véhicules dans le créateur de map.
 - Plus d'outils (explosifs variés, câble, extincteur...).
 - Optimisations de rendu et de physique selon les retours sur appareil
   réel (la grande carte reste à valider en fluidité sur iPhone 13 et

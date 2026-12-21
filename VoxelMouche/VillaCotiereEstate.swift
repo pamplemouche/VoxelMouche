@@ -87,36 +87,36 @@ extension World {
             }
         }
     }
-    /// Voiture prop destructible. `alongX` : longueur en x.
-    /// Cotes : break 47x17, van 53x21, sport 45x18 voxels.
+    /// Voiture : modèle voxel dynamique conduisible et
+    /// destructible (voir Vehicles.swift), sauf sans roues
+    /// (voiture de course sur chandelles = prop statique).
+    /// `alongX` : longueur en x. Cotes : break 47x17, van 53x21,
+    /// sport 45x18 voxels.
     func car(_ cx: Int, _ cz: Int, _ baseY: Int, alongX: Bool,
              length: Int, width: Int, color: UInt8,
-             wheels: Bool = true, van: Bool = false) {
+             wheels: Bool = true, van: Bool = false,
+             frontNorth: Bool = false, name: String = "Voiture") {
+        if wheels {
+            registerVehicle(cx: cx, cz: cz, baseY: baseY,
+                            alongX: alongX, frontNorth: frontNorth,
+                            length: length, width: width, color: color,
+                            van: van, name: name)
+            return
+        }
         let hl = length / 2, hw = width / 2
         let x0 = alongX ? cx - hl : cx - hw
         let x1 = alongX ? cx + hl : cx + hw
         let z0 = alongX ? cz - hw : cz - hl
         let z1 = alongX ? cz + hw : cz + hl
-        let bodyTop = baseY + (van ? 20 : 8)
+        let bodyTop = baseY + 8
         fill(x0, x1, baseY + 3, bodyTop, z0, z1, color)
         fill(x0, x1, baseY + 2, baseY + 2, z0, z1, Mat.black)
-        if van {
-            let fx = alongX ? x1 - 8 : x1
-            let fz = alongX ? z1 : z1 - 8
-            fill(alongX ? fx : x0 + 1, alongX ? x1 : x1 - 1,
-                 baseY + 12, baseY + 18,
-                 alongX ? z0 + 1 : fz, alongX ? z1 - 1 : z1,
-                 Mat.glass)
-        } else {
-            let cx0 = alongX ? cx - hl / 2 : x0 + 1
-            let cx1 = alongX ? cx + hl / 3 : x1 - 1
-            let cz0 = alongX ? z0 + 1 : cz - hl / 2
-            let cz1 = alongX ? z1 - 1 : cz + hl / 3
-            fill(cx0, cx1, bodyTop + 1, bodyTop + 5, cz0, cz1,
-                 Mat.glass)
-            fill(cx0, cx1, bodyTop + 6, bodyTop + 6, cz0, cz1, color)
-        }
-        // Phares / feux.
+        let cx0 = alongX ? cx - hl / 2 : x0 + 1
+        let cx1 = alongX ? cx + hl / 3 : x1 - 1
+        let cz0 = alongX ? z0 + 1 : cz - hl / 2
+        let cz1 = alongX ? z1 - 1 : cz + hl / 3
+        fill(cx0, cx1, bodyTop + 1, bodyTop + 5, cz0, cz1, Mat.glass)
+        fill(cx0, cx1, bodyTop + 6, bodyTop + 6, cz0, cz1, color)
         if alongX {
             fill(x1, x1, baseY + 5, baseY + 7, z0 + 1, z0 + 3, Mat.yellow)
             fill(x1, x1, baseY + 5, baseY + 7, z1 - 3, z1 - 1, Mat.yellow)
@@ -128,20 +128,10 @@ extension World {
             fill(x0 + 1, x0 + 3, baseY + 5, baseY + 7, z0, z0, Mat.red)
             fill(x1 - 3, x1 - 1, baseY + 5, baseY + 7, z0, z0, Mat.red)
         }
-        if wheels {
-            let wx = alongX ? [cx - hl + 6, cx + hl - 6] : [x0, x1 - 2]
-            let wz = alongX ? [z0, z1 - 2] : [cz - hl + 6, cz + hl - 6]
-            for a in wx {
-                for b in wz {
-                    fill(a, a + 2, baseY, baseY + 5, b, b + 2, Mat.black)
-                }
-            }
-        } else {
-            // Voiture de course sans roues, sur chandelles.
-            for a in [x0 + 4, x1 - 6] {
-                for b in [z0 + 2, z1 - 4] {
-                    fill(a, a + 2, baseY, baseY + 2, b, b + 2, Mat.metal)
-                }
+        // Sur chandelles, sans roues.
+        for a in [x0 + 4, x1 - 6] {
+            for b in [z0 + 2, z1 - 4] {
+                fill(a, a + 2, baseY, baseY + 2, b, b + 2, Mat.metal)
             }
         }
     }
@@ -163,6 +153,7 @@ extension World {
     func buildVillaCotiereEstate(variant: Int) {
         alarmPanels = []
         propaneTanks = []
+        vehicles = []
         resetSparseWorld()
         fireTimersClear()
         rngStateReset()
@@ -313,7 +304,7 @@ extension World {
         tireStack(880, 280, g + 1, 3)
         tireStack(150, 300, g + 1, 2)
         car(700, 350, g + 1, alongX: true, length: 45, width: 18,
-            color: Mat.red)
+            color: Mat.red, name: "Sportive du circuit")
         lampPost(180, 160, g + 1)
         lampPost(920, 160, g + 1)
 
@@ -362,9 +353,9 @@ extension World {
         alarmPanelX(96, g + 12, 366)
         // Parking visiteur.
         car(140, 500, g + 1, alongX: true, length: 47, width: 17,
-            color: Mat.white)
+            color: Mat.white, name: "Break du parking")
         car(210, 500, g + 1, alongX: true, length: 45, width: 18,
-            color: Mat.black)
+            color: Mat.black, name: "Sportive du parking")
 
         // Garage 2 étages x[30..50] z[44..58]. Portes véhicules
         // au nord (z=44) vers l'allée : 4 ouvertures de 3,2 m,
@@ -398,13 +389,13 @@ extension World {
         flatRoofEstate(x0, x1, z0, z1, g + 63, Mat.roof)
         // 4 voitures, établis, casiers, pneus, posters, sculpture.
         car(334, 520, g + 2, alongX: false, length: 53, width: 21,
-            color: Mat.white, van: true)
+            color: Mat.white, van: true, frontNorth: true, name: "Van du garage")
         car(380, 520, g + 2, alongX: false, length: 47, width: 17,
-            color: Mat.blue)
+            color: Mat.blue, frontNorth: true, name: "Break du garage")
         car(426, 520, g + 2, alongX: false, length: 45, width: 18,
-            color: Mat.red)
+            color: Mat.red, frontNorth: true, name: "Sportive du garage")
         car(470, 485, g + 2, alongX: false, length: 45, width: 18,
-            color: Mat.yellow)
+            color: Mat.yellow, frontNorth: true, name: "Sportive jaune")
         table(306, 350, 560, 574, g + 2, g + 12, Mat.wood)
         wardrobeZ(400, 450, g + 2, 562, 6, 22)
         tireStack(306, 470, g + 2, 4)
@@ -689,7 +680,7 @@ extension World {
         wallZ(138, 940, 999, g + 2, g + 34, Mat.brick)
         flatRoofEstate(80, 139, 940, 999, g + 35, Mat.roof)
         car(110, 970, g + 2, alongX: false, length: 47, width: 17,
-            color: Mat.emerald)
+            color: Mat.emerald, name: "Break maison d'amis")
         // Jardin d'hiver x[24..36] z[84..92], voiture exposée.
         fill(240, 359, g + 1, g + 1, 840, 919, Mat.pavement)
         wallX(840, 240, 359, g + 2, g + 42, Mat.glass,
@@ -699,7 +690,7 @@ extension World {
         wallZ(358, 840, 919, g + 2, g + 42, Mat.glass)
         fill(238, 361, g + 43, g + 44, 838, 921, Mat.glass)
         car(300, 880, g + 2, alongX: true, length: 45, width: 18,
-            color: Mat.emerald)
+            color: Mat.emerald, name: "Sportive du jardin d'hiver")
         plant(250, 850, g + 2)
         plant(340, 900, g + 2)
         // Tente de réception, kiosque.
@@ -729,7 +720,7 @@ extension World {
         wallZ(1158, 880, 999, g + 2, g + 46, Mat.wood)
         flatRoofEstate(1040, 1159, 880, 999, g + 47, Mat.roof)
         car(1100, 940, g + 2, alongX: false, length: 53, width: 21,
-            color: Mat.white, van: true)
+            color: Mat.white, van: true, name: "Van du hangar à bateaux")
         crate(1060, g + 2, 900, 10)
         tireStack(1130, 900, g + 2, 3)
     }
