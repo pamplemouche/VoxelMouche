@@ -1184,10 +1184,10 @@ extension World {
     private func rpClusterPoint(_ centers: [(Int, Int)],
                                 _ spreadX: Int,
                                 _ spreadZ: Int) -> (Int, Int) {
-        let c = centers[Int(nextRandom() * Double(centers.count))]
-        let x = c.0 + Int(nextRandom() * Double(2 * spreadX + 1))
+        let c = centers[Int(nextRandom() * Float(centers.count))]
+        let x = c.0 + Int(nextRandom() * Float(2 * spreadX + 1))
             - spreadX
-        let z = c.1 + Int(nextRandom() * Double(2 * spreadZ + 1))
+        let z = c.1 + Int(nextRandom() * Float(2 * spreadZ + 1))
             - spreadZ
         // Bornes sûres pour rpActualTop et ses voisins x+6/z+6.
         return (min(690, max(8, x)), min(480, max(20, z)))
