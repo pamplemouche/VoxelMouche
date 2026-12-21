@@ -212,6 +212,9 @@ extension World {
             CameraUnit(pos: SIMD3(56.0, 6.2, 9.0), baseYaw: Float.pi, phase: 5.9),
         ]
         _ = variant
+        // Compaction Phase 0 : couches uniformes -> recettes,
+        // marge de destruction libérée avant la première frame.
+        _ = compactAllocatedBricks()
         markAllDirty()
     }
 
@@ -623,6 +626,9 @@ extension World {
             fill(x0, x1, 24, 31, z0, z1, Mat.air)
             fill(x0, x1, 23, 23, z0, z1, Mat.poolTile)
             perimeterWalls(x0, x1, z0, z1, 24, 32, Mat.poolTile)
+            // Retirer le couvercle de surface sentinelle intérieur :
+            // eau visible, chute et sortie réelles dans le bassin.
+            setSurfaceRect(x0 + 1, x1 - 1, z0 + 1, z1 - 1, Mat.air)
             if water {
                 fill(x0 + 2, x1 - 2, 29, 31, z0 + 2, z1 - 2, Mat.water)
             }

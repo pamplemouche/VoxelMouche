@@ -221,11 +221,20 @@ script, le repo ne contient que du texte.
   Échelle : joueur 1,8 m, portes 0,9 × 2,2 m, plafonds 3,0 m,
   voitures 4,5 × 1,8 m, camionnette 5,3 × 2,1 m.
 - **DDA par briques** : le shader saute les briques vides de
-  1,6 m, évalue les sentinelles par recette et lit les briques
-  allouées dans l'atlas ; distance de vue, fog et ombres
-  s'adaptent au temps GPU mesuré (iPhone 13, iPad 9 visé).
-- **Uploads par brique** : seules les briques sales (4 Kio) et
-  l'index (192 Kio) sont ré-uploadés.
+  1,6 m et, en O(1), l'air au-dessus des sentinelles de sol
+  (herbe, routes, sable) comme leurs couches homogènes ; une
+  seule lecture d'index par brique traversée, LOD ombre/AO/
+  texture au-delà de 28–30 m. Distance de vue, fog, ombres et
+  résolution de rendu (objectif X1,60 sur iPhone) s'adaptent au
+  temps GPU mesuré, avec hystérésis anti-oscillation.
+- **Compaction** : toute brique allouée à couches horizontales
+  uniformes redevient une recette sentinelle sans changer un
+  voxel ; au plafond, la destruction garde la priorité sur les
+  dépôts de gravats.
+- **Uploads par brique** : seules les briques sales (4 Kio,
+  budgétées par frame) et les entrées d'index modifiées
+  (2 octets par brique) sont ré-uploadées ; l'atlas grandit et
+  rétrécit par copie GPU, sans ré-upload complet.
 - **Physique simplifiée** : effondrement localisé avec bitset
   creux par brique visitée, débris et feu côté CPU.
 - **Sauvegardes** : format creux « VMW2 » (recettes + briques).

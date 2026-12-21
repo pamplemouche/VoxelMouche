@@ -523,9 +523,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         // A13 (iPad 9) plus faible que l'A15 de l'iPhone 13 et écran plus
         // grand : on démarre plus bas, l'adaptation fera le reste.
-        renderScale = isPad ? 0.7 : 1.15
+        renderScale = isPad ? 1.0 : 1.6
 
-        world.buildVilla(variant: 0)
+        // World.init a déjà construit la Villa : pas de double
+        // build au boot (Phase 0).
         renderer = Renderer(mtkView: mtkView, world: world)
         renderer?.setForcedTier(devForcedTier)
 
@@ -586,16 +587,24 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func adaptResolution() {
+        // Scaler recouplé au temps GPU mesuré, pas au dt mural
+        // VSync : descente rapide si EMA > 17 ms, remontée lente
+        // seulement si EMA < 12,5 ms durablement. Objectif
+        // X1.60 fixe, filet thermique ensuite, anti bonds 30/60.
         framesSinceScaleCheck += 1
-        guard framesSinceScaleCheck >= 90 else { return }
-        framesSinceScaleCheck = 0
+        let gpuMs = renderer?.devStats.gpuMs ?? 0
         let minScale: CGFloat = isPad ? 0.5 : 0.75
         let maxScale: CGFloat = isPad ? 1.1 : 1.6
-        if frameTimeEMA > 1.0 / 28.0 && renderScale > minScale {
-            renderScale = max(minScale, renderScale - 0.15)
+        if gpuMs > 17 && framesSinceScaleCheck >= 30
+            && renderScale > minScale {
+            framesSinceScaleCheck = 0
+            renderScale = max(minScale, renderScale - 0.1)
             view.setNeedsLayout()
-        } else if frameTimeEMA < 1.0 / 55.0 && renderScale < maxScale {
-            renderScale = min(maxScale, renderScale + 0.1)
+        } else if gpuMs > 0 && gpuMs < 12.5
+            && framesSinceScaleCheck >= 240
+            && renderScale < maxScale {
+            framesSinceScaleCheck = 0
+            renderScale = min(maxScale, renderScale + 0.05)
             view.setNeedsLayout()
         }
     }
@@ -1162,9 +1171,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             moneyLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             moneyLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 120 * hudScale),
             moneyLabel.heightAnchor.constraint(equalToConstant: 28 * hudScale),
-            toastLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toastLabel.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
             toastLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 84 * hudScale),
-            toastLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 520 * hudScale),
+            toastLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 360 * hudScale),
             toastLabel.heightAnchor.constraint(equalToConstant: 28 * hudScale)
         ])
 
@@ -1424,7 +1433,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                                  bottom: 3 * hudScale, right: 3 * hudScale)
         hud(hotbarStack)
         NSLayoutConstraint.activate([
-            hotbarStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            hotbarStack.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
             hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
             hotbarStack.heightAnchor.constraint(equalToConstant: 54 * hudScale)
         ])
@@ -1801,6 +1810,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func toast(_ text: String) {
         toastLabel.isHidden = false
         view.bringSubviewToFront(toastLabel)
+        if let devLabel = devLabel, devFPSEnabled {
+            view.bringSubviewToFront(devLabel)
+        }
         toastLabel.layer.removeAllAnimations()
         toastLabel.text = planText("  ▸ \(text)  ")
         toastLabel.alpha = 1
@@ -1921,7 +1933,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func updateDevLabel(dt: Float) {
         if world.brickCapRefusals > lastBrickCapRefusals {
             lastBrickCapRefusals = world.brickCapRefusals
-            toast("Limite de briques atteinte : destruction bloquée proprement")
+            toast("Limite de briques : destruction prioritaire")
         }
         guard devFPSEnabled, let devLabel = devLabel else { return }
         devLabel.isHidden = false
@@ -3505,9 +3517,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             particles.removeFirst(particles.count - particleCap)
         }
         var smoke = smokeAliveCount
-        if smoke > 1200 {
+        let smokeCap = particleCap <= 4096 ? 600 : 1200
+        if smoke > smokeCap {
             particles.removeAll { particle in
-                if particle.isSmoke && smoke > 1200 {
+                if particle.isSmoke && smoke > smokeCap {
                     smoke -= 1
                     return true
                 }
@@ -4137,7 +4150,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         // 6 feux du monde + lueur chalumeau + flash d'explosion
         // = 8 maximum, le plafond du renderer.
-        var fireLights = world.fireLightPositions(limit: 6)
+        var fireLights = world.fireLightPositions(limit: 6, near: cameraPos)
         // Lueur du chalumeau : la flamme éclaire ce qu'elle coupe.
         if screen == .playing && drivingIndex == nil
             && actionHeld && currentKind == .torch {
@@ -4398,11 +4411,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                      extraPitch: handlePitch),
                 part(0, -0.142, 0.04, 0.075, 0.08, 0.025, accent,
                      extraPitch: handlePitch),
-                part(0, -0.052, 0.20, 0.075, 0.08, 0.025, accent,
+                part(0, -0.024, 0.20, 0.075, 0.08, 0.025, accent,
                      extraPitch: handlePitch),
-                part(0, 0.035, 0.30, 0.055, 0.07, 0.24, darkSteel,
+                part(0, 0.049, 0.30, 0.055, 0.07, 0.24, darkSteel,
                      extraPitch: handlePitch),
-                part(0, 0.085, 0.365, 0.085, 0.06, 0.06, accent,
+                part(0, 0.097, 0.365, 0.085, 0.06, 0.06, accent,
                      extraPitch: handlePitch),
                 part(0, 0.13, 0.41, 0.26, 0.18, 0.18, steel),
                 part(-0.125, 0.13, 0.41, 0.03, 0.16, 0.16, darkSteel),

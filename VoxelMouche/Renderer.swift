@@ -27,6 +27,8 @@ private struct VMUniforms {
 private struct VMRecipeGPU {
     var a: SIMD4<UInt32> = .zero // kind, fill, surface, overlay
     var b: SIMD4<UInt32> = .zero // topLocal+1, rect x0/x1, rect z0/z1
+    var c: SIMD4<UInt32> = .zero // kind 2 couches y0..7 packées
+    var d: SIMD4<UInt32> = .zero // kind 2 couches y8..15 packées
 }
 
 private struct VMBoxInstanceGPU {
@@ -530,14 +532,22 @@ final class Renderer {
     /// nécessaire et des recettes. Recrée l'atlas par palier si le
     /// nombre de briques allouées dépasse la capacité courante.
     private func encodeDirtyUpload(in commandBuffer: MTLCommandBuffer) {
-        if world.allocatedBrickCount > atlasCapacityBricks {
-            let needed = Renderer.atlasCapacity(
-                forAllocated: world.allocatedBrickCount)
+        // Atlas : croissance par copie GPU de l'ancien atlas, pas
+        // ré-upload complet CPU. Rétrécissement seulement si tous
+        // les slots vivants tiennent dans la nouvelle capacité.
+        var pendingAtlasCopy: (MTLTexture, Int)? = nil
+        let neededCapacity = Renderer.atlasCapacity(
+            forAllocated: world.allocatedBrickCount)
+        if neededCapacity > atlasCapacityBricks
+            || (neededCapacity < atlasCapacityBricks
+                && world.maxAllocatedSlot < neededCapacity) {
             if let texture = Renderer.makeAtlasTexture(
-                    device: device, capacityBricks: needed) {
+                    device: device, capacityBricks: neededCapacity) {
+                pendingAtlasCopy = (atlasTexture,
+                                    min(atlasCapacityBricks,
+                                        neededCapacity))
                 atlasTexture = texture
-                atlasCapacityBricks = needed
-                world.markAllDirty()
+                atlasCapacityBricks = neededCapacity
             }
         }
         if world.recipes.count > recipeCapacity {
@@ -550,13 +560,28 @@ final class Renderer {
                 recipeCapacity = capacity
             }
         }
-        if world.dirtyRecipes {
+        // Buffer recettes impossible à grandir : ne pas rendre
+        // avec un index pointant hors buffer, réessayer la frame
+        // suivante (dirty conservé).
+        if world.recipes.count > recipeCapacity { return }
+        let recipesDone = world.dirtyRecipes
+        if recipesDone {
             let pointer = recipeBuffer.contents()
                 .bindMemory(to: VMRecipeGPU.self,
                             capacity: recipeCapacity)
             for i in 0..<recipeCapacity {
                 if i < world.recipes.count {
                     let r = world.recipes[i]
+                    func packed(_ base: Int) -> UInt32 {
+                        var v: UInt32 = 0
+                        for k in 0..<4 {
+                            let ly = base + k
+                            let m = ly < r.layerMats.count
+                                ? r.layerMats[ly] : Mat.air
+                            v |= UInt32(m) << UInt32(k * 8)
+                        }
+                        return v
+                    }
                     pointer[i] = VMRecipeGPU(
                         a: SIMD4(UInt32(r.kind), UInt32(r.fillMat),
                                  UInt32(r.surfaceMat),
@@ -564,23 +589,52 @@ final class Renderer {
                         b: SIMD4(UInt32(Int(r.topLocal) + 1),
                                  UInt32(r.rectX0) | (UInt32(r.rectX1) << 8),
                                  UInt32(r.rectZ0) | (UInt32(r.rectZ1) << 8),
-                                 0))
+                                 0),
+                        c: SIMD4(packed(0), packed(4), 0, 0),
+                        d: SIMD4(packed(8), packed(12), 0, 0))
                 } else {
                     pointer[i] = VMRecipeGPU()
                 }
             }
         }
-        let dirtyBricks = world.dirtyBrickIndices
-        if dirtyBricks.isEmpty && !world.dirtyIndex
-            && !world.dirtyRecipes {
+        let fullIndex = world.dirtyIndex
+        // Upload briques budgété hors chargement complet : une
+        // destruction massive ne bloque plus une frame entière.
+        let brickBudget = fullIndex ? Int.max : 384
+        let dirtyBricks = Array(world.dirtyBrickIndices.prefix(brickBudget))
+        // Index publié seulement avec sa brique atlas : jamais un
+        // code pointant vers un slot pas encore uploadé. Les
+        // entrées non allouées (vide/sentinelle) partent de suite.
+        let budgeted = Set(dirtyBricks)
+        let dirtyIndexBricks = fullIndex ? world.dirtyIndexBricks
+            : world.dirtyIndexBricks.filter {
+                budgeted.contains($0) || world.allocatedSlot($0) == nil
+            }
+        if dirtyBricks.isEmpty && !fullIndex && dirtyIndexBricks.isEmpty
+            && !recipesDone && pendingAtlasCopy == nil {
             return
         }
         guard let blit = commandBuffer.makeBlitCommandEncoder() else {
             return
         }
         var stagings: [MTLBuffer] = []
-        // Index complet : 192 Kio, seulement quand il change.
-        if world.dirtyIndex {
+        if let (oldAtlas, copyBricks) = pendingAtlasCopy {
+            let layers = copyBricks
+                / (World.atlasTilesX * World.atlasTilesZ)
+            if layers > 0 {
+                blit.copy(from: oldAtlas, sourceSlice: 0,
+                          sourceLevel: 0,
+                          sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                          sourceSize: MTLSize(
+                              width: World.atlasTilesX * World.brickSize,
+                              height: World.atlasTilesZ * World.brickSize,
+                              depth: layers * World.brickSize),
+                          to: atlasTexture, destinationSlice: 0,
+                          destinationLevel: 0,
+                          destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+            }
+        }
+        if fullIndex || dirtyIndexBricks.count > 8192 {
             var codes = [UInt16](repeating: 0, count: World.brickCount)
             for bi in 0..<World.brickCount {
                 codes[bi] = world.gpuIndexCode(bi)
@@ -606,8 +660,33 @@ final class Renderer {
                           destinationLevel: 0,
                           destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
             }
+        } else if !dirtyIndexBricks.isEmpty {
+            // Index partiel : 2 octets par brique modifiée, fini
+            // les 192 Kio à chaque voxel cassé.
+            let list = Array(dirtyIndexBricks)
+            if let staging = device.makeBuffer(
+                    length: list.count * 2,
+                    options: .storageModeShared) {
+                let ptr = staging.contents()
+                    .bindMemory(to: UInt16.self, capacity: list.count)
+                for (i, bi) in list.enumerated() {
+                    ptr[i] = world.gpuIndexCode(bi)
+                }
+                stagings.append(staging)
+                for (i, bi) in list.enumerated() {
+                    let c = world.brickCoords(bi)
+                    blit.copy(from: staging, sourceOffset: i * 2,
+                              sourceBytesPerRow: 2,
+                              sourceBytesPerImage: 2,
+                              sourceSize: MTLSize(width: 1, height: 1,
+                                                  depth: 1),
+                              to: indexTexture, destinationSlice: 0,
+                              destinationLevel: 0,
+                              destinationOrigin: MTLOrigin(
+                                  x: c.0, y: c.2, z: c.1))
+                }
+            }
         }
-        // Briques allouées sales, regroupées dans un staging unique.
         let allocatedDirty = dirtyBricks.filter {
             world.allocatedSlot($0) != nil
         }
@@ -651,7 +730,10 @@ final class Renderer {
         }
         blit.endEncoding()
         _ = stagings
-        world.clearDirty()
+        world.clearDirty(bricks: Set(dirtyBricks),
+                         indexBricks: dirtyIndexBricks,
+                         fullIndex: fullIndex,
+                         recipesDone: recipesDone)
     }
 
     // MARK: - Remplissage des buffers dynamiques

@@ -63,10 +63,22 @@ final class World {
         var rectX1: UInt8 = 15
         var rectZ0: UInt8 = 0
         var rectZ1: UInt8 = 15
+        /// kind 2 : couches horizontales généralisées, un matériau
+        /// par couche locale y (compaction Phase 0).
+        var layerMats: [UInt8] = [UInt8](repeating: Mat.air, count: 16)
 
         static func uniform(_ m: UInt8) -> BrickRecipe {
             BrickRecipe(kind: 0, fillMat: m, surfaceMat: m,
                         overlayMat: Mat.air, topLocal: 15)
+        }
+        static func layers(_ mats: [UInt8]) -> BrickRecipe {
+            var r = BrickRecipe(kind: 2, fillMat: mats.first ?? Mat.air,
+                                surfaceMat: mats.last ?? Mat.air,
+                                overlayMat: Mat.air, topLocal: 15)
+            r.layerMats = (0..<16).map {
+                $0 < mats.count ? mats[$0] : Mat.air
+            }
+            return r
         }
         static func strata(fill: UInt8, surface: UInt8,
                            topLocal: Int) -> BrickRecipe {
@@ -118,7 +130,9 @@ final class World {
 
     /// Briques allouées à ré-uploader et index à ré-uploader.
     private(set) var dirtyBrickIndices: Set<Int> = []
+    private(set) var dirtyIndexBricks: Set<Int> = []
     private(set) var dirtyIndex = true
+    private var compactionCandidates: Set<Int> = []
     private(set) var dirtyRecipes = true
     /// Compatibilité de lecture : union des zones sales, nil si propre.
     var dirtyBox: (min: (Int, Int, Int), max: (Int, Int, Int))? {
@@ -136,6 +150,11 @@ final class World {
     private var rngState: UInt32 = 0x2545F491
 
     var burningCount: Int { fireTimers.count }
+    var maxAllocatedSlot: Int {
+        var m = -1
+        for s in brickSlots where s > 0 { m = max(m, Int(s) - 1) }
+        return m
+    }
     var emptyBrickCount: Int {
         World.brickCount - allocatedBrickCount - sentinelBrickCount
     }
@@ -186,13 +205,17 @@ final class World {
     func recipeMaterial(_ recipe: BrickRecipe,
                         lx: Int, ly: Int, lz: Int) -> UInt8 {
         if recipe.kind == 0 { return recipe.fillMat }
+        if recipe.kind == 2 {
+            return ly >= 0 && ly < 16 && ly < recipe.layerMats.count
+                ? recipe.layerMats[ly] : Mat.air
+        }
         let top = Int(recipe.topLocal)
         if ly > top { return Mat.air }
         if ly < top { return recipe.fillMat }
         if recipe.overlayMat != Mat.air
             && lx >= Int(recipe.rectX0) && lx <= Int(recipe.rectX1)
             && lz >= Int(recipe.rectZ0) && lz <= Int(recipe.rectZ1) {
-            return recipe.overlayMat
+            return recipe.overlayMat == 255 ? Mat.air : recipe.overlayMat
         }
         return recipe.surfaceMat
     }
@@ -278,12 +301,25 @@ final class World {
 
     private func markBrickDirty(_ bi: Int) {
         dirtyBrickIndices.insert(bi)
-        dirtyIndex = true
+        dirtyIndexBricks.insert(bi)
+        if brickStates[bi] == BrickState.allocated.rawValue {
+            compactionCandidates.insert(bi)
+        }
     }
     func clearDirty() {
         dirtyBrickIndices.removeAll()
+        dirtyIndexBricks.removeAll()
         dirtyIndex = false
         dirtyRecipes = false
+    }
+    /// Upload budgété : retire seulement les briques/index déjà
+    /// envoyés, le reste part aux frames suivantes.
+    func clearDirty(bricks: Set<Int>, indexBricks: Set<Int>,
+                    fullIndex: Bool, recipesDone: Bool) {
+        dirtyBrickIndices.subtract(bricks)
+        dirtyIndexBricks.subtract(indexBricks)
+        if fullIndex { dirtyIndex = false }
+        if recipesDone { dirtyRecipes = false }
     }
     func markAllDirty() {
         dirtyIndex = true
@@ -339,9 +375,22 @@ final class World {
     /// dont le contenu est régénéré depuis la recette. Nil si le
     /// plafond dur est atteint : l'appelant refuse proprement.
     @discardableResult
-    func materializeBrick(_ bi: Int) -> Int? {
+    func materializeBrick(_ bi: Int, lowPriority: Bool = false) -> Int? {
         if brickStates[bi] == BrickState.allocated.rawValue {
             return Int(brickSlots[bi]) - 1
+        }
+        // Priorité destruction : dépôts/pose bloqués dès 5800,
+        // la casse garde les 200 derniers slots. Compaction
+        // opportuniste avant tout refus.
+        if allocatedBrickCount >= 5800
+            && compactionCandidates.count >= 64 {
+            // Borné : jamais un scan complet dans une frame de
+            // destruction au plafond.
+            _ = compactAllocatedBricks(maxScan: 128)
+        }
+        if lowPriority && allocatedBrickCount >= 5800 {
+            brickCapRefusals += 1
+            return nil
         }
         guard let slot = freeSlots.popLast() else {
             brickCapRefusals += 1
@@ -383,15 +432,15 @@ final class World {
     /// briques empêche la matérialisation nécessaire.
     @discardableResult
     private func writeVoxel(_ x: Int, _ y: Int, _ z: Int,
-                            _ m: UInt8) -> Bool {
+                            _ m: UInt8, lowPriority: Bool = false) -> Bool {
         let old = voxel(x, y, z)
         if old == m { return true }
         let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
-        guard let slot = materializeBrick(bi),
-              var data = allocatedData[slot] else { return false }
+        guard let slot = materializeBrick(bi, lowPriority: lowPriority),
+              allocatedData[slot] != nil else { return false }
         let li = ((y & 15) * 16 + (z & 15)) * 16 + (x & 15)
-        data[li] = m
-        allocatedData[slot] = data
+        // Mutation en place : pas de copie CoW de 4 Kio par voxel.
+        allocatedData[slot]?[li] = m
         if old == Mat.air && m != Mat.air {
             allocatedNonAir[slot] += 1
         } else if old != Mat.air && m == Mat.air {
@@ -437,6 +486,59 @@ final class World {
         voxel(x, y, z)
     }
 
+    /// Compaction Phase 0 : toute brique allouée dont chaque
+    /// couche horizontale est uniforme redevient une recette
+    /// sentinelle en couches (kind 2), ou uniforme/strates si le
+    /// motif est plus simple. Libère le slot sans changer un
+    /// voxel. Retourne le nombre de briques libérées.
+    @discardableResult
+    func compactAllocatedBricks(maxScan: Int = Int.max) -> Int {
+        var freed = 0
+        var scanned = 0
+        // Set vide = aucun candidat, sauf appel explicite complet
+        // (build/chargement) : jamais de rescan du monde entier
+        // à chaque voxel refusé au plafond.
+        if compactionCandidates.isEmpty && maxScan != Int.max {
+            return 0
+        }
+        let candidates = compactionCandidates.isEmpty
+            ? Array(0..<World.brickCount) : Array(compactionCandidates)
+        for bi in candidates {
+            if scanned >= maxScan { break }
+            guard brickStates[bi] == BrickState.allocated.rawValue,
+                  let slot = allocatedSlot(bi),
+                  let data = allocatedData[slot] else {
+                compactionCandidates.remove(bi)
+                continue
+            }
+            scanned += 1
+            var layers: [UInt8] = []
+            layers.reserveCapacity(16)
+            var uniformLayers = true
+            for ly in 0..<16 {
+                let first = data[ly * 256]
+                var same = true
+                for i in 1..<256 where data[ly * 256 + i] != first {
+                    same = false
+                    break
+                }
+                if !same { uniformLayers = false; break }
+                layers.append(first)
+            }
+            compactionCandidates.remove(bi)
+            guard uniformLayers else { continue }
+            if layers.allSatisfy({ $0 == Mat.air }) {
+                clearBrick(bi)
+            } else if layers.allSatisfy({ $0 == layers[0] }) {
+                setSentinelBrick(bi, recipe: .uniform(layers[0]))
+            } else {
+                setSentinelBrick(bi, recipe: .layers(layers))
+            }
+            freed += 1
+        }
+        return freed
+    }
+
     /// Réinitialise tout le stockage creux (nouvelle map).
     func resetSparseWorld() {
         brickStates = [UInt8](repeating: BrickState.empty.rawValue,
@@ -456,6 +558,8 @@ final class World {
         cachedBrick = -1
         cachedSlot = -1
         dirtyBrickIndices = []
+        dirtyIndexBricks = []
+        compactionCandidates = []
         dirtyIndex = true
         dirtyRecipes = true
         loadedLegacySave = false
@@ -866,6 +970,7 @@ final class World {
             fill(px, px, g + 1, g + 20, pz, pz, Mat.metal)
             fill(px, px, g + 21, g + 21, pz, pz, Mat.red)
         }
+        _ = compactAllocatedBricks()
         spawn = SIMD3(Float(cx) * World.voxelSize + 0.05,
                       World.groundMeters,
                       Float(bounds.maxZ - 24) * World.voxelSize)
@@ -917,16 +1022,20 @@ final class World {
                                 recipe.surfaceMat = m
                                 recipe.overlayMat = Mat.air
                             } else if recipe.overlayMat == Mat.air
-                                || recipe.overlayMat == m {
+                                || recipe.overlayMat == m
+                                || (m == Mat.air
+                                    && recipe.overlayMat == 255) {
                                 // Fusionne les rectangles de même
                                 // matériau (routes alignées).
-                                if recipe.overlayMat == m {
+                                if recipe.overlayMat == m
+                                    || (m == Mat.air
+                                        && recipe.overlayMat == 255) {
                                     recipe.rectX0 = UInt8(min(Int(recipe.rectX0), lx0))
                                     recipe.rectX1 = UInt8(max(Int(recipe.rectX1), lx1))
                                     recipe.rectZ0 = UInt8(min(Int(recipe.rectZ0), lz0))
                                     recipe.rectZ1 = UInt8(max(Int(recipe.rectZ1), lz1))
                                 } else {
-                                    recipe.overlayMat = m
+                                    recipe.overlayMat = m == Mat.air ? 255 : m
                                     recipe.rectX0 = UInt8(lx0)
                                     recipe.rectX1 = UInt8(lx1)
                                     recipe.rectZ0 = UInt8(lz0)
@@ -1228,32 +1337,31 @@ final class World {
         return burnedOut
     }
 
-    func fireLightPositions(limit: Int) -> [SIMD4<Float>] {
+    func fireLightPositions(limit: Int,
+                            near: SIMD3<Float> = .zero) -> [SIMD4<Float>] {
         if limit <= 0 || fireTimers.isEmpty { return [] }
-        let keys = Array(fireTimers.keys)
-        let wanted = min(limit, keys.count)
-        var lights: [SIMD4<Float>] = []
-        lights.reserveCapacity(wanted)
-        let strideF = Float(keys.count) / Float(wanted)
-        var cursor: Float = 0
-        var produced = 0
-        while produced < wanted {
-            var pick = Int(cursor)
-            if pick >= keys.count { pick = keys.count - 1 }
-            let i = keys[pick]
+        // Plus proches d'abord, rayon borné : aucune lumière hors
+        // champ évaluée sur toute la map. Échantillon borné si le
+        // foyer est immense pour ne pas trier 4000 entrées/frame.
+        var candidates: [(Float, SIMD4<Float>)] = []
+        candidates.reserveCapacity(min(fireTimers.count, 512))
+        var seen = 0
+        for i in fireTimers.keys {
+            seen += 1
+            if fireTimers.count > 512 && seen % 8 != 0 { continue }
             let vx = i % World.width
             let tmp = i / World.width
             let vz = tmp % World.depth
             let vy = tmp / World.depth
-            lights.append(SIMD4(
-                (Float(vx) + 0.5) * World.voxelSize,
-                (Float(vy) + 0.5) * World.voxelSize,
-                (Float(vz) + 0.5) * World.voxelSize,
-                Float.random(in: 0.85...1.15)))
-            cursor += strideF
-            produced += 1
+            let pos = SIMD3((Float(vx) + 0.5) * World.voxelSize,
+                            (Float(vy) + 0.5) * World.voxelSize,
+                            (Float(vz) + 0.5) * World.voxelSize)
+            let d2 = simd_length_squared(pos - near)
+            if d2 > 12 * 12 { continue }
+            candidates.append((d2, SIMD4(pos.x, pos.y, pos.z, 1.0)))
         }
-        return lights
+        candidates.sort { $0.0 < $1.0 }
+        return candidates.prefix(limit).map { $0.1 }
     }
 
     // MARK: - Effondrement structurel localisé
@@ -1626,7 +1734,8 @@ final class World {
             }
             guard let spot = best else { continue }
             guard writeVoxel(spot.x, spot.y, spot.z,
-                             depositedMaterial(for: material))
+                             depositedMaterial(for: material),
+                             lowPriority: true)
             else { continue }
             placed += 1
             if spot.x < loX { loX = spot.x }
@@ -1681,6 +1790,12 @@ final class World {
                                       UInt8(bitPattern: r.topLocal),
                                       r.rectX0, r.rectX1,
                                       r.rectZ0, r.rectZ1])
+            if r.kind == 2 {
+                for ly in 0..<16 {
+                    bytes.append(ly < r.layerMats.count
+                                 ? r.layerMats[ly] : Mat.air)
+                }
+            }
         }
         var entries: [Int] = []
         for bi in 0..<World.brickCount
@@ -1757,19 +1872,30 @@ final class World {
             }
             var newRecipes: [BrickRecipe] = []
             for _ in 0..<recipeCount {
-                let r = BrickRecipe(
+                guard pos + 9 <= bytes.count else { return false }
+                var r = BrickRecipe(
                     kind: bytes[pos], fillMat: bytes[pos + 1],
                     surfaceMat: bytes[pos + 2],
                     overlayMat: bytes[pos + 3],
                     topLocal: Int8(bitPattern: bytes[pos + 4]),
                     rectX0: bytes[pos + 5], rectX1: bytes[pos + 6],
                     rectZ0: bytes[pos + 7], rectZ1: bytes[pos + 8])
-                guard r.kind <= 1, r.fillMat <= Mat.maxMaterial,
+                guard r.kind <= 2, r.fillMat <= Mat.maxMaterial,
                       r.surfaceMat <= Mat.maxMaterial,
-                      r.overlayMat <= Mat.maxMaterial else { return false }
-                newRecipes.append(r)
+                      r.overlayMat <= Mat.maxMaterial
+                        || r.overlayMat == 255 else { return false }
                 pos += 9
+                if r.kind == 2 {
+                    guard pos + 16 <= bytes.count else { return false }
+                    r.layerMats = Array(bytes[pos..<(pos + 16)])
+                    guard r.layerMats.allSatisfy({
+                        $0 <= Mat.maxMaterial
+                    }) else { return false }
+                    pos += 16
+                }
+                newRecipes.append(r)
             }
+            guard pos + 4 <= bytes.count else { return false }
             let entryCount = u32(pos); pos += 4
             guard entryCount <= World.brickCount else { return false }
             var parsed: [(Int, BrickRecipe?, [UInt8]?)] = []
@@ -1833,6 +1959,7 @@ final class World {
                     }
                 }
             }
+            _ = compactAllocatedBricks()
             markAllDirty()
             reconstructDoorsFromGrid(includeEstate: true, custom: [])
             return true

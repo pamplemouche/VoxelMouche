@@ -490,8 +490,11 @@ extension World {
         let fwd = SIMD3<Float>(sin(yaw), 0, -cos(yaw))
         let right = SIMD3<Float>(cos(yaw), 0, sin(yaw))
         var points: [SIMD3<Float>] = []
-        let heights: [Float] = [0.35, 0.75, 1.15,
-                                min(1.75, ext.maxY - 0.1)]
+        // Jusqu'au toit réel (van ~2,1 m) : un linteau entre
+        // 1,8 et 2,1 m ne traverse plus le toit sans obstacle.
+        var heights: [Float] = [0.35, 0.75, 1.15, 1.55, 1.95]
+            .filter { $0 < ext.maxY - 0.03 }
+        heights.append(ext.maxY - 0.08)
         // Faces avant/arrière, échantillonnées sur la largeur.
         let nx = max(2, Int((ext.maxX - ext.minX) / 0.22))
         for i in 0...nx {
@@ -658,6 +661,10 @@ extension World {
         for c in candidates {
             if spent + c.cost > Float(budget) && destroyed > 0 { break }
             setVoxel(c.x, c.y, c.z, Mat.air)
+            // Compteur honnête au plafond de briques : un voxel
+            // dont l'écriture a été refusée n'est pas compté
+            // détruit (ni gravats, ni perte de vitesse fantôme).
+            guard voxel(c.x, c.y, c.z) == Mat.air else { continue }
             destroyed += 1
             spent += c.cost
             if materials.count < 24 && destroyed % 17 == 0 {
@@ -959,9 +966,11 @@ extension World {
         if totalDestroyed <= 0 { return [] }
         let wanted = min(48, max(4, totalDestroyed / 24))
         let deposit = min(2600, Int(Float(totalDestroyed) * 0.55))
-        let perChunk = max(1, deposit / wanted)
         var chunks: [RubbleChunk] = []
         for i in 0..<wanted {
+            // Reste de division réparti, pas perdu.
+            let perChunk = max(1, deposit / wanted
+                               + (i < deposit % wanted ? 1 : 0))
             let m = materials.isEmpty ? Mat.rubble
                 : materials[i % materials.count]
             chunks.append(RubbleChunk(
@@ -1003,11 +1012,16 @@ extension World {
 
         // Direction : angle cible borné par la vitesse.
         let speedAbs = abs(v.speed)
-        let maxSteer = clampf(0.58 - speedAbs * 0.014, 0.20, 0.58)
-            * wheelFactor
+        // Braquage qui se referme avec la vitesse : à 27 m/s la
+        // sportive tourne ~1,1 rad/s, pas 2,1 (tête-à-queue en
+        // première personne). Retour au centre plus rapide.
+        let maxSteer = clampf(0.58 / (1 + speedAbs * 0.16),
+                              0.10, 0.58) * wheelFactor
         let steerTarget = clampf(input.steer, -1, 1) * maxSteer
+        let steerRate: Float =
+            abs(steerTarget) > abs(v.steerAngle) ? 7 : 11
         v.steerAngle += (steerTarget - v.steerAngle)
-            * min(1, dt * 9)
+            * min(1, dt * steerRate)
 
         // Moteur / frein / marche arrière.
         if input.throttle > 0 {
@@ -1049,7 +1063,7 @@ extension World {
 
         let velocity = v.forward * v.speed + v.right * v.lateralSpeed
         let travel = simd_length(velocity) * dt
-        let substeps = max(1, min(12, Int(ceil(travel / 0.05))))
+        let substeps = max(1, min(24, Int(ceil(travel / 0.05))))
         let subDt = dt / Float(substeps)
         var impactReported = false
 

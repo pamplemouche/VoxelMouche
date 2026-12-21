@@ -28,7 +28,15 @@ struct Uniforms {
 struct RecipeGPU {
     uint4 a; // kind, fill, surface, overlay
     uint4 b; // topLocal+1, rect x0|x1<<8, rect z0|z1<<8, -
+    uint4 c; // kind 2 : couches y0..7, 4 matériaux par uint
+    uint4 d; // kind 2 : couches y8..15
 };
+
+uint recipeLayerMaterial(RecipeGPU r, int ly) {
+    uint packed = ly < 4 ? r.c.x : ly < 8 ? r.c.y
+        : ly < 12 ? r.d.x : r.d.y;
+    return (packed >> uint((ly & 3) * 8)) & 255u;
+}
 
 struct BoxInstanceGPU {
     float4x4 model;
@@ -170,6 +178,15 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
                              float time) {
     uint m = baseMaterial(mRaw);
     float3 base = materialColor(m);
+    // LOD Phase 0 : au-delà de 30 m, motif fin sous le pixel et
+    // fog déjà présent. Une teinte moyenne stable suffit ; on ne
+    // paie ni les hash fins ni le switch complet. Le verre et
+    // l'eau gardent leur couleur de base, le fresnel du trace
+    // porte le reflet.
+    if (distMeters > 30.0) {
+        float patch = cellHash(uv * 0.08, float(m));
+        return base * (0.94 + 0.12 * patch);
+    }
     float voxelNoise = hash01(int3(floor(p)));
     float fineNoise = hash01(int3(floor(p * 3.0)));
     float microFade = 1.0 - smoothstep(9.0, 26.0, distMeters);
@@ -202,7 +219,18 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
 
     switch (m) {
         case 1u: { // grass : plaques de verts, herbe sèche, brins, fleurs
-            float patch = cellHash(uv * 0.16, 1.0);
+            // Patch interpolé bilinéairement : plus de damier
+            // franc aligné sur les cellules/briques de 1,6 m.
+            float2 patchP = uv * 0.16;
+            float2 patchI = floor(patchP);
+            float2 patchF = patchP - patchI;
+            float2 patchW = patchF * patchF * (3.0 - 2.0 * patchF);
+            float patch = mix(
+                mix(cellHash(patchI, 1.0),
+                    cellHash(patchI + float2(1.0, 0.0), 1.0), patchW.x),
+                mix(cellHash(patchI + float2(0.0, 1.0), 1.0),
+                    cellHash(patchI + float2(1.0, 1.0), 1.0), patchW.x),
+                patchW.y);
             float3 col = mix(base * 0.70, base * 1.20, patch);
             col = mix(col, float3(0.55, 0.62, 0.22),
                       smoothstep(0.62, 0.92, stain) * 0.38);
@@ -327,10 +355,11 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
             float2 pd = min(pane, 1.0 - pane);
             float frame = 1.0 - smoothstep(0.01, 0.03,
                                            min(pd.x, pd.y));
+            float glassFade = patFade * derivFade;
             float3 col = base * (0.90 + 0.20 * stain)
-                       + float3(0.38) * streak
-                       + float3(0.16) * streak2;
-            return col * (1.0 - 0.18 * frame * jointAmt);
+                       + float3(0.38) * streak * glassFade
+                       + float3(0.16) * streak2 * glassFade;
+            return col * (1.0 - 0.18 * frame * jointAmt * glassFade);
         }
         case 9u: { // roof : tuiles courbes, lèvre d'ombre, mousse
             float ry = uv.y * 0.85;
@@ -730,7 +759,7 @@ float3 sunLightColor(constant Uniforms &u) {
     float3 sun = float3(1.08, 0.96, 0.79) * 1.22 * sunAmount(daylight);
     sun = mix(sun, sun * float3(1.10, 0.76, 0.55),
               duskAmount(daylight) * 0.80);
-    float3 moon = float3(0.52, 0.63, 0.86) * 0.42 * nightAmount(daylight);
+    float3 moon = float3(0.52, 0.63, 0.86) * 0.58 * nightAmount(daylight);
     return sun + moon;
 }
 
@@ -743,7 +772,7 @@ float3 ambientLight(float3 n, constant Uniforms &u) {
     float hemi = n.y * 0.5 + 0.5;
     float3 skyDay   = float3(0.34, 0.47, 0.66);
     float3 skyDusk  = float3(0.42, 0.42, 0.46);
-    float3 skyNight = float3(0.17, 0.21, 0.31);
+    float3 skyNight = float3(0.23, 0.29, 0.42);
     float3 skyAmb = mix(skyNight, skyDay, dayAmount(daylight));
     skyAmb = mix(skyAmb, skyDusk, duskAmount(daylight) * 0.6);
     // Rebond du sol chaud (terre, pavés, bois de quai au soleil) :
@@ -755,7 +784,7 @@ float3 ambientLight(float3 n, constant Uniforms &u) {
     float level = mix(0.42, 1.0, smoothstep(0.0, 0.85, daylight));
     // Plancher de lisibilité nocturne : un intérieur sans feu reste
     // déchiffrable (formes, entrées) sans cesser d'être la nuit.
-    amb += float3(0.030, 0.034, 0.042) * nightAmount(daylight);
+    amb += float3(0.055, 0.065, 0.085) * nightAmount(daylight);
     return amb * level;
 }
 
@@ -1051,6 +1080,7 @@ uint voxelMaterial(texture3d<uint, access::read> atlas,
     if (code >= 8192u) {
         RecipeGPU r = recipes[code - 8192u];
         if (r.a.x == 0u) return r.a.y;
+        if (r.a.x == 2u) return recipeLayerMaterial(r, local.y);
         int top = int(r.b.x) - 1;
         if (local.y > top) return 0u;
         if (local.y < top) return r.a.y;
@@ -1059,17 +1089,18 @@ uint voxelMaterial(texture3d<uint, access::read> atlas,
             && local.x <= int((r.b.y >> 8) & 255u)
             && local.z >= int(r.b.z & 255u)
             && local.z <= int((r.b.z >> 8) & 255u)) {
-            return r.a.w;
+            // 255 = overlay d'air (ouverture de bassin dans la
+            // couche de surface sentinelle).
+            return r.a.w == 255u ? 0u : r.a.w;
         }
         return r.a.z;
     }
     uint slot = code - 1u;
-    uint tilesX = uint(u.atlasDims.x);
-    uint tilesZ = uint(u.atlasDims.y);
-    uint layer = slot / (tilesX * tilesZ);
-    uint inLayer = slot % (tilesX * tilesZ);
-    uint tileX = inLayer % tilesX;
-    uint tileZ = inLayer / tilesX;
+    // Atlas 32 x 16 tuiles : décalages, aucune division/modulo.
+    uint layer = slot >> 9;
+    uint inLayer = slot & 511u;
+    uint tileX = inLayer & 31u;
+    uint tileZ = inLayer >> 5;
     return atlas.read(uint3(tileX * 16u + uint(local.x),
                             tileZ * 16u + uint(local.z),
                             layer * 16u + uint(local.y))).x;
@@ -1160,13 +1191,14 @@ bool brickEmpty(texture3d<uint, access::read> indexTex, int3 voxel) {
 // Avance l'état DDA jusqu'à la sortie d'un bloc vide aligné
 // [blockMin, blockMin + blockSize). Recalcule voxel, t, normale et
 // tMax depuis ro/rd : pas de dérive accumulée d'un saut à l'autre.
-void skipEmptyBlock(float3 ro, float3 rd, int3 blockMin, int blockSize,
-                    thread int3 &voxel, thread float3 &tMax,
-                    float3 tDelta, thread float &t,
-                    thread float3 &normal) {
+void skipBox(float3 ro, float3 rd, int3 blockMin, int3 blockMax,
+             thread int3 &voxel, thread float3 &tMax,
+             float3 tDelta, thread float &t,
+             thread float3 &normal) {
     float3 bMin = float3(float(blockMin.x), float(blockMin.y),
                          float(blockMin.z));
-    float3 bMax = bMin + float(blockSize);
+    float3 bMax = float3(float(blockMax.x), float(blockMax.y),
+                         float(blockMax.z));
     float3 tExitAxis = float3(
         rd.x > 0.0 ? (bMax.x - ro.x) * tDelta.x
             : (rd.x < 0.0 ? (ro.x - bMin.x) * tDelta.x : 1.0e30f),
@@ -1201,15 +1233,15 @@ void skipEmptyBlock(float3 ro, float3 rd, int3 blockMin, int blockSize,
     // hors du bloc sur un axe non-sortie (rayon rasant un plan) :
     // on le ramène dans l'emprise du bloc avant de forcer l'axe de
     // sortie, sinon le saut suivant peut repartir en arrière.
-    voxel = clamp(voxel, blockMin, blockMin + blockSize - 1);
+    voxel = clamp(voxel, blockMin, blockMax - 1);
     if (tExitAxis.x <= tExitAxis.y && tExitAxis.x <= tExitAxis.z) {
-        voxel.x = rd.x > 0.0 ? blockMin.x + blockSize : blockMin.x - 1;
+        voxel.x = rd.x > 0.0 ? blockMax.x : blockMin.x - 1;
         normal = float3(rd.x > 0.0 ? -1.0 : 1.0, 0.0, 0.0);
     } else if (tExitAxis.y <= tExitAxis.z) {
-        voxel.y = rd.y > 0.0 ? blockMin.y + blockSize : blockMin.y - 1;
+        voxel.y = rd.y > 0.0 ? blockMax.y : blockMin.y - 1;
         normal = float3(0.0, rd.y > 0.0 ? -1.0 : 1.0, 0.0);
     } else {
-        voxel.z = rd.z > 0.0 ? blockMin.z + blockSize : blockMin.z - 1;
+        voxel.z = rd.z > 0.0 ? blockMax.z : blockMin.z - 1;
         normal = float3(0.0, 0.0, rd.z > 0.0 ? -1.0 : 1.0);
     }
     t = tExit;
@@ -1223,6 +1255,14 @@ void skipEmptyBlock(float3 ro, float3 rd, int3 blockMin, int blockSize,
         rd.z == 0.0 ? 1.0e30f
             : ((rd.z > 0.0 ? (float(voxel.z) + 1.0 - ro.z)
                            : (ro.z - float(voxel.z))) * tDelta.z));
+}
+
+void skipEmptyBlock(float3 ro, float3 rd, int3 blockMin, int blockSize,
+                    thread int3 &voxel, thread float3 &tMax,
+                    float3 tDelta, thread float &t,
+                    thread float3 &normal) {
+    skipBox(ro, rd, blockMin, blockMin + blockSize, voxel, tMax,
+            tDelta, t, normal);
 }
 
 TraceResult traceVoxels(texture3d<uint, access::read> atlas,
@@ -1333,6 +1373,17 @@ TraceResult traceVoxels(texture3d<uint, access::read> atlas,
                                : (ro.z - float(voxel.z))) * tDelta.z));
     }
 
+    // Cache de brique Phase 0 : une seule lecture d'index par
+    // brique traversée, recette/tuile atlas décodées une fois.
+    int3 cachedBrick = int3(-1000000, -1000000, -1000000);
+    uint cachedCode = 0u;
+    RecipeGPU cachedRecipe;
+    cachedRecipe.a = uint4(0u);
+    cachedRecipe.b = uint4(0u);
+    cachedRecipe.c = uint4(0u);
+    cachedRecipe.d = uint4(0u);
+    uint3 cachedTile = uint3(0u);
+
     for (int i = 0; i < 1600; i++) {
         if (i >= maxSteps) break;
         if (t > limit) break;
@@ -1340,19 +1391,136 @@ TraceResult traceVoxels(texture3d<uint, access::read> atlas,
         bool inside = voxel.x >= 0 && voxel.x < dims.x
                    && voxel.y >= 0 && voxel.y < dims.y
                    && voxel.z >= 0 && voxel.z < dims.z;
+        bool skipAfter = false;
+        int3 skipMin = int3(0);
+        int3 skipMax = int3(0);
         if (inside) {
-            // Brique vide (1,6 m) sautée d'un coup ; sentinelle et
-            // allouée marchées voxel par voxel.
-            if (brickEmpty(indexTex, voxel)) {
-                int3 blockMin = int3((voxel.x >> 4) << 4,
-                                     (voxel.y >> 4) << 4,
-                                     (voxel.z >> 4) << 4);
+            int3 brick = int3(voxel.x >> 4, voxel.y >> 4, voxel.z >> 4);
+            if (brick.x != cachedBrick.x || brick.y != cachedBrick.y
+                || brick.z != cachedBrick.z) {
+                cachedBrick = brick;
+                cachedCode = indexTex.read(
+                    uint3(uint(brick.x), uint(brick.z),
+                          uint(brick.y))).x;
+                if (cachedCode >= 8192u) {
+                    cachedRecipe = recipes[cachedCode - 8192u];
+                } else if (cachedCode != 0u) {
+                    uint slot = cachedCode - 1u;
+                    cachedTile = uint3((slot & 31u) * 16u,
+                                       ((slot >> 5) & 15u) * 16u,
+                                       (slot >> 9) * 16u);
+                }
+            }
+            int3 blockMin = brick * 16;
+            int3 blockMax = blockMin + 16;
+            int3 local = voxel - blockMin;
+            if (cachedCode == 0u) {
                 skipEmptyBlock(ro, rd, blockMin, 16, voxel, tMax,
                                tDelta, t, normal);
                 prevMat = 0u;
                 continue;
             }
-            uint m = voxelMaterial(atlas, indexTex, recipes, u, voxel);
+            uint m = 0u;
+            if (cachedCode >= 8192u) {
+                RecipeGPU r = cachedRecipe;
+                if (r.a.x == 0u) {
+                    // Uniforme : hit/layer immédiat, puis saut de
+                    // toute la brique si transparent/feu.
+                    m = r.a.y;
+                    if (m == 0u) {
+                        skipEmptyBlock(ro, rd, blockMin, 16, voxel,
+                                       tMax, tDelta, t, normal);
+                        prevMat = 0u;
+                        continue;
+                    }
+                    skipAfter = true;
+                    skipMin = blockMin;
+                    skipMax = blockMax;
+                } else if (r.a.x == 1u) {
+                    int top = int(r.b.x) - 1;
+                    if (local.y > top) {
+                        // Air au-dessus des strates : saut O(1) de
+                        // la boîte d'air, sortie horizontale ou
+                        // descente sur le plan de surface. C'est
+                        // le rayon rasant sol qui coûtait 200-500
+                        // pas voxel par voxel.
+                        int3 airMin = int3(blockMin.x,
+                                           blockMin.y + top + 1,
+                                           blockMin.z);
+                        skipBox(ro, rd, airMin, blockMax, voxel, tMax,
+                                tDelta, t, normal);
+                        prevMat = 0u;
+                        continue;
+                    } else if (local.y < top) {
+                        m = r.a.y;
+                        if (m == 0u) {
+                            int3 fillMax = int3(blockMax.x,
+                                                blockMin.y + top,
+                                                blockMax.z);
+                            skipBox(ro, rd, blockMin, fillMax, voxel,
+                                    tMax, tDelta, t, normal);
+                            prevMat = 0u;
+                            continue;
+                        }
+                        skipAfter = true;
+                        skipMin = blockMin;
+                        skipMax = int3(blockMax.x, blockMin.y + top,
+                                       blockMax.z);
+                    } else {
+                        bool inRect = r.a.w != 0u
+                            && local.x >= int(r.b.y & 255u)
+                            && local.x <= int((r.b.y >> 8) & 255u)
+                            && local.z >= int(r.b.z & 255u)
+                            && local.z <= int((r.b.z >> 8) & 255u);
+                        m = inRect
+                            ? (r.a.w == 255u ? 0u : r.a.w) : r.a.z;
+                        if (m == 0u && inRect) {
+                            // Ouverture d'air rectangulaire dans
+                            // la couche de surface (bassin).
+                            int3 rectMin = int3(
+                                blockMin.x + int(r.b.y & 255u),
+                                voxel.y,
+                                blockMin.z + int(r.b.z & 255u));
+                            int3 rectMax = int3(
+                                blockMin.x + int((r.b.y >> 8) & 255u) + 1,
+                                voxel.y + 1,
+                                blockMin.z + int((r.b.z >> 8) & 255u) + 1);
+                            skipBox(ro, rd, rectMin, rectMax, voxel,
+                                    tMax, tDelta, t, normal);
+                            prevMat = 0u;
+                            continue;
+                        }
+                        // Surface homogène sans overlay : après
+                        // hit/layer, sauter la couche entière.
+                        if (r.a.w == 0u) {
+                            skipAfter = true;
+                            skipMin = int3(blockMin.x, voxel.y,
+                                           blockMin.z);
+                            skipMax = int3(blockMax.x, voxel.y + 1,
+                                           blockMax.z);
+                        }
+                    }
+                } else if (r.a.x == 2u) {
+                    // Couches généralisées : matériau de la couche,
+                    // saut de la couche entière après traitement.
+                    m = recipeLayerMaterial(r, local.y);
+                    skipAfter = true;
+                    skipMin = int3(blockMin.x, voxel.y, blockMin.z);
+                    skipMax = int3(blockMax.x, voxel.y + 1, blockMax.z);
+                    if (m == 0u) {
+                        skipBox(ro, rd, skipMin, skipMax, voxel, tMax,
+                                tDelta, t, normal);
+                        prevMat = 0u;
+                        continue;
+                    }
+                } else {
+                    m = voxelMaterial(atlas, indexTex, recipes, u, voxel);
+                }
+            } else {
+                m = atlas.read(uint3(cachedTile.x + uint(local.x),
+                                     cachedTile.y + uint(local.z),
+                                     cachedTile.z + uint(local.y))).x;
+            }
             if (m != 0u) {
                 bool isGlassOrWater = (baseMaterial(m) == 8u || m == 14u);
                 if (shadowMode) {
@@ -1425,6 +1593,15 @@ TraceResult traceVoxels(texture3d<uint, access::read> atlas,
                     res.dist = t;
                     return res;
                 }
+            }
+            if (skipAfter) {
+                // Matériau homogène déjà traité (hit opaque serait
+                // sorti, transparent/feu accumulé une fois) :
+                // sortir de la zone d'un coup.
+                skipBox(ro, rd, skipMin, skipMax, voxel, tMax,
+                        tDelta, t, normal);
+                prevMat = m;
+                continue;
             }
             prevMat = m;
         } else {
@@ -1582,7 +1759,10 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
         } else {
             // Occlusion ambiante voxel (angles, plinthes, dessous
             // de toit) : elle creuse le plan sans texture.
-            float ao = voxelAO(atlas, indexTex, recipes, hit.voxel, n, hitPosVox, u);
+            // LOD 28 m : AO et ombre secondaires coupées, fog prend le relais.
+            float ao = distMeters < 28.0
+                ? voxelAO(atlas, indexTex, recipes, hit.voxel, n, hitPosVox, u)
+                : 1.0;
 
             // Diffuse enveloppée : le terminateur soleil/ombre
             // n'est pas un trait de scie, mais le contraste du
@@ -1601,7 +1781,7 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
             // l'assombrissement s'éteint avant la limite de
             // distance pour ne jamais montrer de coupure.
             float shadow = 1.0;
-            if (ndotl > 0.0 && directAmount > 0.02) {
+            if (ndotl > 0.0 && directAmount > 0.02 && distMeters < 28.0) {
                 float3 shadowRo = hitPosVox + n * 0.6 + sunDir * 0.1;
                 TraceResult occ = traceVoxels(atlas, indexTex, recipes,
                                               shadowRo, sunDir,
@@ -1650,7 +1830,8 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
             float fireRadius = 6.0 + 3.0 * nightAmount(daylight)
                              + 1.0 * duskAmount(daylight);
             float fireGain = mix(1.35, 2.1, nightAmount(daylight));
-            int lightCount = int(u.misc.x + 0.5);
+            int lightCount = min(int(u.misc.x + 0.5),
+                                 u.misc.w < 0.5 ? 4 : 8);
             for (int i = 0; i < 8; i++) {
                 if (i >= lightCount) break;
                 float4 light = fireLights[i];
@@ -1955,7 +2136,7 @@ vertex ParticleVarying particleVertex(uint vid [[vertex_id]],
     // centaines de quads plein écran.
     float camDist = max(length(p.posSize.xyz - u.cameraPosTime.xyz),
                         0.001);
-    float maxHalf = 0.125 * camDist * u.camRightTan.w;
+    float maxHalf = 0.06 * camDist * u.camRightTan.w; // diamètre <= 12 % écran
     float halfSize = min(p.posSize.w * 0.5, maxHalf);
     float proximityFade = smoothstep(0.12, 0.60, camDist);
     float3 world = p.posSize.xyz

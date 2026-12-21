@@ -454,12 +454,54 @@ extension World {
 
     /// Marque détruites les portes dont le battant a été emporté
     /// (masse, explosif, feu, effondrement). Les restes restent.
+    /// Phase 0 : si l'encadrement porteur (montant côté charnière
+    /// + linteau) a disparu, le battant ne flotte plus : il tombe
+    /// en gravats au seuil et la porte passe détruite.
     func refreshDoorIntegrity() {
         for i in doors.indices {
             let door = doors[i]
             guard door.state == .closed || door.state == .open
             else { continue }
             if doorIntegrity(door) < World.doorIntegrityThreshold {
+                doors[i].state = .destroyed
+                doors[i].animCells = []
+                continue
+            }
+            // Échantillon d'appui : 3 points du montant charnière,
+            // 3 points du linteau. Moins de 2 appuis solides sur 6
+            // = encadrement emporté.
+            let jambSpan = door.hingeAtStart ? door.span0 - 1
+                                             : door.span1 + 1
+            let thick = (door.wall0 + door.wall1) / 2
+            var supports = 0
+            for v in [2, door.height / 2, door.height - 3] {
+                let y = door.baseY + v
+                let m = door.axis == .x
+                    ? voxel(jambSpan, y, thick)
+                    : voxel(thick, y, jambSpan)
+                if Mat.isSolid(m) { supports += 1 }
+            }
+            for span in [door.span0, (door.span0 + door.span1) / 2,
+                         door.span1] {
+                let y = door.baseY + door.height
+                let m = door.axis == .x
+                    ? voxel(span, y, thick)
+                    : voxel(thick, y, span)
+                if Mat.isSolid(m) { supports += 1 }
+            }
+            if supports < 2 {
+                let captured = captureDoorLeaf(
+                    door, open: door.state == .open)
+                if !captured.isEmpty {
+                    let c = door.centerMeters
+                    depositRubble(
+                        center: SIMD3<Int>(
+                            Int(c.x / World.voxelSize),
+                            door.baseY,
+                            Int(c.z / World.voxelSize)),
+                        material: Mat.wood,
+                        count: min(240, captured.count))
+                }
                 doors[i].state = .destroyed
                 doors[i].animCells = []
             }
@@ -542,12 +584,13 @@ extension World {
         for cell in destCells {
             let c = doorCellCoord(door, cell, open: opening)
             let m = voxel(c.0, c.1, c.2)
-            if m == Mat.air || m == Mat.water
-                || m == cell.material {
+            // Même matériau ne compte pas libre : la cellule ne
+            // serait pas écrasée et le battant perdrait des voxels.
+            if m == Mat.air || m == Mat.water {
                 free += 1
             }
         }
-        if Float(free) / Float(max(1, destCells.count)) < 0.65 {
+        if Float(free) / Float(max(1, destCells.count)) < 0.85 {
             return .blocked
         }
         let captured = captureDoorLeaf(door, open: !opening)
