@@ -246,14 +246,31 @@ extension World {
             }
             guard let local = vehicles[i].cachedBoxes else { continue }
             let v = vehicles[i]
+            // Assiette réelle : la carrosserie suit pente et roulis
+            // échantillonnés aux roues, elle ne flotte plus à plat
+            // au-dessus d'un sol incliné. pitch < 0 = avant haut,
+            // roll > 0 = côté gauche haut.
+            let pitchAngle = -v.pitch
+            var rightAxis = v.right * cos(v.roll)
+                - SIMD3(0, sin(v.roll), 0)
+            var forwardAxis = v.forward * cos(pitchAngle)
+                + SIMD3(0, sin(pitchAngle), 0)
+            rightAxis = simd_normalize(rightAxis)
+            forwardAxis = simd_normalize(
+                forwardAxis
+                    - rightAxis * simd_dot(forwardAxis, rightAxis))
+            let upAxis = simd_normalize(
+                simd_cross(rightAxis, forwardAxis))
             var basis = matrix_identity_float3x3
-            basis.columns.0 = v.right
-            basis.columns.1 = SIMD3(0, 1, 0)
-            basis.columns.2 = v.forward * -1
+            basis.columns.0 = rightAxis
+            basis.columns.1 = upAxis
+            basis.columns.2 = forwardAxis * -1
             for box in local {
-                // Centre local (droite, haut, avant) -> monde.
-                let center = v.pos + v.right * box.center.x
-                    + SIMD3(0, box.center.y, 0) + v.forward * box.center.z
+                // Centre local (droite, haut, avant) -> monde, dans
+                // le même repère incliné que les boîtes : un seul
+                // objet rigide attaché au véhicule.
+                let center = v.pos + rightAxis * box.center.x
+                    + upAxis * box.center.y + forwardAxis * box.center.z
                 boxes.append(BoxInstance(
                     center: center, size: box.size, basis: basis,
                     color: box.color, emissive: box.emissive,
@@ -334,13 +351,27 @@ extension World {
 
     /// Hauteur du dessus solide d'une colonne, en cherchant depuis
     /// `fromY` vers le bas. Nil si rien (mer ouverte / vide).
+    /// Seul un vrai dessus compte : voxel solide avec de l'air
+    /// au-dessus. Un échantillon de roue entré dans un mur ne doit
+    /// jamais lire l'intérieur du mur comme un sol de plus en plus
+    /// haut — c'est ce qui faisait grimper puis voler le véhicule
+    /// capot collé au mur en marche arrière.
     func groundHeightAt(x: Float, z: Float, fromY: Float) -> Float? {
         let vx = Int(floor(x / World.voxelSize))
         let vz = Int(floor(z / World.voxelSize))
         var vy = min(World.height - 1, Int(floor(fromY / World.voxelSize)))
         while vy >= 0 {
             let m = voxel(vx, vy, vz)
-            if Mat.isSolid(m) { return Float(vy + 1) * World.voxelSize }
+            if Mat.isSolid(m) {
+                let above = vy + 1 < World.height
+                    ? voxel(vx, vy + 1, vz) : Mat.air
+                if !Mat.isSolid(above) {
+                    return Float(vy + 1) * World.voxelSize
+                }
+                // Intérieur d'un mur/colonne pleine : pas un sol.
+                // On continue vers le bas ; si toute la colonne est
+                // pleine, nil et l'appelant garde la hauteur courante.
+            }
             vy -= 1
         }
         return nil
@@ -433,7 +464,10 @@ extension World {
     /// de matériaux pour les gravats/particules.
     private func destroyWorldInVehicleBox(_ v: VehicleState,
                                           pos: SIMD3<Float>, yaw: Float,
-                                          budget: Int, maxHardness: Int)
+                                          budget: Int, maxHardness: Int,
+                                          impactDir: SIMD3<Float>,
+                                          impactPoint: SIMD3<Float>,
+                                          obstacleMaterial: UInt8)
         -> (destroyed: Int, materials: [UInt8]) {
         if budget <= 0 { return (0, []) }
         let ext = v.solidExtents()
@@ -455,15 +489,37 @@ extension World {
         let y1 = min(World.height - 1,
                      Int(floor((pos.y + ext.maxY) / World.voxelSize)))
         if x0 > x1 || z0 > z1 || y0 > y1 { return (0, []) }
-        // Candidats triés du plus bas au plus haut : la brèche
-        // s'ouvre d'abord à hauteur de carrosserie.
-        var candidates: [(Int, Int, Int, UInt8)] = []
+        // Candidats : tout voxel dont la boîte touche l'OBB du
+        // véhicule (centre élargi d'un demi-voxel), pas seulement
+        // les centres déjà dedans — à faible pénétration, le verre
+        // touché doit compter. Tri par couche depuis la face
+        // d'impact puis distance au point d'impact : le budget
+        // ouvre une brèche là où le véhicule fonce, au lieu d'être
+        // mangé par la rangée du bas sur toute la largeur.
+        // Coût pondéré par matériau : le verre casse pour presque
+        // rien, la brique coûte 1 (seuils validés inchangés), le
+        // béton coûte plus cher.
+        struct Candidate {
+            var x: Int, y: Int, z: Int
+            var material: UInt8
+            var layer: Float
+            var radial: Float
+            var cost: Float
+        }
+        var candidates: [Candidate] = []
+        let expand: Float = 0.08
         for y in y0...y1 {
             for z in z0...z1 {
                 for x in x0...x1 {
                     let m = voxel(x, y, z)
                     if !Mat.isSolid(m) { continue }
-                    if Mat.hardness(m) > maxHardness { continue }
+                    // Impact sur vitrage : le cadre de la baie
+                    // éclate avec le verre, sinon un van large
+                    // resterait bloqué par un montant à 2 m/s.
+                    let shatterFrame = obstacleMaterial == Mat.glass
+                        && m == Mat.woodDark
+                    if Mat.hardness(m) > maxHardness
+                        && !shatterFrame { continue }
                     let center = SIMD3<Float>(
                         (Float(x) + 0.5) * World.voxelSize,
                         (Float(y) + 0.5) * World.voxelSize,
@@ -471,21 +527,36 @@ extension World {
                     let d = center - pos
                     let lx = simd_dot(d, right)
                     let lz = simd_dot(d, fwd)
-                    if lx >= ext.minX && lx <= ext.maxX
-                        && lz >= ext.minZ && lz <= ext.maxZ {
-                        candidates.append((x, y, z, m))
+                    if lx >= ext.minX - expand && lx <= ext.maxX + expand
+                        && lz >= ext.minZ - expand
+                        && lz <= ext.maxZ + expand {
+                        let toImpact = center - impactPoint
+                        candidates.append(Candidate(
+                            x: x, y: y, z: z, material: m,
+                            layer: simd_dot(toImpact, impactDir),
+                            radial: simd_length(toImpact),
+                            cost: shatterFrame ? 0.15
+                                : World.vehicleImpactCost(m)))
                     }
                 }
             }
         }
+        candidates.sort {
+            if abs($0.layer - $1.layer) > 0.051 {
+                return $0.layer < $1.layer
+            }
+            return $0.radial < $1.radial
+        }
         var destroyed = 0
+        var spent: Float = 0
         var materials: [UInt8] = []
         for c in candidates {
-            if destroyed >= budget { break }
-            setVoxel(c.0, c.1, c.2, Mat.air)
+            if spent + c.cost > Float(budget) && destroyed > 0 { break }
+            setVoxel(c.x, c.y, c.z, Mat.air)
             destroyed += 1
+            spent += c.cost
             if materials.count < 24 && destroyed % 17 == 0 {
-                materials.append(c.3)
+                materials.append(c.material)
             }
         }
         return (destroyed, materials)
@@ -730,6 +801,30 @@ extension World {
     static func vehicleImpactBudget(mass: Float, speed: Float) -> Int {
         Int(mass * speed * speed * 6)
     }
+    /// Coût d'un voxel dans le budget d'impact. Le verre et les
+    /// matériaux fragiles cassent dès faible vitesse ; la brique
+    /// reste à 1 pour garder les seuils validés (2 m/s ne perce
+    /// pas, 7 entame, 12 brèche) ; le béton coûte plus cher.
+    static func vehicleImpactCost(_ m: UInt8) -> Float {
+        if Mat.originalMaterial(for: m) == Mat.glass { return 0.03 }
+        switch m {
+        case Mat.glass:
+            return 0.03
+        case Mat.leaves, Mat.hedge, Mat.carpet, Mat.fabric, Mat.books:
+            return 0.15
+        case Mat.grass, Mat.dirt, Mat.sand, Mat.rubble, Mat.ash:
+            return 0.25
+        default:
+            switch Mat.hardness(m) {
+            case 0: return 0.05
+            case 1: return 0.35
+            case 2: return 0.6
+            case 3: return 1.0
+            case 4: return 1.7
+            default: return 999
+            }
+        }
+    }
     static func vehicleMaxHardness(speed: Float) -> Int {
         if speed < 3.5 { return 1 }
         if speed < 6.5 { return 2 }
@@ -869,13 +964,67 @@ extension World {
                 v.yaw = newYaw
                 continue
             }
-            // Impact.
-            let impactSpeed = max(abs(v.speed), abs(v.lateralSpeed))
-            let face: Int
-            if abs(v.lateralSpeed) > abs(v.speed) * 0.8 {
-                face = v.lateralSpeed > 0 ? 3 : 2
+            // Contact : la face touchée vient du point d'obstacle
+            // réel dans le repère du véhicule, jamais du signe de
+            // la vitesse. Capot collé au mur + marche arrière :
+            // l'obstacle est devant, la vitesse s'en éloigne, ce
+            // n'est pas un impact et on dégage simplement. L'ancien
+            // code déduisait face arrière du signe négatif, repoussait
+            // le véhicule DANS le mur à chaque frame, puis
+            // l'échantillon de sol dans le mur le faisait grimper.
+            let fwdNew = SIMD3<Float>(sin(newYaw), 0, -cos(newYaw))
+            let rightNew = SIMD3<Float>(cos(newYaw), 0, sin(newYaw))
+            let extNow = v.solidExtents()
+            let contactPoint: SIMD3<Float>
+            if let obstacle = obstacle {
+                contactPoint = obstacle.point
+            } else if let otherIndex = otherIndex {
+                contactPoint = vehicles[otherIndex].pos
+                    + SIMD3(0, 0.8, 0)
             } else {
-                face = v.speed >= 0 ? 0 : 1
+                contactPoint = newPos + SIMD3(0, 0.8, 0)
+            }
+            let localContact = SIMD3(
+                simd_dot(contactPoint - newPos, rightNew), 0,
+                simd_dot(contactPoint - newPos, fwdNew))
+            let ratioX = localContact.x >= 0
+                ? localContact.x / max(0.2, extNow.maxX)
+                : localContact.x / max(0.2, -extNow.minX)
+            let ratioZ = localContact.z >= 0
+                ? localContact.z / max(0.2, extNow.maxZ)
+                : localContact.z / max(0.2, -extNow.minZ)
+            let face: Int
+            let normal: SIMD3<Float>  // s'éloigne de l'obstacle
+            if abs(ratioZ) >= abs(ratioX) {
+                face = ratioZ >= 0 ? 0 : 1
+                normal = ratioZ >= 0 ? fwdNew * -1 : fwdNew
+            } else {
+                face = ratioX >= 0 ? 3 : 2
+                normal = ratioX >= 0 ? rightNew * -1 : rightNew
+            }
+            // Vitesse réellement dirigée vers l'obstacle.
+            let impactSpeed = max(0, -simd_dot(vel, normal))
+            if impactSpeed < 0.35 {
+                // On s'éloigne ou on glisse le long du contact :
+                // translation acceptée si elle dégage, sinon on
+                // garde la position sans annuler la marche arrière
+                // ni pousser dans le mur. Le cap qui balaye un coin
+                // dans le mur est simplement refusé ce sous-pas.
+                let clearPos = vehicleObstacle(v, pos: newPos,
+                                               yaw: v.yaw) == nil
+                    && vehicleOverlapsOther(index, pos: newPos,
+                                            yaw: v.yaw) == nil
+                // Même encore en pénétration résiduelle, un pas qui
+                // s'éloigne de l'obstacle est toujours accepté :
+                // le dégagement se fait en quelques sous-pas, sans
+                // rester coincé ni être repoussé dans le mur.
+                let movingAway = simd_dot(newPos - v.pos, normal) > 0
+                if clearPos || movingAway {
+                    v.pos = newPos
+                    if clearPos { v.yaw = newYaw }
+                    continue
+                }
+                break
             }
             var destroyedWorld = 0
             var materials: [UInt8] = []
@@ -888,7 +1037,10 @@ extension World {
                 vehicles[index] = v
                 let result = destroyWorldInVehicleBox(
                     v, pos: newPos, yaw: newYaw,
-                    budget: budget, maxHardness: maxHard)
+                    budget: budget, maxHardness: maxHard,
+                    impactDir: normal * -1,
+                    impactPoint: contactPoint,
+                    obstacleMaterial: obstacle.material)
                 destroyedWorld = result.destroyed
                 materials.append(contentsOf: result.materials)
                 v = vehicles[index]
@@ -937,17 +1089,45 @@ extension World {
                 != nil || vehicleOverlapsOther(index, pos: newPos,
                                                yaw: newYaw) != nil
             if stillBlocked {
-                v.speed = impactSpeed > 9 ? -v.speed * 0.08 : 0
-                v.lateralSpeed = 0
-                // Petit recul pour ne pas rester encastré.
-                v.pos -= v.forward * 0.06 * (face == 0 ? 1 : -1)
+                // Dépenetration horizontale le long de la normale
+                // d'éloignement, bornée, sans aucune composante
+                // verticale. Puis on annule uniquement la vitesse
+                // dirigée vers l'obstacle : la marche arrière qui
+                // dégage un capot collé reste intacte.
+                var probe = v.pos
+                for _ in 0..<5 {
+                    if vehicleObstacle(v, pos: probe, yaw: v.yaw) == nil
+                        && vehicleOverlapsOther(index, pos: probe,
+                                                yaw: v.yaw) == nil {
+                        break
+                    }
+                    probe += normal * 0.03
+                }
+                v.pos = probe
+                let velNow = v.forward * v.speed
+                    + v.right * v.lateralSpeed
+                let intoWall = simd_dot(velNow, normal)
+                var corrected = velNow
+                if intoWall < 0 {
+                    corrected -= normal * intoWall
+                    if impactSpeed > 9 {
+                        corrected += normal * impactSpeed * 0.08
+                    }
+                }
+                v.speed = simd_dot(corrected, v.forward)
+                v.lateralSpeed = simd_dot(corrected, v.right)
+                v.velY = min(v.velY, 0)
                 break
             } else {
-                let cost = clampf(
-                    Float(destroyedWorld)
-                        / Float(max(1, World.vehicleImpactBudget(
-                            mass: v.mass, speed: impactSpeed))),
-                    0.15, 0.85)
+                // Perte de vitesse selon la dureté traversée : le
+                // verre éclate sans presque ralentir, la brique
+                // consomme l'énergie du budget.
+                let cost: Float = hardness <= 1 ? 0.12
+                    : clampf(
+                        Float(destroyedWorld)
+                            / Float(max(1, World.vehicleImpactBudget(
+                                mass: v.mass, speed: impactSpeed))),
+                        0.15, 0.85)
                 v.speed *= (1 - cost)
                 v.pos = newPos
                 v.yaw = newYaw
@@ -975,9 +1155,17 @@ extension World {
                            ?? v.pos.y)
         }
         let targetY = grounds.reduce(0, +) / 4
-        if targetY >= v.pos.y - 0.45 {
-            // Posé ou montée de pente/marche : suit le sol, lissé.
-            v.pos.y += (targetY - v.pos.y) * min(1, dt * 14)
+        if targetY > v.pos.y + 0.50 {
+            // Dessus trop haut pour être une pente/marche franchie
+            // par les roues : contact vertical parasite (mur,
+            // colonne). On ne grimpe jamais dessus, hauteur et
+            // vitesse verticale restent au sol.
+            v.velY = min(v.velY, 0)
+        } else if targetY >= v.pos.y - 0.45 {
+            // Posé ou montée de pente/marche : suit le sol, lissé,
+            // montée bornée par frame.
+            let rise = (targetY - v.pos.y) * min(1, dt * 14)
+            v.pos.y += min(rise, 0.12)
             v.velY = 0
         } else {
             // Chute (bord de toit, trou) : gravité, atterrissage dur
@@ -1002,11 +1190,16 @@ extension World {
             }
         }
         if v.pos.y < 0.55 { v.pos.y = 0.55; v.velY = 0 }
-        // Assiette visuelle depuis les hauteurs de roues.
-        let frontY = (grounds[0] + grounds[1]) / 2
-        let backY = (grounds[2] + grounds[3]) / 2
-        let leftY = (grounds[0] + grounds[2]) / 2
-        let rightY = (grounds[1] + grounds[3]) / 2
+        // Assiette visuelle depuis les hauteurs de roues, bornées
+        // autour de la hauteur courante : un échantillon parasite
+        // ne cabre jamais le véhicule.
+        let attitudeGrounds = grounds.map {
+            clampf($0, v.pos.y - 0.6, v.pos.y + 0.6)
+        }
+        let frontY = (attitudeGrounds[0] + attitudeGrounds[1]) / 2
+        let backY = (attitudeGrounds[2] + attitudeGrounds[3]) / 2
+        let leftY = (attitudeGrounds[0] + attitudeGrounds[2]) / 2
+        let rightY = (attitudeGrounds[1] + attitudeGrounds[3]) / 2
         v.pitch = clampf(atan2(backY - frontY, max(1, v.lengthM * 0.6)),
                          -0.35, 0.35)
         v.roll = clampf(atan2(leftY - rightY, max(0.8, v.widthM)),

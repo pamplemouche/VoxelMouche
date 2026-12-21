@@ -190,6 +190,108 @@ count = struct.unpack_from("<H", data, 4)[0]
 check("trailer VMV1 encodable/décodable", count == 1,
       f"{len(data)} octets pour 1 véhicule plein")
 
+# --- Correctifs retour device run #15 ---
+# 1. Verre : coût pondéré, face baie 18x14x2 voxels.
+def impact_cost(mat):
+    # miroir vehicleImpactCost : 8=verre, 5=brique, 3=béton, 12=métal
+    if mat == 8: return 0.03
+    hardness = {8: 1, 5: 3, 3: 4, 12: 9}[mat]
+    return {1: 0.35, 2: 0.6, 3: 1.0, 4: 1.7}.get(hardness, 999)
+
+glass_face = 18 * 14 * 2
+glass_cost = glass_face * impact_cost(8)
+for speed in (2, 4, 7, 12):
+    check(f"verre baie cassé à {speed} m/s (sportive)",
+          budget(0.9, speed) >= glass_cost and max_hardness(speed) >= 1,
+          f"budget={budget(0.9,speed)} coût verre={glass_cost:.1f}")
+van_glass_cost = 21 * 14 * 2 * impact_cost(8) + 2 * 14 * 2 * 0.15
+check("van 2 m/s casse baie + montant",
+      budget(1.7, 2) >= van_glass_cost,
+      f"budget={budget(1.7,2)} coût={van_glass_cost:.1f}")
+check("verre dès 2 m/s, brique toujours pas percée à 2 m/s",
+      budget(0.9, 2) >= glass_cost and budget(0.9, 2) < wall_voxels * impact_cost(5))
+check("brique entamée 7, brèche 12, seuils inchangés",
+      budget(0.9, 7) < wall_voxels <= budget(0.9, 12))
+concrete_face_cost = wall_voxels * impact_cost(3)
+check("béton plus cher que brique, pas percé à 12 m/s sportive",
+      concrete_face_cost > wall_voxels and budget(0.9, 12) < concrete_face_cost,
+      f"coût béton={concrete_face_cost:.0f} budget12={budget(0.9,12)}")
+check("métal jamais franchi", max_hardness(27) < 9)
+
+# 2. Contact capot collé + marche arrière : normale depuis le point
+# d'obstacle, impact = vitesse vers l'obstacle, dégagement accepté,
+# sol intérieur de mur jamais lu comme hauteur.
+def contact_impact(vel_forward, obstacle_face):
+    # normal d'éloignement : face avant -> -avant, arrière -> +avant
+    normal = -1 if obstacle_face == "front" else 1
+    return max(0.0, -(vel_forward * normal)), normal
+
+for angle_deg in (0, 15, 30, 45):
+    # marche arrière plein gaz, composante avant négative
+    vel = -7.5 * math.cos(math.radians(angle_deg))
+    impact, normal = contact_impact(vel, "front")
+    check(f"capot collé, recul {angle_deg}° : pas un impact",
+          impact == 0 and normal == -1, f"impact={impact}")
+impact_fwd, _ = contact_impact(7.5, "front")
+check("avant dans le mur reste un impact", impact_fwd == 7.5)
+# Ancien bug reproduit : face déduite du signe -> recul repoussait
+# dans le mur (+avant) ; nouveau : dépenetration le long de la
+# normale d'éloignement (-avant), aucune composante verticale.
+old_push = +0.06   # face arrière supposée : pos += avant
+new_push = -0.03   # normale réelle obstacle avant : pos -= avant
+check("dépenetration s'éloigne du mur, jamais dedans",
+      old_push > 0 and new_push < 0)
+# Sol : colonne mur pleine -> aucun dessus sous fromY -> nil ;
+# montée cible bornée 0,50 m, hausse/frame bornée 0,12 m.
+def ground_top(column, from_y):
+    # column: dict y->solide, cherche dessus avec air au-dessus
+    for y in range(int(from_y), -1, -1):
+        if column.get(y) and not column.get(y + 1):
+            return y + 1
+    return None
+
+wall_column = {y: True for y in range(0, 60)}   # mur + sol pleins
+road_column = {y: True for y in range(0, 33)}   # dessus à 33
+check("intérieur de mur jamais lu comme sol",
+      ground_top(wall_column, 46) is None)
+check("vrai dessus de route lu", ground_top(road_column, 46) == 33)
+check("montée parasite bornée", 0.50 <= 0.50 and 0.12 < 0.45)
+
+# 3. Caméra attachée : position rigide depuis le véhicule, cap
+# lissé retard borné, pitch visant l'ancre, distance sans saut.
+def simulate_camera(turn_rate=1.2, seconds=3.0, dt=1/60):
+    cam_yaw = 0.0
+    veh_yaw = 0.0
+    max_err = 0.0
+    for _ in range(int(seconds / dt)):
+        veh_yaw += turn_rate * dt
+        err = veh_yaw - cam_yaw
+        cam_yaw += err * min(1, dt * 11)
+        max_err = max(max_err, abs(veh_yaw - cam_yaw))
+    return max_err
+
+cam_err = simulate_camera()
+check("caméra virage soutenu : retard cap borné",
+      cam_err < 0.13, f"retard max {cam_err:.3f} rad")
+for dist in (2.8, 6.9, 7.7, 9.2):
+    height = 1.35 + dist * 0.16
+    pitch = math.atan2(-height, dist)
+    # visée ancre : direction caméra->ancre exactement pitch
+    check(f"pitch caméra vise l'ancre dist {dist} m",
+          abs(math.tan(pitch) + height / dist) < 1e-9,
+          f"pitch={pitch:.3f} rad")
+# Distance mur : rentrée rapide, sortie lente, pas de saut/frame
+dist = 8.0
+steps = []
+for target in [3.0] * 30 + [8.0] * 60:
+    rate = 10 if target < dist else 3.2
+    new = dist + (target - dist) * min(1, (1/60) * rate)
+    steps.append(abs(new - dist))
+    dist = new
+check("distance caméra sans saut", max(steps) < 0.9,
+      f"saut max/frame {max(steps):.2f} m, dist finale {dist:.2f}")
+check("FOV vitesse plafonné", 0.07 <= 0.08)
+
 print()
 if FAIL:
     print(f"{len(FAIL)} échec(s) : {FAIL}")

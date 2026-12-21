@@ -359,6 +359,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var handbrakeHeld = false
     private var camYawOffset: Float = 0
     private var camPitchOffset: Float = 0
+    // Caméra conduite attachée : position recalculée rigidement
+    // depuis le véhicule chaque frame (aucun retard élastique en
+    // translation), seuls cap, distance et FOV sont lissés de
+    // façon bornée. Initialisée à l'entrée dans le véhicule.
+    private var driveCamYaw: Float = 0
+    private var driveCamDist: Float = 7
+    private var driveCamFovBoost: Float = 0
+    private var driveCamReady = false
     private var engineSoundTimer: Float = 0
     private var vehiclePromptButton: UIButton!
     private var handbrakeButton: UIButton!
@@ -3847,21 +3855,26 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             if let index = drivingIndex,
                world.vehicles.indices.contains(index) {
                 let v = world.vehicles[index]
-                camYaw = v.yaw + camYawOffset
-                camPitch = -0.20 + camPitchOffset
+                // Attachée rigidement au véhicule : position
+                // recalculée depuis sa position courante, cap et
+                // distance lissés dans updateDriveCamera. Le pitch
+                // vise réellement l'ancre du véhicule, qui reste
+                // centrée au lieu de flotter en bas de l'écran.
+                camYaw = driveCamReady ? driveCamYaw
+                    : v.yaw + camYawOffset
+                let dist = driveCamReady ? driveCamDist
+                    : v.lengthM + 2.4
                 let back = forwardVector(yaw: camYaw, pitch: 0)
-                let anchor = v.pos + SIMD3(0, 1.5, 0)
-                var dist: Float = 8.2
-                if let hit = world.raycast(
-                    origin: anchor, direction: back * -1,
-                    maxDistance: dist) {
-                    dist = max(2.6, hit.distance - 0.4)
-                }
-                var pos = anchor - back * dist + SIMD3(0, 2.4, 0)
+                let anchor = v.pos + SIMD3(0, 1.35, 0)
+                    + v.forward * 0.3
+                let height = 1.35 + dist * 0.16
+                var pos = anchor - back * dist + SIMD3(0, height, 0)
+                camPitch = atan2(anchor.y - pos.y, dist)
+                    + camPitchOffset * 0.6
                 if shake > 0.01 {
                     pos += SIMD3(Float.random(in: -1...1),
                                  Float.random(in: -1...1),
-                                 Float.random(in: -1...1)) * shake * 0.05
+                                 Float.random(in: -1...1)) * shake * 0.03
                 }
                 cameraPos = pos
             } else {
@@ -3883,7 +3896,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // horizontal jouable.
         let aspect = view.bounds.height > 0
             ? Float(view.bounds.width / view.bounds.height) : 2
-        let fovY: Float = aspect < 1.6 ? 1.45 : 1.25
+        let fovY: Float = (aspect < 1.6 ? 1.45 : 1.25)
+            + (drivingIndex != nil ? driveCamFovBoost : 0)
         let params = RenderParams(cameraPos: cameraPos, yaw: camYaw, pitch: camPitch,
                                   time: elapsed, daylight: daylight,
                                   sunDirection: sunDir, fovY: fovY,
@@ -4615,6 +4629,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         drivingIndex = nil
         gasHeld = false; brakeHeld = false; handbrakeHeld = false
         camYawOffset = 0; camPitchOffset = 0
+        driveCamReady = false
+        driveCamFovBoost = 0
         refreshVehicleHUDVisibility()
         refreshActionButtonLabel()
     }
@@ -4700,6 +4716,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         gasHeld = false; brakeHeld = false; handbrakeHeld = false
         actionHeld = false
         camYawOffset = 0; camPitchOffset = 0
+        driveCamYaw = v.yaw
+        driveCamDist = v.lengthM + 2.4
+        driveCamFovBoost = 0
+        driveCamReady = true
         yaw = v.yaw
         playerPos = v.pos + SIMD3(0, 0.55, 0)
         playerVel = SIMD3(0, 0, 0)
@@ -4752,6 +4772,62 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         refreshVehiclePrompt()
     }
 
+    /// Différence d'angle ramenée dans [-π, π].
+    private func angleDelta(_ from: Float, _ to: Float) -> Float {
+        var d = to - from
+        while d > Float.pi { d -= 2 * Float.pi }
+        while d < -Float.pi { d += 2 * Float.pi }
+        return d
+    }
+
+    /// Caméra conduite attachée au véhicule. La position est
+    /// recalculée rigidement depuis le véhicule au rendu ; ici on
+    /// ne lisse que le cap (retard borné, pas de décrochage en
+    /// virage), la distance (rentrée rapide devant un mur, sortie
+    /// lente sans saut) et le FOV de vitesse (plafonné).
+    private func updateDriveCamera(dt: Float) {
+        guard let index = drivingIndex,
+              world.vehicles.indices.contains(index) else { return }
+        let v = world.vehicles[index]
+        if !driveCamReady {
+            driveCamYaw = v.yaw
+            driveCamDist = v.lengthM + 2.4
+            driveCamReady = true
+        }
+        // Retour du regard libre derrière le véhicule, seulement
+        // quand le doigt ne tient pas la visée.
+        if lookTouch == nil {
+            let decay = max(0, 1 - dt * 1.6)
+            camYawOffset *= decay
+            camPitchOffset *= decay
+            if abs(camYawOffset) < 0.002 { camYawOffset = 0 }
+            if abs(camPitchOffset) < 0.002 { camPitchOffset = 0 }
+        }
+        let desiredYaw = v.yaw + camYawOffset
+        let yawError = angleDelta(driveCamYaw, desiredYaw)
+        // Lissage raide : retard maximal ~0,12 rad en virage soutenu.
+        driveCamYaw += yawError * min(1, dt * 11)
+        // Distance selon taille et vitesse, bornée par le mur
+        // derrière l'ancre.
+        let anchor = v.pos + SIMD3(0, 1.35, 0) + v.forward * 0.3
+        var desiredDist = clampf(v.lengthM + 2.4
+                                 + abs(v.speed) * 0.055,
+                                 6.4, 9.2)
+        let back = forwardVector(yaw: driveCamYaw, pitch: 0)
+        if let hit = world.raycast(origin: anchor,
+                                   direction: back * -1,
+                                   maxDistance: desiredDist) {
+            desiredDist = max(2.8, hit.distance - 0.35)
+        }
+        let distRate: Float = desiredDist < driveCamDist ? 10 : 3.2
+        driveCamDist += (desiredDist - driveCamDist)
+            * min(1, dt * distRate)
+        // FOV vitesse maîtrisé : +0,07 rad maximum, lissé.
+        let desiredBoost = clampf(abs(v.speed) / 27, 0, 1) * 0.07
+        driveCamFovBoost += (desiredBoost - driveCamFovBoost)
+            * min(1, dt * 3)
+    }
+
     private func updateDriving(dt: Float) {
         guard let index = drivingIndex,
               world.vehicles.indices.contains(index) else {
@@ -4776,9 +4852,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         playerPos = v.pos + SIMD3(0, 0.55, 0)
         playerVel = v.forward * v.speed
         yaw = v.yaw
-        // Retour progressif de la caméra derrière le véhicule.
-        camYawOffset *= max(0, 1 - dt * 0.7)
-        camPitchOffset *= max(0, 1 - dt * 0.7)
+        updateDriveCamera(dt: dt)
         // Moteur procédural rejoué, volume selon régime.
         engineSoundTimer -= dt
         if engineSoundTimer <= 0 {
