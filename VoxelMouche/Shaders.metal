@@ -1,16 +1,7 @@
 // Shaders.metal — VoxelMouche
-// Ray-marching voxel (DDA Amanatides & Woo) dans une texture 3D r8Uint,
-// plus boîtes instanciées, particules billboard et cônes de caméras.
-//
-// IMPORTANT — axes de la texture 3D : la grille CPU est indexée
-// (y*depth+z)*width+x, donc la texture est créée avec
-//   width = X (704), height = Z (544), depth = Y (128)
-// pour que le blit buffer->texture corresponde à l'ordre mémoire.
-// Ici on lit donc tex.read(uint3(voxel.x, voxel.z, voxel.y)).
-// Même convention pour les textures d'occupation (briques 8^3 et
-// super-briques 32^3) qui permettent de sauter le vide d'un coup :
-// sur une carte de 70 m, marcher voxel par voxel dans le ciel
-// coûterait des centaines de pas par pixel.
+// Ray-marching voxel creux : index de briques 16^3 (vide / slot
+// atlas / recette sentinelle), atlas de briques allouées, décor
+// côtier analytique (mer, collines lointaines), boîtes, particules.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -30,7 +21,13 @@ struct Uniforms {
     float4 misc;               // x = nb lumières de feu, y = distance
                                // de vue (m), z = distance d'ombre (m),
                                // w = palier qualité
+    float4 atlasDims;          // tuiles x, z, couches, sol y (voxels)
     float4x4 viewProj;
+};
+
+struct RecipeGPU {
+    uint4 a; // kind, fill, surface, overlay
+    uint4 b; // topLocal+1, rect x0|x1<<8, rect z0|z1<<8, -
 };
 
 struct BoxInstanceGPU {
@@ -177,7 +174,15 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
     float fineNoise = hash01(int3(floor(p * 3.0)));
     float microFade = 1.0 - smoothstep(9.0, 26.0, distMeters);
     float patFade = 1.0 - smoothstep(26.0, 58.0, distMeters);
-    float jointAmt = 0.40 + 0.60 * patFade;
+    // Anti-moiré par empreinte analytique (pas de dérivées écran :
+    // indéfinies dans la boucle DDA divergente) : un motif haute
+    // fréquence sous le pixel fond vers sa moyenne au lieu de
+    // rayer (sol bleu/blanc de la piscine).
+    float deriv = distMeters * 0.02;
+    float derivFade = 1.0 - smoothstep(0.30, 1.10, deriv);
+    microFade *= derivFade;
+    patFade *= mix(0.25, 1.0, derivFade);
+    float jointAmt = (0.40 + 0.60 * patFade) * mix(0.35, 1.0, derivFade);
     float stain = 0.5;
     if (quality > 0.5) {
         stain = hash01(int3(int(floor(p.x * 0.07)),
@@ -423,9 +428,9 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
                              float3(0.16, 0.58, 0.78), stain);
             float caustic;
             if (quality > 0.5) {
-                float v = sin(uv.x * 2.4 + time * 1.3)
-                        + sin(uv.y * 2.9 - time * 1.1)
-                        + sin((uv.x + uv.y) * 1.7 + time * 0.7);
+                float v = sin(uv.x * 1.15 + time * 1.3)
+                        + sin(uv.y * 1.35 - time * 1.1)
+                        + sin((uv.x + uv.y) * 0.8 + time * 0.7);
                 float c = clamp(v / 3.0 * 0.5 + 0.5, 0.0, 1.0);
                 caustic = c * c * c;
             } else {
@@ -433,7 +438,7 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
                                            + time * 0.8) * 3.14159);
                 caustic *= caustic;
             }
-            col += float3(0.30, 0.42, 0.44) * caustic
+            col += float3(0.16, 0.24, 0.26) * caustic
                  * (0.35 + 0.65 * patFade);
             col = mix(col, float3(0.85, 0.95, 0.97),
                       step(0.97, micro) * microFade * 0.35);
@@ -554,7 +559,7 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
             return mix(col, jointCol, joint * jointAmt) * wear;
         }
         case 25u: { // poolTile : mosaïque aqua, joints, reflets d'eau
-            float2 cell = float2(uv.x * 2.0, uv.y * 2.0);
+            float2 cell = float2(uv.x * 1.0, uv.y * 1.0);
             float th = cellHash(cell, 25.0);
             float2 cf = float2(fract1(cell.x), fract1(cell.y));
             float2 cd = min(cf, 1.0 - cf);
@@ -563,10 +568,10 @@ float3 texturedMaterialColor(uint mRaw, float2 uv, float3 p,
             float3 col = mix(base * 0.78,
                              float3(0.30, 0.78, 0.86), th);
             if (quality > 0.5) { // caustiques sur le fond, paliers 1-2
-                float v = sin(uv.x * 2.1 + time * 1.2)
-                        + sin(uv.y * 2.6 - time * 0.9);
+                float v = sin(uv.x * 1.0 + time * 1.2)
+                        + sin(uv.y * 1.25 - time * 0.9);
                 float c = clamp(v * 0.25 + 0.5, 0.0, 1.0);
-                col += float3(0.16, 0.20, 0.20) * c * c * patFade;
+                col += float3(0.08, 0.11, 0.11) * c * c * patFade;
             }
             return mix(col, float3(0.90, 0.95, 0.97),
                        grout * jointAmt) * vShade;
@@ -1023,28 +1028,71 @@ float3 skyColor(float3 rd, constant Uniforms &u) {
     return col;
 }
 
+// Matériau d'un voxel dans le stockage creux : index de briques
+// 16^3, atlas des briques allouées, recettes sentinelles.
+uint brickCode(texture3d<uint, access::read> indexTex, int3 voxel) {
+    int3 b = voxel >> 4;
+    return indexTex.read(uint3(uint(b.x), uint(b.z), uint(b.y))).x;
+}
+
+uint voxelMaterial(texture3d<uint, access::read> atlas,
+                   texture3d<uint, access::read> indexTex,
+                   constant RecipeGPU *recipes,
+                   constant Uniforms &u, int3 voxel) {
+    int3 dims = int3(int(u.gridDims.x), int(u.gridDims.y),
+                     int(u.gridDims.z));
+    if (voxel.x < 0 || voxel.x >= dims.x || voxel.y < 0
+        || voxel.y >= dims.y || voxel.z < 0 || voxel.z >= dims.z) {
+        return 0u;
+    }
+    uint code = brickCode(indexTex, voxel);
+    if (code == 0u) return 0u;
+    int3 local = voxel & 15;
+    if (code >= 8192u) {
+        RecipeGPU r = recipes[code - 8192u];
+        if (r.a.x == 0u) return r.a.y;
+        int top = int(r.b.x) - 1;
+        if (local.y > top) return 0u;
+        if (local.y < top) return r.a.y;
+        if (r.a.w != 0u
+            && local.x >= int(r.b.y & 255u)
+            && local.x <= int((r.b.y >> 8) & 255u)
+            && local.z >= int(r.b.z & 255u)
+            && local.z <= int((r.b.z >> 8) & 255u)) {
+            return r.a.w;
+        }
+        return r.a.z;
+    }
+    uint slot = code - 1u;
+    uint tilesX = uint(u.atlasDims.x);
+    uint tilesZ = uint(u.atlasDims.y);
+    uint layer = slot / (tilesX * tilesZ);
+    uint inLayer = slot % (tilesX * tilesZ);
+    uint tileX = inLayer % tilesX;
+    uint tileZ = inLayer / tilesX;
+    return atlas.read(uint3(tileX * 16u + uint(local.x),
+                            tileZ * 16u + uint(local.z),
+                            layer * 16u + uint(local.y))).x;
+}
+
 // Occlusion ambiante voxel : les voisins de la couche juste devant
 // la face touchée assombrissent les bords et les coins (plinthes,
 // angles de pièce, dessous de toit, tas de gravats). 4 lectures au
 // palier bas (arêtes), 8 aux paliers supérieurs (+ coins). Le
 // verre, l'eau et le feu n'occluent pas.
-bool aoOccupied(texture3d<uint, access::read> tex, int3 voxel,
-                int3 dims) {
-    if (voxel.x < 0 || voxel.x >= dims.x
-        || voxel.y < 0 || voxel.y >= dims.y
-        || voxel.z < 0 || voxel.z >= dims.z) {
-        return false;
-    }
-    uint m = tex.read(uint3(uint(voxel.x), uint(voxel.z),
-                            uint(voxel.y))).x;
+bool aoOccupied(texture3d<uint, access::read> atlas,
+                texture3d<uint, access::read> indexTex,
+                constant RecipeGPU *recipes,
+                constant Uniforms &u, int3 voxel) {
+    uint m = voxelMaterial(atlas, indexTex, recipes, u, voxel);
     if (m == 0u || m == 27u || m == 14u) return false;
     return baseMaterial(m) != 8u;
 }
 
-float voxelAO(texture3d<uint, access::read> tex, int3 voxel,
+float voxelAO(texture3d<uint, access::read> atlas,
+              texture3d<uint, access::read> indexTex,
+              constant RecipeGPU *recipes, int3 voxel,
               float3 normal, float3 hitPosVox, constant Uniforms &u) {
-    int3 dims = int3(int(u.gridDims.x), int(u.gridDims.y),
-                     int(u.gridDims.z));
     int3 front = voxel + int3(int(normal.x), int(normal.y),
                               int(normal.z));
     int3 axisU;
@@ -1062,19 +1110,19 @@ float voxelAO(texture3d<uint, access::read> tex, int3 voxel,
         axisU = int3(1, 0, 0); axisV = int3(0, 1, 0);
         fu = fract1(hitPosVox.x); fv = fract1(hitPosVox.y);
     }
-    float occU = (aoOccupied(tex, front - axisU, dims) ? (1.0 - fu) : 0.0)
-               + (aoOccupied(tex, front + axisU, dims) ? fu : 0.0);
-    float occV = (aoOccupied(tex, front - axisV, dims) ? (1.0 - fv) : 0.0)
-               + (aoOccupied(tex, front + axisV, dims) ? fv : 0.0);
+    float occU = (aoOccupied(atlas, indexTex, recipes, u, front - axisU) ? (1.0 - fu) : 0.0)
+               + (aoOccupied(atlas, indexTex, recipes, u, front + axisU) ? fu : 0.0);
+    float occV = (aoOccupied(atlas, indexTex, recipes, u, front - axisV) ? (1.0 - fv) : 0.0)
+               + (aoOccupied(atlas, indexTex, recipes, u, front + axisV) ? fv : 0.0);
     float occ = occU * 0.42 + occV * 0.42;
     if (u.misc.w > 0.5) {
-        float occC = (aoOccupied(tex, front - axisU - axisV, dims)
+        float occC = (aoOccupied(atlas, indexTex, recipes, u, front - axisU - axisV, dims)
                           ? (1.0 - fu) * (1.0 - fv) : 0.0)
-                   + (aoOccupied(tex, front + axisU - axisV, dims)
+                   + (aoOccupied(atlas, indexTex, recipes, u, front + axisU - axisV, dims)
                           ? fu * (1.0 - fv) : 0.0)
-                   + (aoOccupied(tex, front - axisU + axisV, dims)
+                   + (aoOccupied(atlas, indexTex, recipes, u, front - axisU + axisV, dims)
                           ? (1.0 - fu) * fv : 0.0)
-                   + (aoOccupied(tex, front + axisU + axisV, dims)
+                   + (aoOccupied(atlas, indexTex, recipes, u, front + axisU + axisV, dims)
                           ? fu * fv : 0.0);
         occ += occC * 0.34;
     }
@@ -1105,10 +1153,8 @@ struct TraceResult {
     bool   hasTrans;
 };
 
-bool occupancyEmpty(texture3d<uint, access::read> occ, int3 voxel,
-                    int shift) {
-    int3 b = int3(voxel.x >> shift, voxel.y >> shift, voxel.z >> shift);
-    return occ.read(uint3(uint(b.x), uint(b.z), uint(b.y))).x == 0u;
+bool brickEmpty(texture3d<uint, access::read> indexTex, int3 voxel) {
+    return brickCode(indexTex, voxel) == 0u;
 }
 
 // Avance l'état DDA jusqu'à la sortie d'un bloc vide aligné
@@ -1179,9 +1225,9 @@ void skipEmptyBlock(float3 ro, float3 rd, int3 blockMin, int blockSize,
                            : (ro.z - float(voxel.z))) * tDelta.z));
 }
 
-TraceResult traceVoxels(texture3d<uint, access::read> tex,
-                               texture3d<uint, access::read> brickOcc,
-                               texture3d<uint, access::read> superOcc,
+TraceResult traceVoxels(texture3d<uint, access::read> atlas,
+                               texture3d<uint, access::read> indexTex,
+                               constant RecipeGPU *recipes,
                                float3 ro, float3 rd, float maxDist,
                                int maxSteps, bool shadowMode,
                                constant Uniforms &u) {
@@ -1295,30 +1341,18 @@ TraceResult traceVoxels(texture3d<uint, access::read> tex,
                    && voxel.y >= 0 && voxel.y < dims.y
                    && voxel.z >= 0 && voxel.z < dims.z;
         if (inside) {
-            // Hiérarchie d'occupation : super-brique vide (3,2 m)
-            // puis brique vide (0,8 m) sautées d'un coup. L'occupation
-            // compte tout voxel non-air, verre/eau/feu compris, donc
-            // aucun matériau visible ne peut être sauté.
-            if (occupancyEmpty(superOcc, voxel, 5)) {
-                int3 blockMin = int3((voxel.x >> 5) << 5,
-                                     (voxel.y >> 5) << 5,
-                                     (voxel.z >> 5) << 5);
-                skipEmptyBlock(ro, rd, blockMin, 32, voxel, tMax, tDelta,
-                               t, normal);
+            // Brique vide (1,6 m) sautée d'un coup ; sentinelle et
+            // allouée marchées voxel par voxel.
+            if (brickEmpty(indexTex, voxel)) {
+                int3 blockMin = int3((voxel.x >> 4) << 4,
+                                     (voxel.y >> 4) << 4,
+                                     (voxel.z >> 4) << 4);
+                skipEmptyBlock(ro, rd, blockMin, 16, voxel, tMax,
+                               tDelta, t, normal);
                 prevMat = 0u;
                 continue;
             }
-            if (occupancyEmpty(brickOcc, voxel, 3)) {
-                int3 blockMin = int3((voxel.x >> 3) << 3,
-                                     (voxel.y >> 3) << 3,
-                                     (voxel.z >> 3) << 3);
-                skipEmptyBlock(ro, rd, blockMin, 8, voxel, tMax, tDelta,
-                               t, normal);
-                prevMat = 0u;
-                continue;
-            }
-            // Texture créée en (X, Z, Y) : voir en-tête du fichier.
-            uint m = tex.read(uint3(uint(voxel.x), uint(voxel.z), uint(voxel.y))).x;
+            uint m = voxelMaterial(atlas, indexTex, recipes, u, voxel);
             if (m != 0u) {
                 bool isGlassOrWater = (baseMaterial(m) == 8u || m == 14u);
                 if (shadowMode) {
@@ -1435,12 +1469,69 @@ struct RaymarchOut {
     float depth [[depth(any)]];
 };
 
+// Décor périphérique analytique, non destructible : mer continue
+// au sud et au-delà des bords, collines lointaines côté terre.
+// Aucun voxel, aucune RAM de grille, pas de coupure dans le vide.
+float3 decorColor(float3 roMeters, float3 rd, constant Uniforms &u,
+                  thread float &distMeters) {
+    float daylight = u.camForwardDaylight.w;
+    float time = u.cameraPosTime.w;
+    // Mer : plan y = 3,15 m, visible au sud de la plage et hors
+    // emprise. Reflets soleil/lune, houle douce basse fréquence.
+    if (rd.y < -0.001) {
+        float t = (3.15 - roMeters.y) / rd.y;
+        if (t > 0.0) {
+            float3 p = roMeters + rd * t;
+            if (p.z > 108.0 || p.x < -6.0 || p.x > 166.0) {
+                distMeters = t;
+                float wave = sin(p.x * 0.55 + time * 0.9)
+                           + sin(p.z * 0.42 - time * 0.7);
+                float3 sea = mix(float3(0.015, 0.05, 0.10),
+                                 float3(0.05, 0.32, 0.52),
+                                 dayAmount(daylight));
+                sea = mix(sea, float3(0.55, 0.34, 0.24),
+                          duskAmount(daylight) * 0.55);
+                sea += float3(0.03, 0.05, 0.05) * wave
+                     * dayAmount(daylight);
+                float3 sunDir = normalize(u.sunDirAlarm.xyz);
+                float3 n = normalize(float3(
+                    sin(p.x * 0.8 + time) * 0.06, 1.0,
+                    cos(p.z * 0.7 - time * 0.8) * 0.06));
+                float glint = pow(max(dot(reflect(rd, n), sunDir),
+                                      0.0), 120.0);
+                sea += sunLightColor(u) * glint * 1.4;
+                float fog = fogFactor(t, 3.15, u);
+                return mix(sea, fogColor(rd, u),
+                           clamp(fog * 0.85, 0.0, 1.0));
+            }
+        }
+    }
+    // Collines côté terre : silhouette basse par azimut, fondue
+    // dans la brume, jamais au sud (mer).
+    float azimuth = atan2(rd.x, -rd.z);
+    float ridge = 0.025 + 0.035 * valueNoise(float2(azimuth * 2.4, 3.7))
+                + 0.018 * valueNoise(float2(azimuth * 6.1, 9.2));
+    if (rd.z < 0.35 && rd.y > -0.01 && rd.y < ridge) {
+        distMeters = 190.0;
+        float3 hill = mix(float3(0.03, 0.05, 0.07),
+                          float3(0.30, 0.42, 0.34),
+                          dayAmount(daylight));
+        hill = mix(hill, float3(0.45, 0.34, 0.30),
+                   duskAmount(daylight) * 0.5);
+        float edge = smoothstep(ridge, ridge - 0.012, rd.y);
+        return mix(skyColor(rd, u), mix(hill, fogColor(rd, u), 0.55),
+                   edge);
+    }
+    distMeters = 220.0;
+    return skyColor(rd, u);
+}
+
 fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
                                       constant Uniforms &u [[buffer(0)]],
                                       constant float4 *fireLights [[buffer(1)]],
-                                      texture3d<uint, access::read> grid [[texture(0)]],
-                                      texture3d<uint, access::read> brickOcc [[texture(1)]],
-                                      texture3d<uint, access::read> superOcc [[texture(2)]]) {
+                                      constant RecipeGPU *recipes [[buffer(2)]],
+                                      texture3d<uint, access::read> atlas [[texture(0)]],
+                                      texture3d<uint, access::read> indexTex [[texture(1)]]) {
     float voxelSize = u.gridDims.w;
     float nearZ = u.viewportNearFar.z;
     float farZ = u.viewportNearFar.w;
@@ -1459,7 +1550,7 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
     float3 ro = u.cameraPosTime.xyz / voxelSize; // en voxels
 
     float viewDistance = min(farZ, u.misc.y);
-    TraceResult hit = traceVoxels(grid, brickOcc, superOcc, ro, rd,
+    TraceResult hit = traceVoxels(atlas, indexTex, recipes, ro, rd,
                                   viewDistance / voxelSize, 1600, false, u);
 
     float3 behind;
@@ -1489,9 +1580,56 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
             fireCol = mix(fireCol, float3(1.0, 0.55, 0.12), flicker);
             col = fireCol * (1.35 + 0.75 * flicker);
         } else {
-            // Occlusion ambiante voxel (angles, plinthes, dessous
+            // Matériau d'un voxel dans le stockage creux : index de briques
+// 16^3, atlas des briques allouées, recettes sentinelles.
+uint brickCode(texture3d<uint, access::read> indexTex, int3 voxel) {
+    int3 b = voxel >> 4;
+    return indexTex.read(uint3(uint(b.x), uint(b.z), uint(b.y))).x;
+}
+
+uint voxelMaterial(texture3d<uint, access::read> atlas,
+                   texture3d<uint, access::read> indexTex,
+                   constant RecipeGPU *recipes,
+                   constant Uniforms &u, int3 voxel) {
+    int3 dims = int3(int(u.gridDims.x), int(u.gridDims.y),
+                     int(u.gridDims.z));
+    if (voxel.x < 0 || voxel.x >= dims.x || voxel.y < 0
+        || voxel.y >= dims.y || voxel.z < 0 || voxel.z >= dims.z) {
+        return 0u;
+    }
+    uint code = brickCode(indexTex, voxel);
+    if (code == 0u) return 0u;
+    int3 local = voxel & 15;
+    if (code >= 8192u) {
+        RecipeGPU r = recipes[code - 8192u];
+        if (r.a.x == 0u) return r.a.y;
+        int top = int(r.b.x) - 1;
+        if (local.y > top) return 0u;
+        if (local.y < top) return r.a.y;
+        if (r.a.w != 0u
+            && local.x >= int(r.b.y & 255u)
+            && local.x <= int((r.b.y >> 8) & 255u)
+            && local.z >= int(r.b.z & 255u)
+            && local.z <= int((r.b.z >> 8) & 255u)) {
+            return r.a.w;
+        }
+        return r.a.z;
+    }
+    uint slot = code - 1u;
+    uint tilesX = uint(u.atlasDims.x);
+    uint tilesZ = uint(u.atlasDims.y);
+    uint layer = slot / (tilesX * tilesZ);
+    uint inLayer = slot % (tilesX * tilesZ);
+    uint tileX = inLayer % tilesX;
+    uint tileZ = inLayer / tilesX;
+    return atlas.read(uint3(tileX * 16u + uint(local.x),
+                            tileZ * 16u + uint(local.z),
+                            layer * 16u + uint(local.y))).x;
+}
+
+// Occlusion ambiante voxel (angles, plinthes, dessous
             // de toit) : elle creuse le plan sans texture.
-            float ao = voxelAO(grid, hit.voxel, n, hitPosVox, u);
+            float ao = voxelAO(atlas, indexTex, recipes, hit.voxel, n, hitPosVox, u);
 
             // Diffuse enveloppée : le terminateur soleil/ombre
             // n'est pas un trait de scie, mais le contraste du
@@ -1512,7 +1650,7 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
             float shadow = 1.0;
             if (ndotl > 0.0 && directAmount > 0.02) {
                 float3 shadowRo = hitPosVox + n * 0.6 + sunDir * 0.1;
-                TraceResult occ = traceVoxels(grid, brickOcc, superOcc,
+                TraceResult occ = traceVoxels(atlas, indexTex, recipes,
                                               shadowRo, sunDir,
                                               u.misc.z / voxelSize, 360,
                                               true, u);
@@ -1624,8 +1762,11 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
         behind = mix(col, fogColor(rd, u), fog);
         depthDistMeters = distMeters;
     } else {
-        behind = skyColor(rd, u);
-        depthDistMeters = hit.hasTrans ? hit.transDist * voxelSize : farZ;
+        float decorDist = farZ;
+        behind = decorColor(u.cameraPosTime.xyz, rd, u, decorDist);
+        depthDistMeters = hit.hasTrans
+            ? hit.transDist * voxelSize
+            : min(decorDist, farZ);
     }
 
     float3 finalColor = hit.transColor + hit.transmittance * behind;
@@ -1855,14 +1996,22 @@ vertex ParticleVarying particleVertex(uint vid [[vertex_id]],
                                       constant ParticleGPU *particles [[buffer(1)]]) {
     ParticleGPU p = particles[iid];
     float2 corner = kParticleCorners[vid];
-    float halfSize = p.posSize.w * 0.5;
+    // Anti-overdraw feu/fumée : plafond de taille écran (diamètre
+    // <= 25 % de la hauteur) et fondu alpha sous 0,6 m, pour les
+    // flammes, braises ET fumées. Caméra dans le foyer = plus de
+    // centaines de quads plein écran.
+    float camDist = max(length(p.posSize.xyz - u.cameraPosTime.xyz),
+                        0.001);
+    float maxHalf = 0.125 * camDist * u.camRightTan.w;
+    float halfSize = min(p.posSize.w * 0.5, maxHalf);
+    float proximityFade = smoothstep(0.12, 0.60, camDist);
     float3 world = p.posSize.xyz
         + u.camRightTan.xyz * (corner.x * halfSize)
         + u.camUpAspect.xyz * (corner.y * halfSize);
 
     ParticleVarying out;
     out.position = u.viewProj * float4(world, 1.0);
-    out.color = p.color;
+    out.color = float4(p.color.rgb, p.color.a * proximityFade);
     out.local = corner;
     out.worldPos = p.posSize.xyz;
     return out;

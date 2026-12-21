@@ -3,8 +3,8 @@
 Jeu de casse voxel en vue à la première personne pour iPhone et iPad :
 on s'infiltre au lever du soleil dans la **Villa Côtière**, grande
 villa ultra-moderne en bord de mer d'un collectionneur d'art passionné
-de course automobile (inspirée de Villa Gordon, tout est procédural,
-aucun asset copié), on vole ses tableaux et on s'enfuit par la mer.
+de course automobile (tout est procédural, aucun asset copié),
+on vole ses tableaux et on s'enfuit par la mer.
 Direction artistique « Plan de casse » pour l'interface ; le ciel, lui,
 vise le réalisme atmosphérique.
 
@@ -21,8 +21,9 @@ la musique et l'icône sont générés par le code.
   butins bonus cachés (pièces secrètes, gaine d'ascenseur, annexes).
 - **Mode sandbox** : tout est débloqué dès le départ, avec plusieurs
   emplacements de sauvegarde pour reprendre sa destruction plus tard.
-- **Destruction voxel fine** : grille de 704 × 128 × 544 voxels de
-  0,1 m (70,4 × 12,8 × 54,4 m) ; presque tout peut être cassé, creusé
+- **Destruction voxel fine** : domaine creux de 160 × 128 m
+  (1600 × 192 × 1280 voxels de 0,1 m, sous-sol inclus) ; presque
+  tout peut être cassé, creusé
   ou soufflé, du mobilier au bateau. Les 3 bonbonnes de propane du
   débarras explosent au feu ou aux dégâts, en chaîne possible.
 - **Villa Côtière** : garage principal 2 étages (4 voitures,
@@ -47,7 +48,7 @@ la musique et l'icône sont générés par le code.
   particules/gravats, position ; interrupteurs FPS, palier forcé,
   outils débloqués, heure de lumière, recharger la map. Fermé par
   défaut, réglages persistés, depuis la pause et le menu principal.
-- **Portes qu'on peut ouvrir** : 49 portes (complexe, annexes,
+- **Portes qu'on peut ouvrir** : 28 portes (complexe, annexes,
   pièces secrètes) s'ouvrent et se ferment en visant le battant de
   près : le bouton d'action devient OUVRIR/FERMER, le battant pivote
   puis se plaque au mur, collision réelle ouverte comme fermée. Une
@@ -77,7 +78,7 @@ la musique et l'icône sont générés par le code.
   20 s au chrono) ou en sandbox, avec retour à l'édition sans perdre
   ses modifications : le test détruit une copie, la map éditée reste
   intacte. Sauvegarde automatique et manuelle, format versionné
-  « VMM1 » (métadonnées JSON + grille RLE « VMW1 » inchangée) dans
+  « VMM1 » (métadonnées JSON + grille creuse « VMW2 ») dans
   `Documents/Maps/` ; renommer, dupliquer, supprimer (avec
   confirmation) depuis la liste des maps. Les sauvegardes sandbox et
   la progression histoire ne sont pas touchées.
@@ -90,7 +91,7 @@ dans la même enveloppe à l'écran (0,30 × 0,44 en unités locales)
 et animés en un seul groupe rigide en espace caméra : changer
 d'outil ne change ni la taille ni la place dans le HUD.
 
-- **Masse** : manche en escalier à anneaux orange, tête massive à
+- **Masse** : manche droit à anneaux orange, tête massive à
   faces d'impact claires et bande orange. Geste armé puis frappe
   franche, souffle dans l'air, éclats et poussière aux couleurs
   du matériau cassé, clang métallique sur ce qui est trop dur.
@@ -197,39 +198,30 @@ script, le repo ne contient que du texte.
 - **Swift natif + Metal**, iOS 17, iPhone + iPad, paysage.
 - **Rendu par ray-marching voxel** dans un shader Metal : pas de maillage
   à reconstruire quand on casse, la grille est lue directement par le GPU.
-- **Grille de 704 × 128 × 544 voxels** de 0,1 m (soit
-  70,4 × 12,8 × 54,4 m, 49 millions de voxels) : grille CPU et
-  texture GPU de 49 Mo chacune, ~104 Mo persistants au total avec
-  les structures d'accélération. Échelle de référence type
-  Teardown (1 voxel = 0,10 m) : joueur 1,8 m, portes 0,9 × 2,2 m,
-  plafonds 3,0 m, voitures 4,5 × 1,8 m, camionnette 5,3 × 2,1 m ;
-  emprise volontairement adaptée au mobile (70,4 × 54,4 m, pas une
-  grille dense de 350-400 m) pour tenir mémoire et frame time sur
-  iPhone 13 et iPad 9.
-- **DDA hiérarchique** : deux textures d'occupation (briques de
-  8³ voxels, super-briques de 32³) permettent au shader de sauter le
-  vide d'un coup au lieu de marcher voxel par voxel dans le ciel ;
-  distance de vue, fog et distance d'ombre s'adaptent au temps GPU
-  mesuré (palier haut sur A15, moyen sur l'A13 de l'iPad 9).
-- **Uploads partiels** : seules les zones modifiées de la grille et
-  de l'occupation sont ré-uploadées au GPU, zone par zone.
-- **Physique simplifiée** : effondrement localisé (seules les
-  composantes qui touchaient un voxel retiré sont examinées, jamais
-  un balayage des 49 millions de voxels), débris et propagation du
-  feu calculés côté CPU sur la grille.
-- **Sauvegardes** : format RLE « VMW1 » inchangé, dimensions dans
-  l'en-tête. Les anciennes sauvegardes 240 × 90 × 180 sont migrées
-  automatiquement : le domaine neuf est reconstruit et l'ancienne
-  destruction est recollée à l'échelle de la villa agrandie.
-- **Maps du joueur** (`MapEditor.swift`) : la grille reste fixe
-  704 × 128 × 544 pour toutes les maps (renderer et DDA inchangés,
-  ~104 Mo persistants, aucune seconde grille) ; le terrain vide est
-  une parcelle délimitée de 360 × 320 voxels au centre, la copie du
-  domaine utilise la grille entière. Fichier « VMM1 » versionné :
-  en-tête + métadonnées JSON (nom, emprise, spawn/fuite, butins,
-  caméras, panneaux, portes, réglages) + grille « VMW1 ». L'annulation est
-  plafonnée (12 coups, 250 000 voxels, ~4 Mo) et le test d'une map
-  recharge un instantané intact au retour à l'édition.
+- **Stockage voxel creux** : emprise logique 1600 × 192 × 1280
+  voxels de 0,1 m (160 × 19,2 × 128 m), index de briques 16³
+  (100 × 12 × 80). Brique vide = zéro RAM, brique sentinelle
+  (sol, routes, sous-sol uniforme) = une recette, brique allouée
+  = 4 Kio CPU + 4 Kio dans l'atlas GPU. Plafond dur de 6 000
+  briques allouées, refus propre au-delà, compteur dans le menu
+  dev. Décor périphérique analytique non destructible : mer
+  continue, collines lointaines, horizon fondu dans la brume.
+  Échelle : joueur 1,8 m, portes 0,9 × 2,2 m, plafonds 3,0 m,
+  voitures 4,5 × 1,8 m, camionnette 5,3 × 2,1 m.
+- **DDA par briques** : le shader saute les briques vides de
+  1,6 m, évalue les sentinelles par recette et lit les briques
+  allouées dans l'atlas ; distance de vue, fog et ombres
+  s'adaptent au temps GPU mesuré (iPhone 13, iPad 9 visé).
+- **Uploads par brique** : seules les briques sales (4 Kio) et
+  l'index (192 Kio) sont ré-uploadés.
+- **Physique simplifiée** : effondrement localisé avec bitset
+  creux par brique visitée, débris et feu côté CPU.
+- **Sauvegardes** : format creux « VMW2 » (recettes + briques).
+  Les anciennes sauvegardes denses sont migrées automatiquement
+  dans le stockage creux, sol relevé au nouveau niveau.
+- **Maps du joueur** (`MapEditor.swift`) : même stockage creux,
+  terrain vide délimité ou copie du domaine, fichier « VMM1 »
+  (métadonnées JSON + grille « VMW2 », anciennes maps migrées).
 - **Audio procédural** (`Audio.swift`) : effets et musique synthétisés,
   aucun fichier son.
 - **Audio procédural** (`Audio.swift`) : effets, musique et couches

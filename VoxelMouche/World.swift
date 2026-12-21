@@ -1,343 +1,435 @@
 import Foundation
 import simd
 
-/// Monde voxel de VoxelMouche : grille dense 704 x 128 x 544 (voxels de
-/// 0,1 m, soit 70,4 x 12,8 x 54,4 m), domaine complet destructible
-/// (villa principale, aile est, pool house, orangeraie, tennis, jardins,
-/// collines et port, aucune ville), feu, effondrement structurel localisé
-/// et sauvegarde RLE. Aucune dépendance au renderer : le contrôleur lit
-/// `grid`, `dirtyBox`, `loot` et `cameras`.
+/// Monde voxel creux de VoxelMouche : emprise logique
+/// 1600 x 192 x 1280 voxels de 0,1 m (160 x 19,2 x 128 m), mais
+/// aucun buffer dense proportionnel à ce volume. Le sol du domaine
+/// est à y=32 (3,2 m), le sous-sol occupe les briques inférieures.
 ///
-/// Mémoire persistante (49 020 928 voxels) : grille CPU 49,0 Mo,
-/// texture GPU r8Uint 49,0 Mo, compteurs d'occupation ~0,2 Mo,
-/// bitset de visite de l'effondrement 6,1 Mo. Total ~104 Mo, contre
-/// ~23 Mo pour l'ancienne carte 240 x 90 x 180 (dont 15,6 Mo de
-/// tampon de visite Int32, remplacé par le bitset).
+/// Stockage : index de briques 16^3 (100 x 12 x 80 = 96 000 entrées).
+/// Chaque entrée est vide, sentinelle (recette uniforme ou sol en
+/// strates, zéro voxel stocké) ou allouée dans un atlas de briques.
+/// Plafond dur : 6 000 briques allouées, soit 24,6 Mo CPU au plafond
+/// et autant côté atlas GPU. Le vide, le ciel, la mer analytique et
+/// le sous-sol uniforme ne coûtent que leur entrée d'index.
 final class World {
-    static let width = 704    // x, voxels de 0,1 m => 70,4 m
-    static let height = 128   // y => 12,8 m
-    static let depth = 544    // z => 54,4 m
+    static let width = 1600   // x, voxels de 0,1 m => 160 m
+    static let height = 192   // y => 19,2 m, sous-sol inclus
+    static let depth = 1280   // z => 128 m
     static let voxelSize: Float = 0.1
+    /// Première couche de surface du domaine (pieds à 3,3 m).
+    static let groundY = 32
+    static let groundMeters: Float = 3.3
 
-    /// Dimensions de l'ancienne carte (sauvegardes VMW1 à migrer).
+    /// Dimensions des anciennes cartes (sauvegardes VMW1 à migrer).
     static let legacyWidth = 240
     static let legacyHeight = 90
     static let legacyDepth = 180
+    static let previousWidth = 704
+    static let previousHeight = 128
+    static let previousDepth = 544
 
-    /// Hiérarchie d'occupation pour le DDA shader : briques de 8^3
-    /// voxels (0,8 m) et super-briques de 32^3 (3,2 m). Le shader saute
-    /// d'un coup toute brique/super-brique vide au lieu de marcher
-    /// voxel par voxel dans le ciel et les jardins. Les dimensions de
-    /// la carte sont des multiples de 32, donc aucun bord partiel.
-    static let brickSize = 8
-    static let superBrickSize = 32
-    static let brickWidth = width / brickSize        // 88
-    static let brickHeight = height / brickSize      // 16
-    static let brickDepth = depth / brickSize        // 68
-    static let superWidth = width / superBrickSize   // 22
-    static let superHeight = height / superBrickSize // 4
-    static let superDepth = depth / superBrickSize   // 17
+    static let brickSize = 16
+    static let brickWidth = width / brickSize        // 100
+    static let brickHeight = height / brickSize      // 12
+    static let brickDepth = depth / brickSize        // 80
+    static let brickCount = brickWidth * brickHeight * brickDepth
+    static let brickVoxelCount = brickSize * brickSize * brickSize
+    static let maxAllocatedBricks = 6000
+    /// Atlas GPU : tuiles 16^3, 32 en x et 16 en z par couche.
+    static let atlasTilesX = 32
+    static let atlasTilesZ = 16
+    static let atlasMaxLayers = 12  // 6144 tuiles >= plafond 6000
 
-    /// Index = (y * depth + z) * width + x.
-    private(set) var grid: [UInt8]
+    enum BrickState: UInt8 {
+        case empty = 0
+        case allocated = 1
+        case sentinel = 2
+    }
+
+    /// Recette sentinelle. kind 0 : uniforme `fillMat` partout.
+    /// kind 1 : strates horizontales, `fillMat` sous la surface,
+    /// `surfaceMat` à `topLocal`, air au-dessus ; `overlayMat`
+    /// remplace la surface dans le rectangle local x/z si non nul.
+    /// C'est ce qui rend sol, routes, pelouse et plage gratuits en
+    /// RAM jusqu'à la première destruction/écriture dans la brique.
+    struct BrickRecipe: Equatable {
+        var kind: UInt8 = 0
+        var fillMat: UInt8 = Mat.air
+        var surfaceMat: UInt8 = Mat.air
+        var overlayMat: UInt8 = Mat.air
+        var topLocal: Int8 = 15
+        var rectX0: UInt8 = 0
+        var rectX1: UInt8 = 15
+        var rectZ0: UInt8 = 0
+        var rectZ1: UInt8 = 15
+
+        static func uniform(_ m: UInt8) -> BrickRecipe {
+            BrickRecipe(kind: 0, fillMat: m, surfaceMat: m,
+                        overlayMat: Mat.air, topLocal: 15)
+        }
+        static func strata(fill: UInt8, surface: UInt8,
+                           topLocal: Int) -> BrickRecipe {
+            BrickRecipe(kind: 1, fillMat: fill, surfaceMat: surface,
+                        overlayMat: Mat.air,
+                        topLocal: Int8(max(-1, min(15, topLocal))))
+        }
+    }
+
+    private(set) var brickStates = [UInt8](
+        repeating: BrickState.empty.rawValue, count: World.brickCount)
+    /// Slot atlas + 1 pour les briques allouées, 0 sinon.
+    private(set) var brickSlots = [UInt16](
+        repeating: 0, count: World.brickCount)
+    /// Recette + 1 pour les sentinelles, 0 sinon.
+    private(set) var brickRecipeIDs = [UInt16](
+        repeating: 0, count: World.brickCount)
+    private(set) var recipes: [BrickRecipe] = []
+    private var recipeLookup: [BrickRecipe: Int] = [:]
+    private var allocatedData: [[UInt8]?] = Array(
+        repeating: nil, count: World.maxAllocatedBricks)
+    private var allocatedNonAir = [UInt16](
+        repeating: 0, count: World.maxAllocatedBricks)
+    private var freeSlots: [Int] = Array(
+        (0..<World.maxAllocatedBricks).reversed())
+    private(set) var allocatedBrickCount = 0
+    private(set) var sentinelBrickCount = 0
+    /// Écritures refusées faute de brique libre : jamais de
+    /// dépassement silencieux du plafond, le dev menu les compte.
+    private(set) var brickCapRefusals = 0
+    private var cachedBrick = -1
+    private var cachedSlot = -1
+
     var loot: [LootItem] = []
     var cameras: [CameraUnit] = []
-    /// Panneaux d'alarme objets (maps joueur). Le domaine historique
-    /// n'en a pas : ses panneaux sont des voxels décoratifs Mat.alarm.
     var alarmPanels: [AlarmPanel] = []
-    /// Portes interactives (définitions + état, voir Doors.swift).
-    /// L'état est reconstruit depuis la grille au chargement :
-    /// aucun format de sauvegarde ne change.
     var doors: [Door] = []
-    /// Centres (mètres) des bonbonnes de propane explosives de la
-    /// Villa Côtière : le contrôleur les fait exploser si leur voxel
-    /// central est détruit/brûlé ou si le feu les atteint.
     var propaneTanks: [SIMD3<Float>] = []
-    private(set) var spawn: SIMD3<Float> = SIMD3(22.2, 0.5, 29.9)
-    private(set) var escapeCenter: SIMD3<Float> = SIMD3(34.5, 0.5, 29.4)
+    private(set) var spawn: SIMD3<Float> = SIMD3(8, World.groundMeters, 41)
+    private(set) var escapeCenter: SIMD3<Float> = SIMD3(94, 4.0, 112)
+    /// Vrai après le chargement d'une sauvegarde dense ancienne :
+    /// le contrôleur relève alors les positions d'objets de
+    /// `legacyYOffsetMeters` (ancien sol y=4 -> nouveau y=32).
+    private(set) var loadedLegacySave = false
+    private(set) var legacyOffsetVoxels = (0, 0, 0)
+    static let legacyYOffsetMeters: Float = 2.8
 
-    /// Union des zones modifiées depuis le dernier upload GPU, nil si
-    /// propre. Conservée pour compatibilité ; le renderer upload en
-    /// réalité `dirtyBoxes` (zones séparées), pour ne jamais ré-uploader
-    /// toute la carte parce que deux dégâts éloignés partagent une
-    /// grande boîte englobante presque vide.
-    var dirtyBox: (min: (Int, Int, Int), max: (Int, Int, Int))?
-    private(set) var dirtyBoxes: [(min: (Int, Int, Int), max: (Int, Int, Int))] = []
-    private static let maxDirtyBoxes = 24
+    /// Briques allouées à ré-uploader et index à ré-uploader.
+    private(set) var dirtyBrickIndices: Set<Int> = []
+    private(set) var dirtyIndex = true
+    private(set) var dirtyRecipes = true
+    /// Compatibilité de lecture : union des zones sales, nil si propre.
+    var dirtyBox: (min: (Int, Int, Int), max: (Int, Int, Int))? {
+        dirtyBrickIndices.isEmpty && !dirtyIndex ? nil
+            : (min: (0, 0, 0),
+               max: (World.width - 1, World.height - 1, World.depth - 1))
+    }
 
-    /// Nombre de voxels non-air par brique / super-brique. Source
-    /// unique de l'occupation : le renderer en dérive les textures
-    /// d'occupation GPU (0/1) pour les zones sales uniquement.
-    /// Index brique = (by * brickDepth + bz) * brickWidth + bx.
-    private(set) var brickCounts: [UInt16]
-    private(set) var superCounts: [UInt16]
-    /// Pendant la construction et la migration, les écritures ne
-    /// maintiennent pas les compteurs : `rebuildOccupancy()` les
-    /// recalcule en un balayage à la fin (plus rapide que des millions
-    /// de mises à jour incrémentales, et impossible à désynchroniser).
-    private var occupancyDeferred = false
-
-    /// Minuteurs des voxels Mat.fire : index grille -> secondes restantes.
     private var fireTimers: [Int: Float] = [:]
     private var fireAccumulator: Float = 0
     private static let maxBurning = 4000
-
-    /// Effondrement localisé : voisins solides des voxels retirés
-    /// depuis le dernier `collapse()`. On n'examine que les composantes
-    /// connexes qui touchaient un voxel retiré, jamais la carte
-    /// entière. Bitset de visite (1 bit/voxel, 6,1 Mo) alloué à la
-    /// demande et nettoyé via la liste des indices visités.
     private var disturbanceSeeds: [Int] = []
     private static let maxDisturbanceSeeds = 160_000
-    private var collapseVisited: [UInt8] = []
-    /// Budget de visites par appel à `collapse()` : au-delà, les
-    /// composantes restantes sont supposées soutenues (conservateur :
-    /// jamais de faux effondrement, au pire un effondrement manqué
-    /// jusqu'à la prochaine casse proche). ~700 k visites simples
-    /// restent sous la frame sur A13 comme sur A15.
     private static let collapseVisitBudget = 700_000
-
-    /// Transformation de construction : la villa historique (dessinée
-    /// en coordonnées locales 240 x 180) est construite à l'échelle
-    /// 1,6 avec un décalage, ce qui agrandit réellement la villa, le
-    /// garage, la piscine et la terrasse sans réécrire chaque meuble.
-    /// Le reste du domaine est construit à l'échelle 1. `fill` et
-    /// `putRaw` appliquent la transformation ; les lectures de
-    /// construction passent par `buildVoxel`.
-    private var buildScale: Float = 1
-    private var buildOffsetX = 0
-    private var buildOffsetZ = 0
-    static let estateScale: Float = 1.6
-    static let estateOffsetX = 30
-    static let estateOffsetZ = 30
-
-    /// Générateur déterministe pour la décoration (fleurs...), afin que
-    /// les trois variantes aient le même jardin.
     private var rngState: UInt32 = 0x2545F491
 
-    var burningCount: Int {
-        return fireTimers.count
+    var burningCount: Int { fireTimers.count }
+    var emptyBrickCount: Int {
+        World.brickCount - allocatedBrickCount - sentinelBrickCount
+    }
+    /// Mémoire monde estimée : briques CPU allouées + index/recettes
+    /// + atlas GPU à la capacité courante du renderer.
+    func worldMemoryBytes(atlasCapacityBricks: Int) -> Int {
+        allocatedBrickCount * World.brickVoxelCount
+            + atlasCapacityBricks * World.brickVoxelCount
+            + World.brickCount * 5 + recipes.count * 16
     }
 
     init() {
-        let count = World.width * World.height * World.depth
-        grid = [UInt8](repeating: Mat.air, count: count)
-        brickCounts = [UInt16](repeating: 0,
-                                count: World.brickWidth * World.brickHeight
-                                    * World.brickDepth)
-        superCounts = [UInt16](repeating: 0,
-                                count: World.superWidth * World.superHeight
-                                    * World.superDepth)
         buildVilla(variant: 0)
     }
 
-    // MARK: - Accès grille
+    // MARK: - Index de briques
 
+    func brickIndex(bx: Int, by: Int, bz: Int) -> Int {
+        (by * World.brickDepth + bz) * World.brickWidth + bx
+    }
+    func brickCoords(_ bi: Int) -> (Int, Int, Int) {
+        let bx = bi % World.brickWidth
+        let tmp = bi / World.brickWidth
+        return (bx, tmp / World.brickDepth, tmp % World.brickDepth)
+    }
     private func index(_ x: Int, _ y: Int, _ z: Int) -> Int {
-        return (y * World.depth + z) * World.width + x
+        (y * World.depth + z) * World.width + x
+    }
+    private func coords(ofIndex i: Int) -> (Int, Int, Int) {
+        let x = i % World.width
+        let tmp = i / World.width
+        return (x, tmp / World.depth, tmp % World.depth)
+    }
+    private func inBounds(_ x: Int, _ y: Int, _ z: Int) -> Bool {
+        x >= 0 && x < World.width && y >= 0 && y < World.height
+            && z >= 0 && z < World.depth
     }
 
-    private func inBounds(_ x: Int, _ y: Int, _ z: Int) -> Bool {
-        return x >= 0 && x < World.width
-            && y >= 0 && y < World.height
-            && z >= 0 && z < World.depth
+    private func recipeID(_ recipe: BrickRecipe) -> Int {
+        if let id = recipeLookup[recipe] { return id }
+        let id = recipes.count
+        recipes.append(recipe)
+        recipeLookup[recipe] = id
+        dirtyRecipes = true
+        return id
+    }
+
+    func recipeMaterial(_ recipe: BrickRecipe,
+                        lx: Int, ly: Int, lz: Int) -> UInt8 {
+        if recipe.kind == 0 { return recipe.fillMat }
+        let top = Int(recipe.topLocal)
+        if ly > top { return Mat.air }
+        if ly < top { return recipe.fillMat }
+        if recipe.overlayMat != Mat.air
+            && lx >= Int(recipe.rectX0) && lx <= Int(recipe.rectX1)
+            && lz >= Int(recipe.rectZ0) && lz <= Int(recipe.rectZ1) {
+            return recipe.overlayMat
+        }
+        return recipe.surfaceMat
     }
 
     func voxel(_ x: Int, _ y: Int, _ z: Int) -> UInt8 {
         if y < 0 { return Mat.stone }
         if !inBounds(x, y, z) { return Mat.air }
-        return grid[index(x, y, z)]
+        let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
+        switch BrickState(rawValue: brickStates[bi]) ?? .empty {
+        case .empty:
+            return Mat.air
+        case .sentinel:
+            let rid = Int(brickRecipeIDs[bi]) - 1
+            guard rid >= 0 && rid < recipes.count else { return Mat.air }
+            return recipeMaterial(recipes[rid], lx: x & 15,
+                                  ly: y & 15, lz: z & 15)
+        case .allocated:
+            let slot = Int(brickSlots[bi]) - 1
+            guard slot >= 0, let data = allocatedData[slot] else {
+                return Mat.air
+            }
+            return data[((y & 15) * 16 + (z & 15)) * 16 + (x & 15)]
+        }
     }
 
-    /// Écriture de gameplay : maintient les compteurs d'occupation.
-    /// Toutes les mutations hors construction passent par ici (ou par
-    /// `writeVoxelAtIndex`), sinon le shader pourrait sauter une
-    /// brique qu'il croit vide et rendre des voxels invisibles.
-    private func writeVoxel(_ x: Int, _ y: Int, _ z: Int, _ m: UInt8) {
-        let i = index(x, y, z)
-        let old = grid[i]
-        if old == m { return }
-        grid[i] = m
-        if occupancyDeferred { return }
-        if (old == Mat.air) != (m == Mat.air) {
-            let delta = m == Mat.air ? -1 : 1
-            let bi = ((y >> 3) * World.brickDepth + (z >> 3))
-                * World.brickWidth + (x >> 3)
-            brickCounts[bi] = UInt16(Int(brickCounts[bi]) + delta)
-            let si = ((y >> 5) * World.superDepth + (z >> 5))
-                * World.superWidth + (x >> 5)
-            superCounts[si] = UInt16(Int(superCounts[si]) + delta)
+    func voxelAtIndex(_ i: Int) -> UInt8 {
+        let c = coords(ofIndex: i)
+        return voxel(c.0, c.1, c.2)
+    }
+
+    /// Contenu complet d'une brique allouée (upload atlas).
+    func allocatedBrickData(_ bi: Int) -> [UInt8]? {
+        guard brickStates[bi] == BrickState.allocated.rawValue else {
+            return nil
         }
+        let slot = Int(brickSlots[bi]) - 1
+        return slot >= 0 ? allocatedData[slot] : nil
+    }
+    func allocatedSlot(_ bi: Int) -> Int? {
+        guard brickStates[bi] == BrickState.allocated.rawValue else {
+            return nil
+        }
+        let slot = Int(brickSlots[bi]) - 1
+        return slot >= 0 ? slot : nil
+    }
+    /// Code d'index GPU : 0 vide, 1...6000 slot+1,
+    /// 8192+recette pour une sentinelle.
+    func gpuIndexCode(_ bi: Int) -> UInt16 {
+        switch BrickState(rawValue: brickStates[bi]) ?? .empty {
+        case .empty: return 0
+        case .allocated: return brickSlots[bi]
+        case .sentinel:
+            return UInt16(8192 + max(0, Int(brickRecipeIDs[bi]) - 1))
+        }
+    }
+
+    private func markBrickDirty(_ bi: Int) {
+        dirtyBrickIndices.insert(bi)
+        dirtyIndex = true
+    }
+    func clearDirty() {
+        dirtyBrickIndices.removeAll()
+        dirtyIndex = false
+        dirtyRecipes = false
+    }
+    func markAllDirty() {
+        dirtyIndex = true
+        dirtyRecipes = true
+        for bi in 0..<World.brickCount
+        where brickStates[bi] == BrickState.allocated.rawValue {
+            dirtyBrickIndices.insert(bi)
+        }
+    }
+
+    private func freeAllocatedBrick(_ bi: Int) {
+        let slot = Int(brickSlots[bi]) - 1
+        if slot >= 0 {
+            allocatedData[slot] = nil
+            allocatedNonAir[slot] = 0
+            freeSlots.append(slot)
+            allocatedBrickCount -= 1
+        }
+        brickSlots[bi] = 0
+    }
+
+    func clearBrick(_ bi: Int) {
+        switch BrickState(rawValue: brickStates[bi]) ?? .empty {
+        case .allocated: freeAllocatedBrick(bi)
+        case .sentinel: sentinelBrickCount -= 1
+        case .empty: break
+        }
+        brickStates[bi] = BrickState.empty.rawValue
+        brickRecipeIDs[bi] = 0
+        cachedBrick = -1
+        markBrickDirty(bi)
+    }
+
+    func setSentinelBrick(_ bi: Int, recipe: BrickRecipe) {
+        if recipe.kind == 0 && recipe.fillMat == Mat.air {
+            clearBrick(bi)
+            return
+        }
+        switch BrickState(rawValue: brickStates[bi]) ?? .empty {
+        case .allocated: freeAllocatedBrick(bi)
+        case .sentinel: sentinelBrickCount -= 1
+        case .empty: break
+        }
+        brickStates[bi] = BrickState.sentinel.rawValue
+        brickSlots[bi] = 0
+        brickRecipeIDs[bi] = UInt16(recipeID(recipe) + 1)
+        sentinelBrickCount += 1
+        cachedBrick = -1
+        markBrickDirty(bi)
+    }
+
+    /// Matérialise une brique (vide ou sentinelle) en brique allouée
+    /// dont le contenu est régénéré depuis la recette. Nil si le
+    /// plafond dur est atteint : l'appelant refuse proprement.
+    @discardableResult
+    func materializeBrick(_ bi: Int) -> Int? {
+        if brickStates[bi] == BrickState.allocated.rawValue {
+            return Int(brickSlots[bi]) - 1
+        }
+        guard let slot = freeSlots.popLast() else {
+            brickCapRefusals += 1
+            return nil
+        }
+        var data = [UInt8](repeating: Mat.air,
+                           count: World.brickVoxelCount)
+        var nonAir = 0
+        if brickStates[bi] == BrickState.sentinel.rawValue {
+            let rid = Int(brickRecipeIDs[bi]) - 1
+            if rid >= 0 && rid < recipes.count {
+                let recipe = recipes[rid]
+                for ly in 0..<16 {
+                    for lz in 0..<16 {
+                        for lx in 0..<16 {
+                            let m = recipeMaterial(recipe, lx: lx,
+                                                   ly: ly, lz: lz)
+                            data[(ly * 16 + lz) * 16 + lx] = m
+                            if m != Mat.air { nonAir += 1 }
+                        }
+                    }
+                }
+            }
+            sentinelBrickCount -= 1
+        }
+        allocatedData[slot] = data
+        allocatedNonAir[slot] = UInt16(nonAir)
+        brickStates[bi] = BrickState.allocated.rawValue
+        brickSlots[bi] = UInt16(slot + 1)
+        brickRecipeIDs[bi] = 0
+        allocatedBrickCount += 1
+        cachedBrick = bi
+        cachedSlot = slot
+        markBrickDirty(bi)
+        return slot
+    }
+
+    /// Écriture voxel unique. Retourne false si le plafond de
+    /// briques empêche la matérialisation nécessaire.
+    @discardableResult
+    private func writeVoxel(_ x: Int, _ y: Int, _ z: Int,
+                            _ m: UInt8) -> Bool {
+        let old = voxel(x, y, z)
+        if old == m { return true }
+        let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
+        guard let slot = materializeBrick(bi),
+              var data = allocatedData[slot] else { return false }
+        let li = ((y & 15) * 16 + (z & 15)) * 16 + (x & 15)
+        data[li] = m
+        allocatedData[slot] = data
+        if old == Mat.air && m != Mat.air {
+            allocatedNonAir[slot] += 1
+        } else if old != Mat.air && m == Mat.air {
+            allocatedNonAir[slot] -= 1
+        }
+        if allocatedNonAir[slot] == 0 {
+            clearBrick(bi)
+        } else {
+            markBrickDirty(bi)
+        }
+        return true
     }
 
     func setVoxel(_ x: Int, _ y: Int, _ z: Int, _ m: UInt8) {
         if !inBounds(x, y, z) { return }
         let i = index(x, y, z)
-        let old = grid[i]
+        let old = voxel(x, y, z)
         if old == Mat.fire && m != Mat.fire {
             fireTimers.removeValue(forKey: i)
         }
-        writeVoxel(x, y, z, m)
+        guard writeVoxel(x, y, z, m) else { return }
         if Mat.isSolid(old) && !Mat.isSolid(m) {
             noteRemovedVoxel(x, y, z)
         }
         if m == Mat.fire && old != Mat.fire && fireTimers[i] == nil {
             fireTimers[i] = Float.random(in: 2.5...5.0)
         }
-        markDirty(x, y, z)
     }
 
-    /// Écriture battant de porte : occupation et zones sales
-    /// maintenues, mais aucune graine d'effondrement ni minuteur de
-    /// feu — ouvrir/fermer/poser un battant ne doit ni faire tomber
-    /// le mur voisin ni enflammer quoi que ce soit.
     func setVoxelForDoor(_ x: Int, _ y: Int, _ z: Int, _ m: UInt8) {
         if !inBounds(x, y, z) { return }
         let i = index(x, y, z)
-        if grid[i] == Mat.fire && m != Mat.fire {
+        if voxel(x, y, z) == Mat.fire && m != Mat.fire {
             fireTimers.removeValue(forKey: i)
         }
-        writeVoxel(x, y, z, m)
-        markDirty(x, y, z)
+        _ = writeVoxel(x, y, z, m)
     }
 
-    /// Écriture de construction, dans les coordonnées locales du
-    /// builder courant (échelle/décalage appliqués par `fill`).
     func putRaw(_ x: Int, _ y: Int, _ z: Int, _ m: UInt8) {
         fill(x, x, y, y, z, z, m)
     }
-
-    /// Lecture de construction en coordonnées locales.
     func buildVoxel(_ x: Int, _ y: Int, _ z: Int) -> UInt8 {
-        return voxel(mapBuildX(x), y, mapBuildZ(z))
+        voxel(x, y, z)
     }
 
-    private func mapBuildX(_ v: Int) -> Int {
-        return buildOffsetX + Int(Float(v) * buildScale)
-    }
-
-    private func mapBuildZ(_ v: Int) -> Int {
-        return buildOffsetZ + Int(Float(v) * buildScale)
-    }
-
-    /// Recalcule les compteurs d'occupation depuis la grille.
-    /// Balayage unique de 49 M d'octets en pointeur brut (~dizaines de
-    /// ms), uniquement à la construction, au chargement et à la
-    /// migration — jamais pendant le gameplay.
-    private func rebuildOccupancy() {
-        for i in brickCounts.indices { brickCounts[i] = 0 }
-        for i in superCounts.indices { superCounts[i] = 0 }
-        let w = World.width
-        let d = World.depth
-        grid.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            for y in 0..<World.height {
-                let by = y >> 3
-                let sy = y >> 5
-                for z in 0..<d {
-                    let row = base + (y * d + z) * w
-                    let brickRow = (by * World.brickDepth + (z >> 3))
-                        * World.brickWidth
-                    let superRow = (sy * World.superDepth + (z >> 5))
-                        * World.superWidth
-                    var x = 0
-                    while x < w {
-                        // Compte les non-air du tronçon de brique (8 en x).
-                        var n = 0
-                        for k in 0..<8 where row[x + k] != Mat.air {
-                            n += 1
-                        }
-                        if n > 0 {
-                            brickCounts[brickRow + (x >> 3)] += UInt16(n)
-                            superCounts[superRow + (x >> 5)] += UInt16(n)
-                        }
-                        x += 8
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Zones sales (upload GPU partiel)
-
-    private func markDirty(_ x: Int, _ y: Int, _ z: Int) {
-        markDirtyBox(x, y, z, x, y, z)
-    }
-
-    private func markDirtyBox(_ x0: Int, _ y0: Int, _ z0: Int,
-                              _ x1: Int, _ y1: Int, _ z1: Int) {
-        let loX = max(0, min(x0, x1))
-        let loY = max(0, min(y0, y1))
-        let loZ = max(0, min(z0, z1))
-        let hiX = min(World.width - 1, max(x0, x1))
-        let hiY = min(World.height - 1, max(y0, y1))
-        let hiZ = min(World.depth - 1, max(z0, z1))
-        if loX > hiX || loY > hiY || loZ > hiZ { return }
-
-        if let d = dirtyBox {
-            dirtyBox = (min: (min(d.min.0, loX), min(d.min.1, loY),
-                              min(d.min.2, loZ)),
-                        max: (max(d.max.0, hiX), max(d.max.1, hiY),
-                              max(d.max.2, hiZ)))
-        } else {
-            dirtyBox = (min: (loX, loY, loZ), max: (hiX, hiY, hiZ))
-        }
-
-        // Fusionne avec toute zone qui touche ou chevauche (à 1 voxel
-        // près) ; sinon nouvelle zone. Plafond dur : au-delà, tout
-        // retombe en une seule boîte union (upload plus gros mais
-        // borné, et seulement quand les dégâts sont partout).
-        var merged = (min: (loX, loY, loZ), max: (hiX, hiY, hiZ))
-        var i = 0
-        while i < dirtyBoxes.count {
-            let b = dirtyBoxes[i]
-            let touches = merged.min.0 <= b.max.0 + 1
-                && b.min.0 <= merged.max.0 + 1
-                && merged.min.1 <= b.max.1 + 1
-                && b.min.1 <= merged.max.1 + 1
-                && merged.min.2 <= b.max.2 + 1
-                && b.min.2 <= merged.max.2 + 1
-            if touches {
-                merged = (min: (min(merged.min.0, b.min.0),
-                                min(merged.min.1, b.min.1),
-                                min(merged.min.2, b.min.2)),
-                          max: (max(merged.max.0, b.max.0),
-                                max(merged.max.1, b.max.1),
-                                max(merged.max.2, b.max.2)))
-                dirtyBoxes.remove(at: i)
-            } else {
-                i += 1
-            }
-        }
-        dirtyBoxes.append(merged)
-        if dirtyBoxes.count > World.maxDirtyBoxes, let union = dirtyBox {
-            dirtyBoxes = [union]
-        }
-    }
-
-    func clearDirty() {
-        dirtyBox = nil
-        dirtyBoxes.removeAll()
-    }
-
-    /// Coordonnée voxel (entière) contenant un point en mètres.
-    private func voxelCoord(_ p: SIMD3<Float>) -> (Int, Int, Int) {
-        let inv = 1.0 / World.voxelSize
-        let fx = clampf(p.x * inv, -1000, 1000)
-        let fy = clampf(p.y * inv, -1000, 1000)
-        let fz = clampf(p.z * inv, -1000, 1000)
-        return (Int(fx.rounded(.down)),
-                Int(fy.rounded(.down)),
-                Int(fz.rounded(.down)))
-    }
-
-    func materialAt(_ p: SIMD3<Float>) -> UInt8 {
-        let c = voxelCoord(p)
-        return voxel(c.0, c.1, c.2)
-    }
-
-    func isSolidAt(_ p: SIMD3<Float>) -> Bool {
-        return Mat.isSolid(materialAt(p))
+    /// Réinitialise tout le stockage creux (nouvelle map).
+    func resetSparseWorld() {
+        brickStates = [UInt8](repeating: BrickState.empty.rawValue,
+                              count: World.brickCount)
+        brickSlots = [UInt16](repeating: 0, count: World.brickCount)
+        brickRecipeIDs = [UInt16](repeating: 0, count: World.brickCount)
+        recipes = []
+        recipeLookup = [:]
+        allocatedData = Array(repeating: nil,
+                              count: World.maxAllocatedBricks)
+        allocatedNonAir = [UInt16](repeating: 0,
+                                   count: World.maxAllocatedBricks)
+        freeSlots = Array((0..<World.maxAllocatedBricks).reversed())
+        allocatedBrickCount = 0
+        sentinelBrickCount = 0
+        brickCapRefusals = 0
+        cachedBrick = -1
+        cachedSlot = -1
+        dirtyBrickIndices = []
+        dirtyIndex = true
+        dirtyRecipes = true
+        loadedLegacySave = false
     }
 
     // MARK: - Raycast (DDA voxel)
@@ -460,9 +552,9 @@ final class World {
             return (destroyed: 0, particles: [], chunks: [])
         }
         let radius = min(radius, 400)
-        let centerVoxel = SIMD3(clampf(centerVoxel.x, -1000, 1000),
-                                clampf(centerVoxel.y, -1000, 1000),
-                                clampf(centerVoxel.z, -1000, 1000))
+        let centerVoxel = SIMD3(clampf(centerVoxel.x, -100, Float(World.width + 100)),
+                                clampf(centerVoxel.y, -100, Float(World.height + 100)),
+                                clampf(centerVoxel.z, -100, Float(World.depth + 100)))
         let reach = radius + (igniteRim ? 2.0 : 0.0)
         let x0 = max(0, Int((centerVoxel.x - reach - 1).rounded(.down)))
         let x1 = min(World.width - 1, Int((centerVoxel.x + reach + 1).rounded(.up)))
@@ -490,10 +582,10 @@ final class World {
                     let d2 = dx * dx + dy * dy + dz * dz
                     if d2 > rim2 { continue }
                     let i = index(x, y, z)
-                    let m = grid[i]
+                    let m = voxel(x, y, z)
                     if d2 <= r2 {
-                        if Mat.isSolid(m) && Mat.hardness(m) <= maxHardness {
-                            writeVoxel(x, y, z, Mat.air)
+                        if Mat.isSolid(m) && Mat.hardness(m) <= maxHardness
+                            && writeVoxel(x, y, z, Mat.air) {
                             destroyedIdx.append(i)
                             destroyedMat.append(m)
                             if x < loX { loX = x }
@@ -514,7 +606,6 @@ final class World {
 
         let destroyed = destroyedIdx.count
         if destroyed == 0 { return (destroyed: 0, particles: [], chunks: []) }
-        markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
         // Graines de l'effondrement localisé : voisins solides des
         // voxels retirés, examinés au prochain collapse().
         for i in destroyedIdx {
@@ -654,7 +745,7 @@ final class World {
                         continue
                     }
                     let i = index(x, y, z)
-                    let m = grid[i]
+                    let m = voxel(x, y, z)
                     if m != Mat.air && m != Mat.water { continue }
                     // Intersection voxel / boîte joueur.
                     let vMinX = Float(x) * World.voxelSize
@@ -665,7 +756,7 @@ final class World {
                         && vMinZ < pMaxZ && vMinZ + World.voxelSize > pMinZ {
                         continue
                     }
-                    writeVoxel(x, y, z, material)
+                    guard writeVoxel(x, y, z, material) else { continue }
                     if material == Mat.fire && fireTimers[i] == nil {
                         fireTimers[i] = Float.random(in: 2.5...5.0)
                     }
@@ -680,7 +771,6 @@ final class World {
             }
         }
         if placed > 0 {
-            markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
         }
         return placed
     }
@@ -700,68 +790,140 @@ final class World {
         fireAccumulator = 0
     }
 
-    /// Terrain vide du créateur : parcelle délimitée au centre de la
-    /// grille fixe 704 x 128 x 544 (aucune refonte du renderer/DDA).
-    /// Sol propre quadrillé façon plan (dallage tous les 2 m, axes
-    /// centraux rouges), haie périmétrale qui contient le joueur,
-    /// poteaux d'angle repères. Hors parcelle : le vide.
+    /// Terrain vide du créateur : parcelle au centre de l'emprise
+    /// creuse, sol en sentinelles, quadrillage de plan en recettes
+    /// de surface, haie périmétrale. Hors parcelle : vide/terre.
     func buildEmptyPlot(bounds: MapBounds) {
         alarmPanels = []
         doors = []
         loot = []
         cameras = []
-        grid = [UInt8](repeating: Mat.air, count: grid.count)
+        propaneTanks = []
+        resetSparseWorld()
         fireTimers.removeAll()
         fireAccumulator = 0
         disturbanceSeeds.removeAll()
         rngState = 0x2545F491
-        occupancyDeferred = true
-        buildScale = 1
-        buildOffsetX = 0
-        buildOffsetZ = 0
-
-        fill(bounds.minX, bounds.maxX, 0, 3, bounds.minZ, bounds.maxZ,
-             Mat.dirt)
-        fill(bounds.minX, bounds.maxX, 4, 4, bounds.minZ, bounds.maxZ,
-             Mat.grass)
-        // Quadrillage de plan : dallage tous les 20 voxels (2 m).
+        installGroundSentinels(surface: Mat.grass)
+        // Parcelle : dallage clair, axes centraux rouges, en
+        // recettes de surface quand la brique est encore sentinelle.
+        setSurfaceRect(bounds.minX, bounds.maxX, bounds.minZ,
+                       bounds.maxZ, Mat.pavement)
         var gx = bounds.minX
         while gx <= bounds.maxX {
-            fill(gx, gx, 4, 4, bounds.minZ, bounds.maxZ, Mat.pavement)
+            setSurfaceRect(gx, gx, bounds.minZ, bounds.maxZ, Mat.grass)
             gx += 20
         }
         var gz = bounds.minZ
         while gz <= bounds.maxZ {
-            fill(bounds.minX, bounds.maxX, 4, 4, gz, gz, Mat.pavement)
+            setSurfaceRect(bounds.minX, bounds.maxX, gz, gz, Mat.grass)
             gz += 20
         }
-        // Axes centraux rouges (repère d'origine du plan).
         let cx = (bounds.minX + bounds.maxX) / 2
         let cz = (bounds.minZ + bounds.maxZ) / 2
-        fill(cx, cx, 4, 4, bounds.minZ, bounds.maxZ, Mat.red)
-        fill(bounds.minX, bounds.maxX, 4, 4, cz, cz, Mat.red)
-        // Haie périmétrale (0,7 m) : contient le joueur en test, se
-        // détruit/peint comme le reste si le joueur veut ouvrir.
-        perimeterWalls(bounds.minX, bounds.maxX, bounds.minZ, bounds.maxZ,
-                       5, 11, Mat.hedge)
+        setSurfaceRect(cx, cx, bounds.minZ, bounds.maxZ, Mat.red)
+        setSurfaceRect(bounds.minX, bounds.maxX, cz, cz, Mat.red)
+        let g = World.groundY
+        perimeterWalls(bounds.minX, bounds.maxX, bounds.minZ,
+                       bounds.maxZ, g + 1, g + 7, Mat.hedge)
         perimeterWalls(bounds.minX + 1, bounds.maxX - 1,
-                       bounds.minZ + 1, bounds.maxZ - 1, 5, 8, Mat.hedge)
-        // Poteaux d'angle métal : repères visibles de loin.
-        for (px, pz) in [(bounds.minX, bounds.minZ), (bounds.maxX, bounds.minZ),
-                         (bounds.minX, bounds.maxZ), (bounds.maxX, bounds.maxZ)] {
-            fill(px, px, 5, 24, pz, pz, Mat.metal)
-            fill(px, px, 25, 25, pz, pz, Mat.red)
+                       bounds.minZ + 1, bounds.maxZ - 1,
+                       g + 1, g + 4, Mat.hedge)
+        for (px, pz) in [(bounds.minX, bounds.minZ),
+                         (bounds.maxX, bounds.minZ),
+                         (bounds.minX, bounds.maxZ),
+                         (bounds.maxX, bounds.maxZ)] {
+            fill(px, px, g + 1, g + 20, pz, pz, Mat.metal)
+            fill(px, px, g + 21, g + 21, pz, pz, Mat.red)
         }
-
-        spawn = SIMD3(Float(cx) * World.voxelSize + 0.05, 0.5,
+        spawn = SIMD3(Float(cx) * World.voxelSize + 0.05,
+                      World.groundMeters,
                       Float(bounds.maxZ - 24) * World.voxelSize)
-        escapeCenter = SIMD3(Float(cx) * World.voxelSize + 0.05, 0.5,
+        escapeCenter = SIMD3(Float(cx) * World.voxelSize + 0.05,
+                             World.groundMeters,
                              Float(bounds.minZ + 24) * World.voxelSize)
-        occupancyDeferred = false
-        rebuildOccupancy()
-        clearDirty()
-        markDirtyBox(0, 0, 0, World.width - 1, World.height - 1,
-                     World.depth - 1)
+        markAllDirty()
+    }
+
+    /// Sol/sous-sol sentinelles sur toute l'emprise : roche y0,
+    /// terre y1, surface y2 en strates (top local 0). Aucune brique
+    /// allouée, quelle que soit la surface.
+    func installGroundSentinels(surface: UInt8) {
+        for bz in 0..<World.brickDepth {
+            for bx in 0..<World.brickWidth {
+                setSentinelBrick(brickIndex(bx: bx, by: 0, bz: bz),
+                                 recipe: .uniform(Mat.stone))
+                setSentinelBrick(brickIndex(bx: bx, by: 1, bz: bz),
+                                 recipe: .uniform(Mat.dirt))
+                setSentinelBrick(
+                    brickIndex(bx: bx, by: 2, bz: bz),
+                    recipe: .strata(fill: Mat.dirt, surface: surface,
+                                    topLocal: 0))
+            }
+        }
+    }
+
+    /// Peint la couche de surface y=groundY sur un rectangle :
+    /// recette sentinelle modifiée si la brique l'est encore
+    /// (rectangle local ou surface entière), écriture voxel sinon.
+    func setSurfaceRect(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+                        _ m: UInt8) {
+        let xa = max(0, min(x0, x1)), xb = min(World.width - 1, max(x0, x1))
+        let za = max(0, min(z0, z1)), zb = min(World.depth - 1, max(z0, z1))
+        if xa > xb || za > zb { return }
+        for bz in (za >> 4)...(zb >> 4) {
+            for bx in (xa >> 4)...(xb >> 4) {
+                let bi = brickIndex(bx: bx, by: 2, bz: bz)
+                let lx0 = max(xa, bx * 16) - bx * 16
+                let lx1 = min(xb, bx * 16 + 15) - bx * 16
+                let lz0 = max(za, bz * 16) - bz * 16
+                let lz1 = min(zb, bz * 16 + 15) - bz * 16
+                if brickStates[bi] == BrickState.sentinel.rawValue {
+                    let rid = Int(brickRecipeIDs[bi]) - 1
+                    if rid >= 0 && rid < recipes.count {
+                        var recipe = recipes[rid]
+                        if recipe.kind == 1 && recipe.topLocal == 0 {
+                            if lx0 == 0 && lx1 == 15 && lz0 == 0 && lz1 == 15 {
+                                recipe.surfaceMat = m
+                                recipe.overlayMat = Mat.air
+                            } else if recipe.overlayMat == Mat.air
+                                || recipe.overlayMat == m {
+                                // Fusionne les rectangles de même
+                                // matériau (routes alignées).
+                                if recipe.overlayMat == m {
+                                    recipe.rectX0 = UInt8(min(Int(recipe.rectX0), lx0))
+                                    recipe.rectX1 = UInt8(max(Int(recipe.rectX1), lx1))
+                                    recipe.rectZ0 = UInt8(min(Int(recipe.rectZ0), lz0))
+                                    recipe.rectZ1 = UInt8(max(Int(recipe.rectZ1), lz1))
+                                } else {
+                                    recipe.overlayMat = m
+                                    recipe.rectX0 = UInt8(lx0)
+                                    recipe.rectX1 = UInt8(lx1)
+                                    recipe.rectZ0 = UInt8(lz0)
+                                    recipe.rectZ1 = UInt8(lz1)
+                                }
+                            } else {
+                                // Deux overlays différents dans la
+                                // même brique : matérialiser.
+                                for z in (bz * 16 + lz0)...(bz * 16 + lz1) {
+                                    for x in (bx * 16 + lx0)...(bx * 16 + lx1) {
+                                        _ = writeVoxel(x, World.groundY, z, m)
+                                    }
+                                }
+                                continue
+                            }
+                            setSentinelBrick(bi, recipe: recipe)
+                            continue
+                        }
+                    }
+                }
+                for z in (bz * 16 + lz0)...(bz * 16 + lz1) {
+                    for x in (bx * 16 + lx0)...(bx * 16 + lx1) {
+                        _ = writeVoxel(x, World.groundY, z, m)
+                    }
+                }
+            }
+        }
     }
 
     /// Coup de pinceau de l'éditeur : sphère de rayon `radius` voxels
@@ -774,7 +936,7 @@ final class World {
                      material: UInt8, mode: EditorBrushMode,
                      bounds: MapBounds) -> [EditorVoxelChange] {
         let r = max(0, min(radius, 12))
-        let yMin = mode == .paint ? 4 : 5
+        let yMin = mode == .paint ? World.groundY : World.groundY + 1
         let x0 = max(bounds.minX, center.0 - r)
         let x1 = min(bounds.maxX, center.0 + r)
         let y0 = max(yMin, center.1 - r)
@@ -794,7 +956,7 @@ final class World {
                     let dz = z - center.2
                     if dx * dx + dy * dy + dz * dz > r2 { continue }
                     let i = index(x, y, z)
-                    let old = grid[i]
+                    let old = voxel(x, y, z)
                     let new: UInt8
                     switch mode {
                     case .build:
@@ -811,7 +973,7 @@ final class World {
                     if old == Mat.fire {
                         fireTimers.removeValue(forKey: i)
                     }
-                    writeVoxel(x, y, z, new)
+                    guard writeVoxel(x, y, z, new) else { continue }
                     changes.append(EditorVoxelChange(index: i, old: old,
                                                      new: new))
                     if x < loX { loX = x }
@@ -824,7 +986,6 @@ final class World {
             }
         }
         if !changes.isEmpty {
-            markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
         }
         return changes
     }
@@ -837,16 +998,16 @@ final class World {
         var hiX = -1, hiY = -1, hiZ = -1
         for change in changes {
             let i = change.index
-            guard i >= 0 && i < grid.count else { continue }
+            guard i >= 0 && i < World.width * World.height * World.depth else { continue }
             let x = i % World.width
             let tmp = i / World.width
             let z = tmp % World.depth
             let y = tmp / World.depth
             let value = useNewValues ? change.new : change.old
-            if grid[i] == Mat.fire && value != Mat.fire {
+            if voxelAtIndex(i) == Mat.fire && value != Mat.fire {
                 fireTimers.removeValue(forKey: i)
             }
-            writeVoxel(x, y, z, value)
+            _ = writeVoxel(x, y, z, value)
             if x < loX { loX = x }
             if y < loY { loY = y }
             if z < loZ { loZ = z }
@@ -855,7 +1016,6 @@ final class World {
             if z > hiZ { hiZ = z }
         }
         if hiX >= 0 {
-            markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
         }
     }
 
@@ -865,7 +1025,7 @@ final class World {
     private func igniteVoxel(_ x: Int, _ y: Int, _ z: Int) {
         if !inBounds(x, y, z) { return }
         let i = index(x, y, z)
-        let m = grid[i]
+        let m = voxel(x, y, z)
         if m == Mat.fire {
             if fireTimers[i] == nil {
                 fireTimers[i] = Float.random(in: 2.5...5.0)
@@ -874,7 +1034,7 @@ final class World {
         }
         if !Mat.isFlammable(m) { return }
         if fireTimers.count >= World.maxBurning { return }
-        writeVoxel(x, y, z, Mat.fire)
+        guard writeVoxel(x, y, z, Mat.fire) else { return }
         // Le feu ne soutient rien : ce qui reposait dessus peut tomber.
         noteRemovedVoxel(x, y, z)
         switch m {
@@ -885,15 +1045,14 @@ final class World {
         default:
             fireTimers[i] = Float.random(in: 3.5...7.0)
         }
-        markDirty(x, y, z)
     }
 
     func igniteSphere(centerVoxel: SIMD3<Float>, radius: Float) {
         if !radius.isFinite || radius < 0 { return }
         let radius = min(radius, 400)
-        let centerVoxel = SIMD3(clampf(centerVoxel.x, -1000, 1000),
-                                clampf(centerVoxel.y, -1000, 1000),
-                                clampf(centerVoxel.z, -1000, 1000))
+        let centerVoxel = SIMD3(clampf(centerVoxel.x, -100, Float(World.width + 100)),
+                                clampf(centerVoxel.y, -100, Float(World.height + 100)),
+                                clampf(centerVoxel.z, -100, Float(World.depth + 100)))
         let x0 = max(0, Int((centerVoxel.x - radius - 1).rounded(.down)))
         let x1 = min(World.width - 1, Int((centerVoxel.x + radius + 1).rounded(.up)))
         let y0 = max(0, Int((centerVoxel.y - radius - 1).rounded(.down)))
@@ -973,7 +1132,7 @@ final class World {
         var toIgnite: [Int] = []
 
         for i in burning {
-            if grid[i] != Mat.fire {
+            if voxelAtIndex(i) != Mat.fire {
                 // Remplacé/détruit de l'extérieur entre-temps.
                 fireTimers.removeValue(forKey: i)
                 continue
@@ -990,7 +1149,7 @@ final class World {
             for k in 0..<6 {
                 let x = nx[k], y = ny[k], z = nz[k]
                 if !inBounds(x, y, z) { continue }
-                let m = grid[index(x, y, z)]
+                let m = voxel(x, y, z)
                 if !Mat.isFlammable(m) { continue }
                 var p: Float = 0.14
                 switch m {
@@ -1014,15 +1173,14 @@ final class World {
             if left <= 0 {
                 // Cendre persistante si le voxel brûlé était soutenu,
                 // sinon le feu consume tout (rien à déposer en l'air).
-                let belowSolid = vy > 0 && Mat.isSolid(grid[i - World.width * World.depth])
+                let belowSolid = vy > 0 && Mat.isSolid(voxel(vx, vy - 1, vz))
                 let remains = (belowSolid && Float.random(in: 0...1) < 0.38)
                     ? Mat.ash : Mat.air
-                writeVoxel(vx, vy, vz, remains)
+                _ = writeVoxel(vx, vy, vz, remains)
                 if remains == Mat.air {
                     noteRemovedVoxel(vx, vy, vz)
                 }
                 fireTimers.removeValue(forKey: i)
-                markDirty(vx, vy, vz)
                 burnedOut += 1
             } else {
                 fireTimers[i] = left
@@ -1107,7 +1265,7 @@ final class World {
     private func addDisturbanceSeed(_ x: Int, _ y: Int, _ z: Int) {
         if !inBounds(x, y, z) { return }
         let i = index(x, y, z)
-        if !Mat.isSolid(grid[i]) { return }
+        if !Mat.isSolid(voxel(x, y, z)) { return }
         if disturbanceSeeds.count < World.maxDisturbanceSeeds {
             disturbanceSeeds.append(i)
         } else if i & 7 == 0 {
@@ -1124,173 +1282,93 @@ final class World {
         }
         let rawSeeds = disturbanceSeeds
         disturbanceSeeds.removeAll(keepingCapacity: true)
-
-        let total = World.width * World.height * World.depth
-        if collapseVisited.count != (total + 7) / 8 {
-            collapseVisited = [UInt8](repeating: 0, count: (total + 7) / 8)
+        // Bitset creux : un bloc de 512 octets par brique visitée,
+        // alloué seulement pour les briques touchées par les graines
+        // ou la composante. Aucun bitset dense sur 393 M de cellules.
+        var visited: [Int: [UInt8]] = [:]
+        func isVisited(_ x: Int, _ y: Int, _ z: Int) -> Bool {
+            let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
+            guard let bits = visited[bi] else { return false }
+            let li = ((y & 15) * 16 + (z & 15)) * 16 + (x & 15)
+            return bits[li >> 3] & (UInt8(1) << UInt8(li & 7)) != 0
         }
-
-        // Déduplication des graines via le bitset (une explosion en
-        // produit des milliers, souvent les mêmes voxels).
-        var seeds: [Int] = []
-        seeds.reserveCapacity(min(rawSeeds.count, 65_536))
+        func markVisited(_ x: Int, _ y: Int, _ z: Int) {
+            let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
+            var bits = visited[bi]
+                ?? [UInt8](repeating: 0, count: World.brickVoxelCount / 8)
+            let li = ((y & 15) * 16 + (z & 15)) * 16 + (x & 15)
+            bits[li >> 3] |= UInt8(1) << UInt8(li & 7)
+            visited[bi] = bits
+        }
+        var seeds: [(Int, Int, Int)] = []
         for i in rawSeeds {
-            if i < 0 || i >= total { continue }
-            if !Mat.isSolid(grid[i]) { continue }
-            let byte = i >> 3
-            let mask = UInt8(1) << UInt8(i & 7)
-            if collapseVisited[byte] & mask != 0 { continue }
-            collapseVisited[byte] |= mask
-            seeds.append(i)
+            let c = coords(ofIndex: i)
+            if !inBounds(c.0, c.1, c.2) { continue }
+            if isVisited(c.0, c.1, c.2) { continue }
+            if !Mat.isSolid(voxel(c.0, c.1, c.2)) { continue }
+            markVisited(c.0, c.1, c.2)
+            seeds.append(c)
         }
-        for i in seeds {
-            collapseVisited[i >> 3] &= ~(UInt8(1) << UInt8(i & 7))
-        }
-
-        let w = World.width
-        let d = World.depth
-        var visitedList: [Int] = []
-        visitedList.reserveCapacity(65_536)
+        // Les graines dédupliquées repartent non visitées pour le DFS.
+        visited.removeAll()
         var removedIdx: [Int] = []
         var removedMat: [UInt8] = []
-        var loX = w - 1, loY = World.height - 1, loZ = d - 1
-        var hiX = 0, hiY = 0, hiZ = 0
         var budget = World.collapseVisitBudget
-
-        // Coordonnées packées dans un Int : x 10 bits, z 10 bits, y le
-        // reste (704 et 544 < 1024). Évite divisions/modulos par voxel.
+        // Coordonnées packées : x 11 bits, z 11 bits, y au-dessus.
+        func pack(_ x: Int, _ y: Int, _ z: Int) -> Int {
+            (y << 22) | (z << 11) | x
+        }
         for seed in seeds {
             if budget <= 0 { break }
-            if collapseVisited[seed >> 3]
-                & (UInt8(1) << UInt8(seed & 7)) != 0 { continue }
-            if !Mat.isSolid(grid[seed]) { continue }
-
-            let seedX = seed % w
-            let seedTmp = seed / w
-            let seedZ = seedTmp % d
-            let seedY = seedTmp / d
-            var stack: [Int] = [(seedY << 20) | (seedZ << 10) | seedX]
-            collapseVisited[seed >> 3] |= UInt8(1) << UInt8(seed & 7)
-            visitedList.append(seed)
+            if isVisited(seed.0, seed.1, seed.2) { continue }
+            if !Mat.isSolid(voxel(seed.0, seed.1, seed.2)) { continue }
+            var stack: [Int] = [pack(seed.0, seed.1, seed.2)]
+            markVisited(seed.0, seed.1, seed.2)
             var component: [Int] = []
             var grounded = false
-
             while let packed = stack.popLast() {
                 component.append(packed)
                 budget -= 1
-                if budget < 0 {
-                    // Budget épuisé : supposé soutenu, on ne retire rien.
+                if budget < 0 { grounded = true; break }
+                let x = packed & 2047
+                let z = (packed >> 11) & 2047
+                let y = packed >> 22
+                // Soutien : surface du domaine, dalle de sous-sol,
+                // ou voxel sentinelle (sol/terre uniforme).
+                if y <= World.groundY || y <= 6
+                    || brickStates[brickIndex(bx: x >> 4, by: y >> 4,
+                                              bz: z >> 4)]
+                        == BrickState.sentinel.rawValue {
                     grounded = true
                     break
                 }
-                let x = packed & 1023
-                let z = (packed >> 10) & 1023
-                let y = packed >> 20
-                if y <= 4 {
-                    // Sol atteint : la composante tient.
-                    grounded = true
-                    break
-                }
-                // Voisins empilés dans l'ordre inverse de priorité :
-                // le bas est dépilé en premier (plongée vers le sol),
-                // puis les côtés, puis le haut.
-                // +y
-                if y < World.height - 1 {
-                    let n = packed + (1 << 20)
-                    let ni = ((y + 1) * d + z) * w + x
-                    if collapseVisited[ni >> 3]
-                        & (UInt8(1) << UInt8(ni & 7)) == 0
-                        && Mat.isSolid(grid[ni]) {
-                        collapseVisited[ni >> 3] |= UInt8(1) << UInt8(ni & 7)
-                        visitedList.append(ni)
-                        stack.append(n)
-                    }
-                }
-                // +x
-                if x < w - 1 {
-                    let ni = (y * d + z) * w + x + 1
-                    if collapseVisited[ni >> 3]
-                        & (UInt8(1) << UInt8(ni & 7)) == 0
-                        && Mat.isSolid(grid[ni]) {
-                        collapseVisited[ni >> 3] |= UInt8(1) << UInt8(ni & 7)
-                        visitedList.append(ni)
-                        stack.append(packed + 1)
-                    }
-                }
-                // -x
-                if x > 0 {
-                    let ni = (y * d + z) * w + x - 1
-                    if collapseVisited[ni >> 3]
-                        & (UInt8(1) << UInt8(ni & 7)) == 0
-                        && Mat.isSolid(grid[ni]) {
-                        collapseVisited[ni >> 3] |= UInt8(1) << UInt8(ni & 7)
-                        visitedList.append(ni)
-                        stack.append(packed - 1)
-                    }
-                }
-                // +z
-                if z < d - 1 {
-                    let ni = (y * d + z + 1) * w + x
-                    if collapseVisited[ni >> 3]
-                        & (UInt8(1) << UInt8(ni & 7)) == 0
-                        && Mat.isSolid(grid[ni]) {
-                        collapseVisited[ni >> 3] |= UInt8(1) << UInt8(ni & 7)
-                        visitedList.append(ni)
-                        stack.append(packed + (1 << 10))
-                    }
-                }
-                // -z
-                if z > 0 {
-                    let ni = (y * d + z - 1) * w + x
-                    if collapseVisited[ni >> 3]
-                        & (UInt8(1) << UInt8(ni & 7)) == 0
-                        && Mat.isSolid(grid[ni]) {
-                        collapseVisited[ni >> 3] |= UInt8(1) << UInt8(ni & 7)
-                        visitedList.append(ni)
-                        stack.append(packed - (1 << 10))
-                    }
-                }
-                // -y (dépilé en premier)
-                if y > 0 {
-                    let ni = ((y - 1) * d + z) * w + x
-                    if collapseVisited[ni >> 3]
-                        & (UInt8(1) << UInt8(ni & 7)) == 0
-                        && Mat.isSolid(grid[ni]) {
-                        collapseVisited[ni >> 3] |= UInt8(1) << UInt8(ni & 7)
-                        visitedList.append(ni)
-                        stack.append(packed - (1 << 20))
-                    }
+                let neighbors = [(x, y + 1, z), (x + 1, y, z),
+                                 (x - 1, y, z), (x, y, z + 1),
+                                 (x, y, z - 1), (x, y - 1, z)]
+                for n in neighbors {
+                    if !inBounds(n.0, n.1, n.2) { continue }
+                    if isVisited(n.0, n.1, n.2) { continue }
+                    if !Mat.isSolid(voxel(n.0, n.1, n.2)) { continue }
+                    markVisited(n.0, n.1, n.2)
+                    stack.append(pack(n.0, n.1, n.2))
                 }
             }
-
             if grounded { continue }
-            // Composante flottante explorée en entier : elle tombe.
             for packed in component {
-                let x = packed & 1023
-                let z = (packed >> 10) & 1023
-                let y = packed >> 20
-                let i = (y * d + z) * w + x
-                removedIdx.append(i)
-                removedMat.append(grid[i])
-                writeVoxel(x, y, z, Mat.air)
-                if x < loX { loX = x }
-                if y < loY { loY = y }
-                if z < loZ { loZ = z }
-                if x > hiX { hiX = x }
-                if y > hiY { hiY = y }
-                if z > hiZ { hiZ = z }
+                let x = packed & 2047
+                let z = (packed >> 11) & 2047
+                let y = packed >> 22
+                let m = voxel(x, y, z)
+                if writeVoxel(x, y, z, Mat.air) {
+                    removedIdx.append(index(x, y, z))
+                    removedMat.append(m)
+                }
             }
         }
-
-        // Nettoyage du bitset : uniquement les bits posés.
-        for i in visitedList {
-            collapseVisited[i >> 3] &= ~(UInt8(1) << UInt8(i & 7))
-        }
-
         let removed = removedIdx.count
         if removed == 0 { return (removed: 0, particles: [], chunks: []) }
-        markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
-
+        let w = World.width
+        let d = World.depth
         // Les morceaux effondrés tombent puis restent en tas de gravats.
         // Plafonds inchangés : 260 morceaux dynamiques, ~9000 voxels
         // déposés, compaction 0,5. Échantillonnage régulier sur la
@@ -1411,21 +1489,17 @@ final class World {
     /// du solide le plus haut, en cherchant depuis `fromY` vers le bas
     /// (pour déposer sur un toit si le morceau y a atterri, pas dessous).
     private func depositSurfaceY(x: Int, z: Int, fromY: Int) -> Int? {
-        if x < 0 || x >= World.width || z < 0 || z >= World.depth { return nil }
+        if x < 0 || x >= World.width || z < 0 || z >= World.depth {
+            return nil
+        }
         var y = min(fromY, World.height - 2)
         while y >= 0 {
-            // Saut de brique vide : une colonne d'air au-dessus d'un
-            // toit ou d'un jardin se traverse en quelques lectures
-            // au lieu de descendre voxel par voxel.
-            let bi = ((y >> 3) * World.brickDepth + (z >> 3))
-                * World.brickWidth + (x >> 3)
-            if brickCounts[bi] == 0 {
-                y = (y & ~7) - 1
+            let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
+            if brickStates[bi] == BrickState.empty.rawValue {
+                y = (y & ~15) - 1
                 continue
             }
-            if Mat.isSolid(grid[index(x, y, z)]) {
-                return y + 1
-            }
+            if Mat.isSolid(voxel(x, y, z)) { return y + 1 }
             y -= 1
         }
         return 0
@@ -1477,7 +1551,7 @@ final class World {
                 }
                 if y < 2 || y >= World.height - 1 { continue }
                 if Float(y) > landingY + 18 { continue }
-                let existing = grid[index(x, y, z)]
+                let existing = voxel(x, y, z)
                 if existing != Mat.air && existing != Mat.water
                     && existing != Mat.fire {
                     continue
@@ -1497,7 +1571,7 @@ final class World {
                 // Pas sur la zone de fuite ni sur un butin au sol.
                 let escDx = px + 0.05 - escapeCenter.x
                 let escDz = pz + 0.05 - escapeCenter.z
-                if escDx * escDx + escDz * escDz < 4.0 && y < 14 { continue }
+                if escDx * escDx + escDz * escDz < 4.0 && y < World.groundY + 10 { continue }
                 var onLoot = false
                 for spotPos in lootSpots {
                     let lx = px + 0.05 - spotPos.x
@@ -1521,8 +1595,9 @@ final class World {
                 }
             }
             guard let spot = best else { continue }
-            writeVoxel(spot.x, spot.y, spot.z,
-                       depositedMaterial(for: material))
+            guard writeVoxel(spot.x, spot.y, spot.z,
+                             depositedMaterial(for: material))
+            else { continue }
             placed += 1
             if spot.x < loX { loX = spot.x }
             if spot.y < loY { loY = spot.y }
@@ -1532,7 +1607,6 @@ final class World {
             if spot.z > hiZ { hiZ = spot.z }
         }
         if placed > 0 {
-            markDirtyBox(loX, loY, loZ, hiX, hiY, hiZ)
         }
         return placed
     }
@@ -1557,40 +1631,57 @@ final class World {
         return true
     }
 
-    // MARK: - Sauvegarde (RLE)
+    // MARK: - Sauvegarde creuse VMW2 + migration VMW1
 
-    /// Format : "VMW1" + largeur/hauteur/profondeur (UInt16 LE), puis
-    /// paires (valeur UInt8, longueur UInt16 LE), longueurs plafonnées
-    /// à 65535 (les longs runs sont découpés). Même format qu'avant :
-    /// seules les dimensions de l'en-tête changent (704 x 128 x 544).
-    /// Balayage en pointeur brut : 49 M d'octets restent sous la
-    /// centaine de ms, contre plusieurs centaines en accès indexé.
+    /// VMW2 : en-tête dimensions, table des recettes, puis entrées
+    /// de briques non vides triées. Sentinelle = recette seule.
+    /// Allouée = RLE interne 4096 voxels. Aucun scan du volume.
     func encodeSave() -> Data {
-        // Un battant en plein pivotement se repose d'abord dans sa
-        // position de destination : jamais perdu entre deux états.
         finalizeDoorAnimations()
         var bytes: [UInt8] = []
         bytes.reserveCapacity(1 << 20)
-        bytes.append(contentsOf: [0x56, 0x4D, 0x57, 0x31])  // "VMW1"
+        bytes.append(contentsOf: [0x56, 0x4D, 0x57, 0x32]) // VMW2
         appendUInt16LE(&bytes, UInt16(World.width))
         appendUInt16LE(&bytes, UInt16(World.height))
         appendUInt16LE(&bytes, UInt16(World.depth))
-
-        grid.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            let n = buf.count
-            var i = 0
-            while i < n {
-                let value = base[i]
-                var run = 1
-                let maxRun = min(65535, n - i)
-                while run < maxRun && base[i + run] == value {
-                    run += 1
+        appendUInt16LE(&bytes, UInt16(recipes.count))
+        for r in recipes {
+            bytes.append(contentsOf: [r.kind, r.fillMat, r.surfaceMat,
+                                      r.overlayMat,
+                                      UInt8(bitPattern: r.topLocal),
+                                      r.rectX0, r.rectX1,
+                                      r.rectZ0, r.rectZ1])
+        }
+        var entries: [Int] = []
+        for bi in 0..<World.brickCount
+        where brickStates[bi] != BrickState.empty.rawValue {
+            entries.append(bi)
+        }
+        appendUInt32LE(&bytes, UInt32(entries.count))
+        for bi in entries {
+            appendUInt32LE(&bytes, UInt32(bi))
+            if brickStates[bi] == BrickState.sentinel.rawValue {
+                bytes.append(1)
+                appendUInt16LE(&bytes,
+                               UInt16(max(0, Int(brickRecipeIDs[bi]) - 1)))
+            } else {
+                bytes.append(2)
+                let data = allocatedBrickData(bi)
+                    ?? [UInt8](repeating: Mat.air,
+                               count: World.brickVoxelCount)
+                var i = 0
+                while i < data.count {
+                    let value = data[i] == Mat.fire ? Mat.air : data[i]
+                    var run = 1
+                    while i + run < data.count
+                        && (data[i + run] == Mat.fire
+                            ? Mat.air : data[i + run]) == value {
+                        run += 1
+                    }
+                    bytes.append(value)
+                    appendUInt16LE(&bytes, UInt16(run))
+                    i += run
                 }
-                bytes.append(value)
-                bytes.append(UInt8(run & 0xFF))
-                bytes.append(UInt8((run >> 8) & 0xFF))
-                i += run
             }
         }
         return Data(bytes)
@@ -1600,120 +1691,254 @@ final class World {
         bytes.append(UInt8(v & 0xFF))
         bytes.append(UInt8((v >> 8) & 0xFF))
     }
+    private func appendUInt32LE(_ bytes: inout [UInt8], _ v: UInt32) {
+        for shift in [0, 8, 16, 24] {
+            bytes.append(UInt8((v >> UInt32(shift)) & 0xFF))
+        }
+    }
 
-    /// Décode une sauvegarde. Deux tailles acceptées :
-    /// - 704 x 128 x 544 : la carte actuelle, chargée telle quelle ;
-    /// - 240 x 90 x 180 : ancienne carte, migrée explicitement. Le
-    ///   domaine neuf est reconstruit, puis l'ancienne grille est
-    ///   recollée à l'échelle 1,6 à l'emplacement de la villa (la
-    ///   destruction du joueur est conservée, agrandie comme la
-    ///   villa ; l'aile est, les jardins, les collines et le port sont neufs).
-    ///   Butin et caméras courants sont préservés pendant la migration
-    ///   pour ne pas réveiller les caméras en sandbox.
+    /// Décode VMW2 creux, ou migre VMW1 dense 704x128x544 /
+    /// 240x90x180 : les voxels anciens sont recollés en flux dans
+    /// le stockage creux, sol relevé de y=4 à y=32. Le monde n'est
+    /// muté qu'après validation complète du fichier.
     @discardableResult
     func decodeSave(_ data: Data) -> Bool {
         let bytes = [UInt8](data)
-        if bytes.count < 10 { return false }
-        if bytes[0] != 0x56 || bytes[1] != 0x4D || bytes[2] != 0x57 || bytes[3] != 0x31 {
-            return false
+        guard bytes.count >= 10,
+              bytes[0] == 0x56, bytes[1] == 0x4D, bytes[2] == 0x57
+        else { return false }
+        func u16(_ at: Int) -> Int {
+            Int(bytes[at]) | (Int(bytes[at + 1]) << 8)
         }
-        let w = Int(bytes[4]) | (Int(bytes[5]) << 8)
-        let h = Int(bytes[6]) | (Int(bytes[7]) << 8)
-        let d = Int(bytes[8]) | (Int(bytes[9]) << 8)
-        let isCurrent = w == World.width && h == World.height
-            && d == World.depth
-        let isLegacy = w == World.legacyWidth && h == World.legacyHeight
-            && d == World.legacyDepth
-        if !isCurrent && !isLegacy { return false }
-
-        let total = w * h * d
-        var decoded = [UInt8](repeating: Mat.air, count: total)
-        var pos = 10
-        var filled = 0
-        let valid = decoded.withUnsafeMutableBufferPointer { buf -> Bool in
-            guard let base = buf.baseAddress else { return false }
-            while pos < bytes.count {
-                if pos + 2 >= bytes.count { return false }
-                let value = bytes[pos]
-                let run = Int(bytes[pos + 1]) | (Int(bytes[pos + 2]) << 8)
-                pos += 3
-                if run <= 0 || filled + run > total { return false }
-                // Anciennes sauvegardes (<= 37) et variantes gravats
-                // texturées (38...72) acceptées.
-                if value > Mat.maxMaterial { return false }
-                let stored = value == Mat.fire ? Mat.air : value
-                // Remplissage du run en pointeur brut (vectorisé).
-                var k = 0
-                while k < run {
-                    base[filled + k] = stored
-                    k += 1
-                }
-                filled += run
+        func u32(_ at: Int) -> Int {
+            Int(bytes[at]) | (Int(bytes[at + 1]) << 8)
+                | (Int(bytes[at + 2]) << 16) | (Int(bytes[at + 3]) << 24)
+        }
+        let w = u16(4), h = u16(6), d = u16(8)
+        if bytes[3] == 0x32 { // VMW2
+            guard w == World.width, h == World.height,
+                  d == World.depth, bytes.count >= 12 else { return false }
+            let recipeCount = u16(10)
+            var pos = 12
+            guard pos + recipeCount * 9 + 4 <= bytes.count else {
+                return false
             }
-            return filled == total
+            var newRecipes: [BrickRecipe] = []
+            for _ in 0..<recipeCount {
+                let r = BrickRecipe(
+                    kind: bytes[pos], fillMat: bytes[pos + 1],
+                    surfaceMat: bytes[pos + 2],
+                    overlayMat: bytes[pos + 3],
+                    topLocal: Int8(bitPattern: bytes[pos + 4]),
+                    rectX0: bytes[pos + 5], rectX1: bytes[pos + 6],
+                    rectZ0: bytes[pos + 7], rectZ1: bytes[pos + 8])
+                guard r.kind <= 1, r.fillMat <= Mat.maxMaterial,
+                      r.surfaceMat <= Mat.maxMaterial,
+                      r.overlayMat <= Mat.maxMaterial else { return false }
+                newRecipes.append(r)
+                pos += 9
+            }
+            let entryCount = u32(pos); pos += 4
+            guard entryCount <= World.brickCount else { return false }
+            var parsed: [(Int, BrickRecipe?, [UInt8]?)] = []
+            var seen = Set<Int>()
+            var allocated = 0
+            for _ in 0..<entryCount {
+                guard pos + 5 <= bytes.count else { return false }
+                let bi = u32(pos); let kind = bytes[pos + 4]; pos += 5
+                guard bi < World.brickCount, !seen.contains(bi)
+                else { return false }
+                seen.insert(bi)
+                if kind == 1 {
+                    guard pos + 2 <= bytes.count else { return false }
+                    let rid = u16(pos); pos += 2
+                    guard rid < newRecipes.count else { return false }
+                    parsed.append((bi, newRecipes[rid], nil))
+                } else if kind == 2 {
+                    allocated += 1
+                    guard allocated <= World.maxAllocatedBricks
+                    else { return false }
+                    var brick = [UInt8](repeating: Mat.air,
+                                        count: World.brickVoxelCount)
+                    var filled = 0
+                    while filled < World.brickVoxelCount {
+                        guard pos + 3 <= bytes.count else { return false }
+                        let value = bytes[pos]
+                        let run = u16(pos + 1); pos += 3
+                        guard run > 0,
+                              filled + run <= World.brickVoxelCount,
+                              value <= Mat.maxMaterial else { return false }
+                        let stored = value == Mat.fire ? Mat.air : value
+                        for k in 0..<run { brick[filled + k] = stored }
+                        filled += run
+                    }
+                    parsed.append((bi, nil, brick))
+                } else { return false }
+            }
+            guard pos == bytes.count else { return false }
+            fireTimers.removeAll(); fireAccumulator = 0
+            disturbanceSeeds.removeAll()
+            resetSparseWorld()
+            for entry in parsed {
+                if let recipe = entry.1 {
+                    setSentinelBrick(entry.0, recipe: recipe)
+                } else if let brick = entry.2,
+                          let slot = materializeBrick(entry.0) {
+                    allocatedData[slot] = brick
+                    allocatedNonAir[slot] = UInt16(
+                        brick.reduce(0) { $0 + ($1 == Mat.air ? 0 : 1) })
+                    if allocatedNonAir[slot] == 0 {
+                        clearBrick(entry.0)
+                    }
+                }
+            }
+            markAllDirty()
+            reconstructDoorsFromGrid(includeEstate: true, custom: [])
+            return true
         }
-        if !valid { return false }
-
-        fireTimers.removeAll()
-        fireAccumulator = 0
+        guard bytes[3] == 0x31 else { return false } // VMW1
+        let isPrevious = w == World.previousWidth
+            && h == World.previousHeight && d == World.previousDepth
+        let isLegacy = w == World.legacyWidth
+            && h == World.legacyHeight && d == World.legacyDepth
+        guard isPrevious || isLegacy else { return false }
+        // Validation complète des runs avant mutation.
+        let total = w * h * d
+        var pos = 10, filled = 0
+        while pos < bytes.count {
+            guard pos + 3 <= bytes.count else { return false }
+            let value = bytes[pos]
+            let run = u16(pos + 1); pos += 3
+            guard run > 0, filled + run <= total,
+                  value <= Mat.maxMaterial else { return false }
+            filled += run
+        }
+        guard filled == total else { return false }
+        fireTimers.removeAll(); fireAccumulator = 0
         disturbanceSeeds.removeAll()
-        if isCurrent {
-            grid = decoded
-            rebuildOccupancy()
-            clearDirty()
-            markDirtyBox(0, 0, 0, World.width - 1, World.height - 1,
-                         World.depth - 1)
-        } else {
-            let savedLoot = loot
-            let savedCameras = cameras
-            buildWorld(variant: 0, legacyGrid: decoded)
-            loot = savedLoot
-            cameras = savedCameras
+        resetSparseWorld()
+        installGroundSentinels(surface: Mat.grass)
+        loadedLegacySave = true
+        legacyOffsetVoxels = ((World.width - w) / 2, World.groundY - 4,
+                              (World.depth - d) / 2)
+        // Recollage en flux, ancien sol y=4 aligné sur y=32, ancien
+        // domaine centré. Les runs d'air ne matérialisent rien.
+        let offsetX = (World.width - w) / 2
+        let offsetZ = (World.depth - d) / 2
+        let offsetY = World.groundY - 4
+        pos = 10; filled = 0
+        while pos < bytes.count {
+            let value = bytes[pos]
+            let run = u16(pos + 1); pos += 3
+            let stored = value == Mat.fire ? Mat.air : value
+            if stored != Mat.air {
+                var remaining = run
+                var cursor = filled
+                while remaining > 0 {
+                    let x = cursor % w
+                    let tmp = cursor / w
+                    let z = tmp % d
+                    let y = tmp / d
+                    let segment = min(remaining, w - x)
+                    fill(offsetX + x, offsetX + x + segment - 1,
+                         offsetY + y, offsetY + y,
+                         offsetZ + z, offsetZ + z, stored)
+                    cursor += segment
+                    remaining -= segment
+                }
+            }
+            filled += run
         }
-        // Portes : état reconstruit depuis la grille chargée
-        // (fermée/ouverte/détruite). Les portes placées d'une map
-        // joueur sont réinjectées ensuite par applyMetaToWorld.
+        markAllDirty()
         reconstructDoorsFromGrid(includeEstate: true, custom: [])
         return true
     }
 
     // MARK: - Outils de construction (coordonnées voxel, bornes incluses)
 
+    func resetRNG() { rngState = 0x2545F491 }
     func nextRandom() -> Float {
         // LCG déterministe, graine réinitialisée à chaque buildVilla.
         rngState = rngState &* 1664525 &+ 1013904223
         return Float(rngState >> 8) / Float(1 << 24)
     }
 
-    /// Remplit un pavé inclusif, bornes dans n'importe quel ordre, en
-    /// coordonnées locales du builder courant. La transformation
-    /// échelle/décalage est appliquée ici, une seule fois pour tous
-    /// les builders : un intervalle local [a, b] devient
-    /// [map(a), map(b + 1) - 1], donc deux pavés adjacents en local
-    /// restent exactement adjacents après mise à l'échelle (ni trou,
-    /// ni recouvrement), les murs de 2 voxels deviennent 3, les
-    /// portes de 8 deviennent 13, etc. Hauteurs inchangées.
-    /// Écriture directe dans la grille : l'occupation est différée
-    /// pendant toute la construction (rebuildOccupancy à la fin).
+    /// Remplit un pavé inclusif en coordonnées absolues. Les
+    /// briques entièrement couvertes deviennent sentinelles
+    /// uniformes (ou vides pour l'air) sans allocation ; les
+    /// briques partielles sont matérialisées puis écrites. C'est
+    /// le chemin de tous les builders : sol et gros volumes ne
+    /// coûtent rien, seuls les détails allouent.
     func fill(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
-                      _ z0: Int, _ z1: Int, _ m: UInt8) {
-        let xa = max(0, mapBuildX(min(x0, x1)))
-        let xb = min(World.width - 1, mapBuildX(max(x0, x1) + 1) - 1)
-        let ya = max(0, min(y0, y1))
-        let yb = min(World.height - 1, max(y0, y1))
-        let za = max(0, mapBuildZ(min(z0, z1)))
-        let zb = min(World.depth - 1, mapBuildZ(max(z0, z1) + 1) - 1)
+              _ z0: Int, _ z1: Int, _ m: UInt8) {
+        let xa = max(0, min(x0, x1)), xb = min(World.width - 1, max(x0, x1))
+        let ya = max(0, min(y0, y1)), yb = min(World.height - 1, max(y0, y1))
+        let za = max(0, min(z0, z1)), zb = min(World.depth - 1, max(z0, z1))
         if xa > xb || ya > yb || za > zb { return }
-        let rowLength = xb - xa + 1
-        grid.withUnsafeMutableBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            for y in ya...yb {
-                for z in za...zb {
-                    var i = (y * World.depth + z) * World.width + xa
-                    let end = i + rowLength
-                    while i < end {
-                        base[i] = m
-                        i += 1
+        for by in (ya >> 4)...(yb >> 4) {
+            for bz in (za >> 4)...(zb >> 4) {
+                for bx in (xa >> 4)...(xb >> 4) {
+                    let bi = brickIndex(bx: bx, by: by, bz: bz)
+                    let lx0 = max(xa, bx * 16) - bx * 16
+                    let lx1 = min(xb, bx * 16 + 15) - bx * 16
+                    let ly0 = max(ya, by * 16) - by * 16
+                    let ly1 = min(yb, by * 16 + 15) - by * 16
+                    let lz0 = max(za, bz * 16) - bz * 16
+                    let lz1 = min(zb, bz * 16 + 15) - bz * 16
+                    if lx0 == 0 && lx1 == 15 && ly0 == 0 && ly1 == 15
+                        && lz0 == 0 && lz1 == 15 {
+                        if m == Mat.air {
+                            clearBrick(bi)
+                        } else {
+                            setSentinelBrick(bi, recipe: .uniform(m))
+                        }
+                        continue
+                    }
+                    // Brique sentinelle/vide déjà conforme sur la
+                    // zone : aucune matérialisation.
+                    var conforming = true
+                    outer: for ly in ly0...ly1 {
+                        for lz in lz0...lz1 {
+                            for lx in lx0...lx1 {
+                                if voxel(bx * 16 + lx, by * 16 + ly,
+                                         bz * 16 + lz) != m {
+                                    conforming = false
+                                    break outer
+                                }
+                            }
+                        }
+                    }
+                    if conforming { continue }
+                    guard let slot = materializeBrick(bi),
+                          var data = allocatedData[slot] else { continue }
+                    var nonAir = Int(allocatedNonAir[slot])
+                    for ly in ly0...ly1 {
+                        for lz in lz0...lz1 {
+                            for lx in lx0...lx1 {
+                                let li = (ly * 16 + lz) * 16 + lx
+                                let old = data[li]
+                                if old == m { continue }
+                                data[li] = m
+                                if old == Mat.air { nonAir += 1 }
+                                if m == Mat.air { nonAir -= 1 }
+                            }
+                        }
+                    }
+                    allocatedData[slot] = data
+                    allocatedNonAir[slot] = UInt16(nonAir)
+                    if nonAir == 0 {
+                        clearBrick(bi)
+                    } else if nonAir == World.brickVoxelCount {
+                        // Pleine et uniforme : redevient sentinelle.
+                        var uniform = true
+                        for v in data where v != m { uniform = false; break }
+                        if uniform {
+                            setSentinelBrick(bi, recipe: .uniform(m))
+                        } else {
+                            markBrickDirty(bi)
+                        }
+                    } else {
+                        markBrickDirty(bi)
                     }
                 }
             }
@@ -1721,7 +1946,7 @@ final class World {
     }
 
     /// Quatre murs verticaux formant le périmètre d'un rectangle.
-    private func perimeterWalls(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+    func perimeterWalls(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
                                 _ y0: Int, _ y1: Int, _ m: UInt8) {
         fill(x0, x1, y0, y1, z0, z0, m)
         fill(x0, x1, y0, y1, z1, z1, m)
@@ -1747,7 +1972,7 @@ final class World {
 
     /// Fenêtre dans un mur nord/sud (épaisseur en z) : cadre woodDark
     /// sur le pourtour, verre à l'intérieur, à travers toute l'épaisseur.
-    private func windowZ(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
+    func windowZ(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
                          _ z0: Int, _ z1: Int) {
         fill(x0, x1, y0, y1, z0, z1, Mat.woodDark)
         if x1 - x0 >= 2 && y1 - y0 >= 2 {
@@ -1761,7 +1986,7 @@ final class World {
     }
 
     /// Fenêtre dans un mur est/ouest (épaisseur en x).
-    private func windowX(_ z0: Int, _ z1: Int, _ y0: Int, _ y1: Int,
+    func windowX(_ z0: Int, _ z1: Int, _ y0: Int, _ y1: Int,
                          _ x0: Int, _ x1: Int) {
         fill(x0, x1, y0, y1, z0, z1, Mat.woodDark)
         if z1 - z0 >= 2 && y1 - y0 >= 2 {
@@ -1774,25 +1999,25 @@ final class World {
     }
 
     /// Volets décoratifs plaqués contre la façade sud (z = 121).
-    private func shuttersSouth(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) {
+    func shuttersSouth(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) {
         fill(x0 - 4, x0 - 1, y0, y1, 121, 121, Mat.blue)
         fill(x1 + 1, x1 + 4, y0, y1, 121, 121, Mat.blue)
     }
 
     /// Panneau d'alarme 3 x 4 x 1 plaqué sur un mur nord/sud.
-    private func alarmPanelZ(_ x: Int, _ y: Int, _ z: Int) {
+    func alarmPanelZ(_ x: Int, _ y: Int, _ z: Int) {
         fill(x, x + 2, y, y + 3, z, z, Mat.alarm)
         putRaw(x + 1, y + 2, z, Mat.black)
     }
 
     /// Panneau d'alarme 1 x 4 x 3 plaqué sur un mur est/ouest.
-    private func alarmPanelX(_ x: Int, _ y: Int, _ z: Int) {
+    func alarmPanelX(_ x: Int, _ y: Int, _ z: Int) {
         fill(x, x, y, y + 3, z, z + 2, Mat.alarm)
         putRaw(x, y + 2, z + 1, Mat.black)
     }
 
     /// Tableau plat contre un mur nord/sud, cadre woodDark.
-    private func paintingZ(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
+    func paintingZ(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
                            _ z: Int, _ canvas: UInt8) {
         fill(x0, x1, y0, y1, z, z, Mat.woodDark)
         if x1 - x0 >= 2 && y1 - y0 >= 2 {
@@ -1801,7 +2026,7 @@ final class World {
     }
 
     /// Tableau plat contre un mur est/ouest.
-    private func paintingX(_ z0: Int, _ z1: Int, _ y0: Int, _ y1: Int,
+    func paintingX(_ z0: Int, _ z1: Int, _ y0: Int, _ y1: Int,
                            _ x: Int, _ canvas: UInt8) {
         fill(x, x, y0, y1, z0, z1, Mat.woodDark)
         if z1 - z0 >= 2 && y1 - y0 >= 2 {
@@ -1810,7 +2035,7 @@ final class World {
     }
 
     /// Plante en pot : pot terracotta + feuillage.
-    private func plant(_ x: Int, _ z: Int, _ baseY: Int) {
+    func plant(_ x: Int, _ z: Int, _ baseY: Int) {
         fill(x, x + 3, baseY, baseY + 3, z, z + 3, Mat.terracotta)
         fill(x, x + 3, baseY + 4, baseY + 4, z, z + 3, Mat.dirt)
         sphere(x + 1, baseY + 9, z + 1, 4, Mat.leaves)
@@ -1818,7 +2043,7 @@ final class World {
     }
 
     /// Table rectangulaire : plateau + 4 pieds.
-    private func table(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+    func table(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
                        _ baseY: Int, _ topY: Int, _ m: UInt8) {
         fill(x0, x1, topY - 1, topY, z0, z1, m)
         fill(x0 + 1, x0 + 2, baseY, topY - 2, z0 + 1, z0 + 2, Mat.woodDark)
@@ -1828,7 +2053,7 @@ final class World {
     }
 
     /// Chaise 5 x 5, dossier du côté `back` (0 nord, 1 sud, 2 ouest, 3 est).
-    private func chair(_ x: Int, _ z: Int, _ baseY: Int, _ back: Int, _ m: UInt8) {
+    func chair(_ x: Int, _ z: Int, _ baseY: Int, _ back: Int, _ m: UInt8) {
         fill(x, x + 4, baseY + 4, baseY + 5, z, z + 4, m)
         fill(x, x, baseY, baseY + 3, z, z, Mat.woodDark)
         fill(x + 4, x + 4, baseY, baseY + 3, z, z, Mat.woodDark)
@@ -1846,7 +2071,7 @@ final class World {
     }
 
     /// Canapé droit le long de x, dossier au nord (z0) ou au sud (z1).
-    private func sofaX(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+    func sofaX(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
                        _ baseY: Int, _ backNorth: Bool, _ m: UInt8) {
         fill(x0, x1, baseY, baseY + 4, z0, z1, m)                    // assise
         fill(x0, x0 + 2, baseY + 5, baseY + 8, z0, z1, m)            // accoudoirs
@@ -1862,7 +2087,7 @@ final class World {
     }
 
     /// Bibliothèque contre un mur nord/sud (profondeur 3 en z).
-    private func bookshelfZ(_ x0: Int, _ x1: Int, _ baseY: Int, _ z: Int) {
+    func bookshelfZ(_ x0: Int, _ x1: Int, _ baseY: Int, _ z: Int) {
         fill(x0, x1, baseY, baseY + 21, z, z + 2, Mat.woodDark)
         var shelfY = baseY + 2
         while shelfY < baseY + 20 {
@@ -1872,7 +2097,7 @@ final class World {
     }
 
     /// Bibliothèque contre un mur est/ouest (profondeur 3 en x).
-    private func bookshelfX(_ z0: Int, _ z1: Int, _ baseY: Int, _ x: Int) {
+    func bookshelfX(_ z0: Int, _ z1: Int, _ baseY: Int, _ x: Int) {
         fill(x, x + 2, baseY, baseY + 21, z0, z1, Mat.woodDark)
         var shelfY = baseY + 2
         while shelfY < baseY + 20 {
@@ -1882,7 +2107,7 @@ final class World {
     }
 
     /// Armoire / commode simple avec portes marquées.
-    private func wardrobeZ(_ x0: Int, _ x1: Int, _ baseY: Int, _ z: Int,
+    func wardrobeZ(_ x0: Int, _ x1: Int, _ baseY: Int, _ z: Int,
                            _ depth: Int, _ height: Int) {
         fill(x0, x1, baseY, baseY + height, z, z + depth - 1, Mat.wood)
         let mid = (x0 + x1) / 2
@@ -1892,7 +2117,7 @@ final class World {
     }
 
     /// Lit double 14 x 22, tête au nord (z0), couverture colorée.
-    private func bed(_ x: Int, _ z: Int, _ baseY: Int, _ blanket: UInt8) {
+    func bed(_ x: Int, _ z: Int, _ baseY: Int, _ blanket: UInt8) {
         fill(x, x + 13, baseY, baseY + 3, z, z + 21, Mat.woodDark)   // sommier
         fill(x, x + 13, baseY + 4, baseY + 5, z, z + 21, Mat.white)  // matelas
         fill(x, x + 13, baseY + 6, baseY + 6, z + 7, z + 21, blanket)
@@ -1902,7 +2127,7 @@ final class World {
     }
 
     /// Lustre : tige depuis le plafond + couronne dorée.
-    private func chandelier(_ x: Int, _ z: Int, _ ceilingY: Int) {
+    func chandelier(_ x: Int, _ z: Int, _ ceilingY: Int) {
         fill(x, x, ceilingY - 6, ceilingY, z, z, Mat.black)
         fill(x - 4, x + 4, ceilingY - 8, ceilingY - 7, z - 1, z + 1, Mat.gold)
         fill(x - 1, x + 1, ceilingY - 8, ceilingY - 7, z - 4, z + 4, Mat.gold)
@@ -1913,16 +2138,16 @@ final class World {
     }
 
     /// Arbre : tronc + deux sphères de feuillage.
-    private func tree(_ x: Int, _ z: Int) {
-        fill(x - 1, x + 1, 5, 26, z - 1, z + 1, Mat.trunk)
-        fill(x - 2, x + 2, 5, 8, z - 2, z + 2, Mat.trunk)
-        sphere(x, 36, z, 13, Mat.leaves)
-        sphere(x + 7, 30, z + 5, 9, Mat.leaves)
-        sphere(x - 7, 31, z - 5, 8, Mat.leaves)
+    func tree(_ x: Int, _ z: Int, baseY: Int = World.groundY + 1) {
+        fill(x - 1, x + 1, baseY, baseY + 21, z - 1, z + 1, Mat.trunk)
+        fill(x - 2, x + 2, baseY, baseY + 3, z - 2, z + 2, Mat.trunk)
+        sphere(x, baseY + 31, z, 13, Mat.leaves)
+        sphere(x + 7, baseY + 25, z + 5, 9, Mat.leaves)
+        sphere(x - 7, baseY + 26, z - 5, 8, Mat.leaves)
         // Quelques fruits rouges dans le feuillage bas.
         for _ in 0..<14 {
             let fx = x + Int(nextRandom() * 21) - 10
-            let fy = 28 + Int(nextRandom() * 12)
+            let fy = baseY + 23 + Int(nextRandom() * 12)
             let fz = z + Int(nextRandom() * 21) - 10
             if buildVoxel(fx, fy, fz) == Mat.leaves {
                 putRaw(fx, fy, fz, Mat.red)
@@ -1931,14 +2156,14 @@ final class World {
     }
 
     /// Lampadaire de rue / jardin.
-    private func lampPost(_ x: Int, _ z: Int, _ baseY: Int) {
+    func lampPost(_ x: Int, _ z: Int, _ baseY: Int) {
         fill(x, x + 1, baseY, baseY + 24, z, z + 1, Mat.black)
         fill(x - 1, x + 2, baseY + 25, baseY + 27, z - 1, z + 2, Mat.yellow)
         fill(x - 1, x + 2, baseY + 28, baseY + 28, z - 1, z + 2, Mat.black)
     }
 
     /// Caisse en bois avec renforts (variante 2 et garage).
-    private func crate(_ x: Int, _ y: Int, _ z: Int, _ size: Int) {
+    func crate(_ x: Int, _ y: Int, _ z: Int, _ size: Int) {
         fill(x, x + size - 1, y, y + size - 1, z, z + size - 1, Mat.wood)
         fill(x, x + size - 1, y + size - 1, y + size - 1, z, z, Mat.woodDark)
         fill(x, x + size - 1, y + size - 1, y + size - 1,
@@ -1948,1466 +2173,10 @@ final class World {
     }
 
     // MARK: - Construction du domaine
-    //
-    // Carte 704 x 128 x 544 voxels (70,4 x 12,8 x 54,4 m). Plan :
-    //   nord z0-29 : haie, arbres, fond de parcelle
-    //   domaine principal x30-413, z30-317 : la villa historique
-    //     construite à l'échelle 1,6 (villa 20,8 x 12,8 m au sol,
-    //     garage, piscine, terrasse, avenue privée z273-317 avec le
-    //     camion de fuite, spawn sur l'avenue face au portail)
-    //   aile est x332-404, z96-178, reliée à la villa par une galerie
-    //   jardins sud x30-408, z318-483 : tennis, pool house,
-    //     orangeraie, étang, verger, carport
-    //   est x406-703 : aucune ville — collines/petites montagnes au
-    //     nord-est, prairie et chemins, port et quai au sud-est
-    //     (buildReliefAndPort), prairie au sud
-    // Le sol du jardin est en y4 (surface 0,5 m) partout ; les dalles
-    // des bâtiments sont en y5-6 (pieds 0,7 m), rez-de-chaussée
-    // y7-36, étage y39-66, comme avant.
 
-    /// Point d'entrée historique, signature inchangée pour le
-    /// contrôleur. Construit tout le domaine, pas seulement la villa.
+    /// Point d'entrée historique : construit la Villa Côtière
+    /// 160 x 128 m (voir VillaCotiereEstate.swift).
     func buildVilla(variant: Int) {
-        buildWorld(variant: variant, legacyGrid: nil)
-    }
-
-    private func buildWorld(variant: Int, legacyGrid: [UInt8]?) {
-        alarmPanels = []
-        propaneTanks = []
-        grid = [UInt8](repeating: Mat.air, count: grid.count)
-        fireTimers.removeAll()
-        fireAccumulator = 0
-        disturbanceSeeds.removeAll()
-        rngState = 0x2545F491
-        occupancyDeferred = true
-
-        // Villa Côtière (brief de Noam, inspirée Villa Gordon, tout
-        // procédural) : remplace l'ancien domaine. Grille inchangée
-        // 704 x 128 x 544, coordonnées absolues échelle 1. Une
-        // migration d'ancienne sauvegarde 240 x 90 x 180 construit la
-        // Villa Côtière neuve : l'ancien monde recollé n'a plus de
-        // sens sur la nouvelle carte (les sauvegardes sandbox au
-        // format actuel gardent, elles, leur grille telle quelle).
-        _ = legacyGrid
-        buildScale = 1
-        buildOffsetX = 0
-        buildOffsetZ = 0
-        buildVillaCotiereExterior(variant: variant)
-        buildVillaCotiereComplex(variant: variant)
-        buildDoors(placeLeaves: true)
-
-        // Spawn devant le poste de garde, fuite maritime sur le pont
-        // du bateau amarré au quai du hangar à bateaux.
-        spawn = SIMD3(10.5, 0.5, 48.0)
-        escapeCenter = SIMD3(50.0, 1.1, 48.2)
-
-        // Bonbonnes de propane du débarras (centres voxels
-        // (508,306), (517,306), (512,314), base y6, corps rouge).
-        propaneTanks = [
-            SIMD3(50.85, 1.1, 30.65),
-            SIMD3(51.75, 1.1, 30.65),
-            SIMD3(51.25, 1.1, 31.45),
-        ]
-
-        // Butin : 6 tableaux de mission (alarmes filaires : le vol
-        // déclenche l'alarme, logique existante) répartis poste de
-        // garde, atelier de course, tente, boîte de nuit, sauna et
-        // chambre principale, puis petits butins bonus cachés
-        // (pièces secrètes, gaine d'ascenseur, annexes).
-        loot = [
-            LootItem(pos: SIMD3(5.65, 1.6, 46.0), name: "Tableau du poste de garde", value: 1200),
-            LootItem(pos: SIMD3(12.85, 1.5, 32.8), name: "Tableau de l'atelier de course", value: 1500),
-            LootItem(pos: SIMD3(34.45, 1.4, 40.6), name: "Tableau de la tente de réception", value: 1300),
-            LootItem(pos: SIMD3(22.3, 1.5, 45.45), name: "Tableau de la boîte de nuit", value: 1600),
-            LootItem(pos: SIMD3(52.2, 1.5, 22.05), name: "Tableau du sauna", value: 1800),
-            LootItem(pos: SIMD3(42.15, 7.7, 31.1), name: "Tableau de la chambre principale", value: 2500),
-            LootItem(pos: SIMD3(33.2, 1.5, 21.3), name: "Sculpture du hall", value: 900),
-            LootItem(pos: SIMD3(42.15, 4.6, 16.9), name: "Tableau du bureau", value: 1100),
-            LootItem(pos: SIMD3(18.0, 1.5, 20.2), name: "Trophée de la pièce secrète", value: 700),
-            LootItem(pos: SIMD3(40.0, 1.5, 36.0), name: "Bobine du cinéma secret", value: 800),
-            LootItem(pos: SIMD3(51.05, 7.7, 18.05), name: "Cachette de l'ascenseur", value: 1000),
-            LootItem(pos: SIMD3(11.0, 1.5, 24.5), name: "Montre du garage", value: 600),
-            LootItem(pos: SIMD3(40.0, 1.5, 20.0), name: "Bouteilles de la cuisine", value: 500),
-            LootItem(pos: SIMD3(58.0, 1.5, 24.0), name: "Console de l'aile ado", value: 650),
-            LootItem(pos: SIMD3(60.0, 1.5, 35.5), name: "Bijoux de la maison d'amis", value: 750),
-            LootItem(pos: SIMD3(52.0, 1.5, 38.5), name: "Caisse du jardin d'hiver", value: 550),
-            LootItem(pos: SIMD3(49.5, 1.5, 43.0), name: "Argenterie du hangar à bateaux", value: 850),
-            LootItem(pos: SIMD3(23.5, 1.4, 35.25), name: "Coupe du kiosque", value: 400),
-            LootItem(pos: SIMD3(12.5, 1.2, 41.7), name: "Perles de la piscine", value: 450),
-            LootItem(pos: SIMD3(35.0, 1.2, 5.5), name: "Casque du circuit", value: 500),
-        ]
-
-        // Caméras : ordre = ordre d'activation des missions
-        // (3 / 6 / 10). yaw 0 = -Z.
-        cameras = [
-            CameraUnit(pos: SIMD3(27.05, 3.2, 30.2), baseYaw: Float.pi, phase: 0.0),
-            CameraUnit(pos: SIMD3(37.0, 3.4, 32.8), baseYaw: Float.pi, phase: 1.3),
-            CameraUnit(pos: SIMD3(13.5, 3.2, 18.6), baseYaw: Float.pi, phase: 2.6),
-            CameraUnit(pos: SIMD3(46.5, 3.2, 23.0), baseYaw: -1.57, phase: 3.9),
-            CameraUnit(pos: SIMD3(13.5, 3.2, 32.6), baseYaw: Float.pi, phase: 5.2),
-            CameraUnit(pos: SIMD3(25.75, 3.2, 46.2), baseYaw: Float.pi, phase: 0.7),
-            CameraUnit(pos: SIMD3(49.5, 3.4, 40.6), baseYaw: Float.pi, phase: 2.0),
-            CameraUnit(pos: SIMD3(59.5, 3.2, 30.6), baseYaw: Float.pi, phase: 3.3),
-            CameraUnit(pos: SIMD3(60.5, 3.2, 39.9), baseYaw: Float.pi, phase: 4.6),
-            CameraUnit(pos: SIMD3(35.0, 3.4, 7.9), baseYaw: Float.pi, phase: 5.9),
-        ]
-
-        occupancyDeferred = false
-        rebuildOccupancy()
-        clearDirty()
-        markDirtyBox(0, 0, 0, World.width - 1, World.height - 1,
-                     World.depth - 1)
-    }
-
-    /// Recolle une ancienne grille 240 x 90 x 180 à l'échelle du
-    /// domaine (migration de sauvegarde). Chaque ancien voxel devient
-    /// le pavé que `fill` lui donnerait ; l'aile est et les jardins,
-    /// construits après, restent neufs.
-    private func pasteLegacyEstate(_ legacy: [UInt8]) {
-        let lw = World.legacyWidth
-        let ld = World.legacyDepth
-        for y in 0..<World.legacyHeight {
-            for z in 0..<ld {
-                for x in 0..<lw {
-                    let m = legacy[(y * ld + z) * lw + x]
-                    fill(x, x, y, y, z, z, m)
-                }
-            }
-        }
-    }
-
-    /// Base naturelle hors emprise du domaine : sol, fond de
-    /// parcelle nord, bande ouest, prairie sud. Aucune ville.
-    private func buildDistrictBase() {
-        fill(0, 703, 0, 3, 0, 543, Mat.dirt)
-        fill(0, 703, 4, 4, 0, 543, Mat.grass)
-
-        // Fond de parcelle nord : haie continue, arbres, lampadaires.
-        fill(0, 703, 5, 11, 26, 27, Mat.hedge)
-        fill(0, 703, 5, 11, 0, 1, Mat.hedge)
-        tree(120, 14)
-        tree(360, 14)
-        tree(620, 14)
-
-        // Bande ouest : haie de limite, arbres, buissons.
-        fill(0, 1, 5, 11, 28, 483, Mat.hedge)
-        tree(15, 150)
-        tree(15, 380)
-
-        // Bande sud : prairie et arbres, la villa est isolée dans la
-        // nature. Le secteur sud-est (x>406) devient le port
-        // (buildReliefAndPort) ; ici seulement l'ouest en prairie.
-        tree(120, 516)
-        tree(330, 514)
-    }
-
-    // MARK: - Domaine principal historique (coordonnées locales 240 x 180,
-    // construit à l'échelle 1,6 : villa x118-327, z94-223 en absolu)
-
-    private func buildMainEstate(variant: Int) {
-        let vaultClosed = variant >= 1
-        let extraProps = variant >= 2
-
-        // ---------- Sol et allée privée ----------
-        fill(0, 239, 0, 3, 0, 179, Mat.dirt)
-        fill(0, 239, 4, 4, 0, 179, Mat.grass)
-
-        // Allée privée en gravier clair devant le portail : arrivée et
-        // fuite, pas une rue de ville (ni marquages, ni trottoir).
-        fill(0, 239, 4, 4, 152, 179, Mat.sand)
-        fill(0, 239, 4, 4, 146, 151, Mat.pavement)
-        // Bordures de pierre de l'allée, coupées aux entrées.
-        fill(0, 18, 5, 5, 151, 151, Mat.stone)
-        fill(50, 111, 5, 5, 151, 151, Mat.stone)
-        fill(130, 239, 5, 5, 151, 151, Mat.stone)
-        // Dalles de pas face au portail piéton.
-        var slabZ = 152
-        while slabZ <= 172 {
-            fill(116, 124, 4, 4, slabZ, slabZ + 3, Mat.pavement)
-            slabZ += 7
-        }
-
-        // ---------- Allées ----------
-        fill(116, 124, 4, 4, 121, 151, Mat.pavement)       // allée piétonne
-        fill(114, 115, 4, 4, 121, 145, Mat.stone)
-        fill(125, 126, 4, 4, 121, 145, Mat.stone)
-        fill(20, 48, 4, 4, 121, 151, Mat.pavement)         // descente garage
-        fill(24, 44, 4, 4, 121, 145, Mat.asphalt)
-        // Allée latérale vers la terrasse et la piscine.
-        fill(104, 115, 4, 4, 136, 140, Mat.pavement)
-        fill(125, 143, 4, 4, 136, 140, Mat.pavement)
-
-        // ---------- Clôture végétale du jardin ----------
-        fill(6, 18, 5, 11, 143, 144, Mat.hedge)
-        fill(50, 113, 5, 11, 143, 144, Mat.hedge)
-        fill(127, 233, 5, 11, 143, 144, Mat.hedge)
-        fill(6, 7, 5, 11, 20, 144, Mat.hedge)
-        fill(232, 233, 5, 11, 20, 144, Mat.hedge)
-        fill(6, 233, 5, 11, 18, 19, Mat.hedge)
-        // Piliers de portail en brique + lanternes.
-        fill(112, 114, 5, 17, 142, 144, Mat.brick)
-        fill(126, 128, 5, 17, 142, 144, Mat.brick)
-        fill(112, 114, 18, 19, 142, 144, Mat.yellow)
-        fill(126, 128, 18, 19, 142, 144, Mat.yellow)
-        fill(17, 19, 5, 15, 142, 144, Mat.brick)
-        fill(49, 51, 5, 15, 142, 144, Mat.brick)
-        fill(17, 19, 16, 17, 142, 144, Mat.yellow)
-        fill(49, 51, 16, 17, 142, 144, Mat.yellow)
-        // Boîte aux lettres près du portail piéton.
-        fill(130, 130, 5, 11, 140, 140, Mat.black)
-        fill(129, 132, 12, 15, 139, 141, Mat.blue)
-
-        // ---------- Arbres, buissons, fleurs ----------
-        tree(28, 52)
-        tree(208, 52)
-        tree(214, 104)
-        tree(204, 130)
-        sphere(12, 9, 106, 5, Mat.hedge)
-        sphere(196, 9, 100, 5, Mat.hedge)
-        // Massifs fleuris le long de la façade sud (hors piscine/terrasse).
-        fill(102, 113, 4, 4, 122, 124, Mat.dirt)
-        fill(128, 143, 4, 4, 122, 124, Mat.dirt)
-        fill(186, 196, 4, 4, 122, 130, Mat.dirt)
-        // Fleurs éparses sur la pelouse (déterministes).
-        for _ in 0..<80 {
-            let fx = 9 + Int(nextRandom() * 222)
-            let fz = 21 + Int(nextRandom() * 120)
-            if buildVoxel(fx, 4, fz) != Mat.grass { continue }
-            if fx >= 52 && fx <= 188 && fz >= 37 && fz <= 123 { continue }
-            if fx >= 15 && fx <= 57 && fz >= 79 && fz <= 123 { continue }
-            if buildVoxel(fx, 5, fz) != Mat.air { continue }
-            let pick = nextRandom()
-            if pick < 0.45 {
-                putRaw(fx, 5, fz, Mat.red)
-            } else if pick < 0.85 {
-                putRaw(fx, 5, fz, Mat.yellow)
-            } else {
-                putRaw(fx, 5, fz, Mat.white)
-            }
-        }
-        lampPost(110, 128, 5)
-
-        // ---------- Piscine sud-ouest ----------
-        fill(54, 106, 4, 4, 123, 142, Mat.pavement)        // plage
-        fill(54, 106, 4, 4, 123, 125, Mat.wood)            // caillebotis nord
-        // Bassin : fond et parois poolTile, eau en surface y5.
-        fill(60, 98, 2, 3, 128, 140, Mat.poolTile)
-        perimeterWalls(60, 98, 128, 140, 4, 5, Mat.poolTile)
-        fill(61, 97, 5, 5, 129, 139, Mat.water)
-        fill(61, 97, 4, 4, 129, 139, Mat.poolTile)
-        // Margelle claire.
-        perimeterWalls(59, 99, 127, 141, 5, 6, Mat.white)
-        perimeterWalls(58, 100, 126, 142, 5, 5, Mat.pavement)
-        // Marches immergées au coin nord-ouest.
-        fill(61, 66, 4, 5, 129, 131, Mat.poolTile)
-        fill(61, 63, 5, 5, 129, 134, Mat.poolTile)
-        // Échelle inox côté est.
-        fill(99, 99, 5, 12, 132, 132, Mat.metal)
-        fill(99, 99, 5, 12, 136, 136, Mat.metal)
-        fill(99, 99, 12, 12, 132, 136, Mat.metal)
-        // Plage volontairement presque vide : l'eau et la margelle
-        // claire portent la zone, comme sur la référence.
-
-        // ---------- Terrasse bois sud-est + pergola ----------
-        fill(144, 184, 5, 5, 122, 140, Mat.wood)
-        var plankX = 144
-        while plankX <= 184 {
-            fill(plankX, plankX, 5, 5, 122, 140, Mat.woodDark)
-            plankX += 6
-        }
-        fill(144, 184, 5, 5, 140, 140, Mat.woodDark)
-        // Pergola : 4 poteaux + poutres ajourées.
-        fill(146, 147, 6, 30, 124, 125, Mat.woodDark)
-        fill(180, 181, 6, 30, 124, 125, Mat.woodDark)
-        fill(146, 147, 6, 30, 136, 137, Mat.woodDark)
-        fill(180, 181, 6, 30, 136, 137, Mat.woodDark)
-        var beamX = 145
-        while beamX <= 182 {
-            fill(beamX, beamX + 1, 31, 32, 123, 138, Mat.woodDark)
-            beamX += 6
-        }
-        fill(145, 182, 31, 32, 123, 124, Mat.woodDark)
-        fill(145, 182, 31, 32, 137, 138, Mat.woodDark)
-        // Table de jardin, chaises, barbecue.
-        table(158, 172, 128, 134, 6, 13, Mat.wood)
-        chair(161, 122, 6, 0, Mat.fabric)
-        chair(161, 136, 6, 1, Mat.fabric)
-
-        buildGarage()
-        buildVillaStructure(vaultClosed: vaultClosed)
-        buildGroundFloor(vaultClosed: vaultClosed)
-        buildFirstFloor()
-        buildRoof()
-        buildEscapeTruck()
-
-        if extraProps {
-            // Mission 3 : caisses et meubles supplémentaires.
-            crate(104, 7, 70, 7)
-            crate(22, 7, 86, 7)
-            crate(64, 7, 70, 6)
-        }
-
-        // Supports muraux des 5 caméras historiques (le boîtier est
-        // dessiné par le rendu), en coordonnées locales.
-        fill(119, 121, 33, 35, 121, 121, Mat.cameraDark)
-        fill(20, 21, 29, 31, 84, 85, Mat.cameraDark)
-        fill(57, 58, 32, 34, 42, 43, Mat.cameraDark)
-        fill(104, 106, 62, 64, 42, 42, Mat.cameraDark)
-        fill(101, 103, 28, 30, 121, 121, Mat.cameraDark)
-    }
-
-    // MARK: - Ajouts au domaine (échelle 1, coordonnées absolues)
-    //
-    // Aile est et jardins sud ; l'est est nature, collines et port,
-    // mobilier de rue. Tout est destructible et meublé ; chaque
-    // bâtiment est enterrable à pied depuis le spawn (portes, galerie,
-    // portails), ce que la simulation de reachability vérifie.
-
-    private func buildEstateAdditions(variant: Int) {
-        // Arbres du jardin est historique qui tomberaient dans l'aile
-        // est ou son chemin : retirés avant de construire l'aile.
-        fill(335, 402, 5, 62, 88, 140, Mat.air)
-        fill(330, 360, 5, 20, 140, 170, Mat.air)
-        fill(348, 402, 5, 62, 172, 224, Mat.air)
-        // Limite est du domaine : haie et portails vers le terrain
-        // (collines et port, buildReliefAndPort). Aucune ville :
-        // ni rue latérale, ni maisons voisines, ni mobilier de rue.
-        hedgeRun(406, 408, 28, 483)
-        fill(406, 408, 5, 11, 280, 310, Mat.air)
-        fill(406, 408, 5, 11, 438, 456, Mat.air)
-        fill(405, 409, 5, 17, 276, 279, Mat.brick)
-        fill(405, 409, 5, 17, 311, 314, Mat.brick)
-        fill(405, 409, 18, 19, 276, 279, Mat.yellow)
-        fill(405, 409, 18, 19, 311, 314, Mat.yellow)
-        fill(405, 409, 5, 15, 434, 437, Mat.brick)
-        fill(405, 409, 5, 15, 457, 460, Mat.brick)
-        buildEastWing()
-        buildSouthGardens()
-        if variant >= 2 {
-            crate(340, 7, 156, 7)
-            crate(330, 7, 400, 6)
-        }
-    }
-
-    // MARK: Helpers d'ajouts
-
-    private func hedgeRun(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int) {
-        fill(x0, x1, 5, 11, z0, z1, Mat.hedge)
-    }
-
-    private func bench(_ x: Int, _ z: Int) {
-        fill(x, x + 16, 8, 9, z, z + 5, Mat.wood)
-        fill(x + 1, x + 2, 5, 7, z + 1, z + 4, Mat.woodDark)
-        fill(x + 14, x + 15, 5, 7, z + 1, z + 4, Mat.woodDark)
-        fill(x, x + 16, 10, 15, z, z + 1, Mat.wood)
-    }
-
-    /// Toit plat : dalle + acrotère.
-    private func flatRoof(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
-                          _ y: Int, _ m: UInt8, _ parapet: UInt8) {
-        fill(x0, x1, y, y + 1, z0, z1, m)
-        perimeterWalls(x0, x1, z0, z1, y + 2, y + 4, parapet)
-    }
-
-    /// Toit en pente, faîtage le long de x au centre de z0-z1.
-    private func pitchedRoofX(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
-                              _ baseY: Int, _ peakY: Int, _ m: UInt8) {
-        let mid = (z0 + z1) / 2
-        let half = (z1 - z0) / 2
-        var z = z0
-        while z <= z1 {
-            var run = z - z0
-            if z > mid {
-                run = z1 - z
-            }
-            let y = baseY + (run * (peakY - baseY)) / half
-            fill(x0, x1, y, y + 1, z, z, m)
-            z += 1
-        }
-        fill(x0, x1, peakY + 1, peakY + 1, mid - 1, mid + 1, Mat.roof)
-    }
-
-    /// Pignon triangulaire sous un toit en pente, épaisseur 2 en x.
-    private func gableX(_ x: Int, _ z0: Int, _ z1: Int,
-                        _ baseY: Int, _ peakY: Int, _ m: UInt8) {
-        let mid = (z0 + z1) / 2
-        let half = (z1 - z0) / 2
-        var z = z0
-        while z <= z1 {
-            var run = z - z0
-            if z > mid {
-                run = z1 - z
-            }
-            let roofY = baseY + (run * (peakY - baseY)) / half
-            if roofY > baseY {
-                fill(x, x + 1, baseY, roofY - 1, z, z, m)
-            }
-            z += 1
-        }
-    }
-
-    /// Escalier droit montant vers l'est : 16 marches de 2 voxels,
-    /// giron de 3, largeur 10 en z, main courante côté sud.
-    /// Pieds au départ baseY, arrivée baseY + 32.
-    private func stairsX(_ x: Int, _ z: Int, _ baseY: Int) {
-        var step = 0
-        while step < 16 {
-            let topY = baseY + 1 + step * 2
-            let sx = x + step * 3
-            fill(sx, sx + 2, baseY, topY - 1, z, z + 9, Mat.plaster)
-            fill(sx, sx + 2, topY, topY, z, z + 9, Mat.wood)
-            fill(sx, sx + 2, topY + 7, topY + 9, z + 9, z + 9, Mat.woodDark)
-            if step % 3 == 0 {
-                fill(sx, sx, topY + 1, topY + 8, z + 9, z + 9, Mat.woodDark)
-            }
-            step += 1
-        }
-    }
-
-
-    // MARK: Aile est de la villa (x332-398, z96-178)
-
-    private func buildEastWing() {
-        // Dalles et murs, mêmes niveaux que la villa.
-        fill(332, 398, 5, 6, 96, 178, Mat.concrete)
-        fill(334, 363, 6, 6, 98, 176, Mat.marble)
-        fill(366, 396, 6, 6, 98, 176, Mat.wood)
-        fill(332, 398, 7, 36, 96, 97, Mat.wallWhite)
-        fill(332, 398, 7, 36, 177, 178, Mat.wallWhite)
-        fill(332, 333, 7, 36, 96, 178, Mat.wallWhite)
-        fill(397, 398, 7, 36, 96, 178, Mat.wallWhite)
-        fill(332, 398, 7, 10, 96, 97, Mat.brick)
-        fill(332, 398, 7, 10, 177, 178, Mat.brick)
-        fill(332, 333, 7, 10, 96, 178, Mat.brick)
-        fill(397, 398, 7, 10, 96, 178, Mat.brick)
-        fill(332, 398, 37, 38, 96, 178, Mat.concrete)
-        fill(334, 396, 38, 38, 98, 176, Mat.wood)
-        fill(338, 386, 37, 38, 98, 111, Mat.air)
-        fill(332, 398, 39, 66, 96, 97, Mat.wallWhite)
-        fill(332, 398, 39, 66, 177, 178, Mat.wallWhite)
-        fill(332, 333, 39, 66, 96, 178, Mat.wallWhite)
-        fill(397, 398, 39, 66, 96, 178, Mat.wallWhite)
-        fill(334, 396, 67, 67, 98, 176, Mat.plaster)
-        flatRoof(330, 400, 94, 180, 68, Mat.concrete, Mat.brick)
-        fill(345, 375, 70, 70, 110, 140, Mat.blue)
-        fill(380, 392, 70, 70, 150, 165, Mat.glass)
-        perimeterWalls(379, 393, 149, 166, 70, 71, Mat.woodDark)
-        // Cloison gym / bibliothèque aux deux niveaux.
-        fill(364, 365, 7, 36, 98, 176, Mat.plaster)
-        fill(364, 365, 7, 28, 132, 140, Mat.air)
-        fill(364, 365, 39, 66, 98, 176, Mat.plaster)
-        fill(364, 365, 39, 60, 132, 140, Mat.air)
-        // L'escalier nord traverse la cloison : cage ouverte dans la
-        // cloison aux deux niveaux, sinon le mur tombe en pleine
-        // volée et l'étage est inaccessible à pied.
-        fill(364, 365, 7, 36, 98, 111, Mat.air)
-        fill(364, 365, 39, 60, 98, 111, Mat.air)
-        // Fenêtres et porte sud vers le jardin.
-        windowZ(340, 355, 15, 29, 177, 178)
-        windowZ(372, 390, 15, 29, 177, 178)
-        windowZ(340, 355, 47, 61, 177, 178)
-        windowZ(340, 355, 15, 29, 96, 97)
-        windowZ(372, 390, 47, 61, 96, 97)
-        windowX(120, 140, 15, 29, 397, 398)
-        windowX(120, 140, 47, 61, 397, 398)
-        fill(378, 386, 7, 28, 177, 178, Mat.air)
-        fill(377, 377, 7, 29, 177, 178, Mat.woodDark)
-        fill(387, 387, 7, 29, 177, 178, Mat.woodDark)
-        fill(377, 387, 29, 29, 177, 178, Mat.woodDark)
-        fill(376, 388, 5, 6, 179, 182, Mat.pavement)
-        fill(356, 390, 4, 4, 183, 272, Mat.pavement)
-        fill(356, 390, 5, 11, 258, 261, Mat.air)
-        fill(352, 355, 5, 15, 257, 262, Mat.brick)
-        fill(391, 394, 5, 15, 257, 262, Mat.brick)
-        fill(352, 355, 16, 17, 257, 262, Mat.yellow)
-        fill(391, 394, 16, 17, 257, 262, Mat.yellow)
-        // Galerie vers la salle à manger de la villa (mur est percé).
-        fill(320, 333, 5, 6, 164, 176, Mat.concrete)
-        fill(320, 333, 6, 6, 164, 176, Mat.wood)
-        fill(320, 333, 7, 28, 164, 165, Mat.plaster)
-        fill(320, 333, 7, 28, 175, 176, Mat.plaster)
-        fill(319, 334, 29, 30, 163, 177, Mat.roof)
-        windowZ(324, 329, 14, 24, 164, 165)
-        windowZ(324, 329, 14, 24, 175, 176)
-        fill(310, 324, 7, 30, 164, 178, Mat.air)
-        fill(320, 334, 7, 28, 166, 174, Mat.air)
-        fill(324, 326, 7, 28, 166, 174, Mat.air)   // mur est de la villa
-        // Escalier intérieur le long du mur nord, garde-corps trémie.
-        stairsX(340, 100, 7)
-        fill(338, 386, 39, 47, 112, 113, Mat.woodDark)
-        var railX = 340
-        while railX < 384 {
-            fill(railX, railX + 1, 40, 45, 112, 113, Mat.air)
-            railX += 4
-        }
-        // Gym (ouest) : tapis, tapis de course, banc de musculation.
-        fill(336, 360, 6, 6, 118, 140, Mat.fabric)
-        fill(334, 340, 7, 9, 146, 160, Mat.black)
-        fill(334, 340, 10, 16, 146, 147, Mat.black)
-        fill(354, 362, 7, 10, 148, 152, Mat.metal)
-        fill(352, 363, 14, 14, 149, 151, Mat.black)
-        fill(353, 354, 7, 13, 149, 151, Mat.metal)
-        fill(361, 362, 7, 13, 149, 151, Mat.metal)
-        fill(336, 342, 7, 12, 124, 130, Mat.blue)
-        fill(336, 342, 13, 18, 124, 125, Mat.black)
-        paintingZ(338, 356, 14, 26, 98, Mat.glass)
-        plant(358, 166, 7)
-        // Bibliothèque (est) : statue du butin sur piédestal.
-        fill(368, 374, 7, 11, 106, 112, Mat.marble)
-        fill(370, 372, 12, 16, 108, 110, Mat.emerald)
-        putRaw(371, 17, 109, Mat.gold)
-        bookshelfX(124, 152, 7, 394)
-        fill(372, 390, 6, 6, 124, 156, Mat.carpet)
-        sofaX(374, 390, 160, 168, 7, false, Mat.fabric)
-        table(378, 386, 146, 152, 8, 13, Mat.wood)
-        chair(380, 140, 8, 0, Mat.wood)
-        paintingZ(372, 386, 16, 27, 98, Mat.red)
-        plant(390, 116, 7)
-        chandelier(382, 140, 36)
-        alarmPanelZ(372, 16, 176)
-        fill(334, 336, 32, 34, 98, 99, Mat.cameraDark)
-        // Étage : sauna et bain à l'ouest, chambre à l'est.
-        fill(336, 355, 39, 60, 120, 121, Mat.wood)
-        fill(336, 355, 39, 60, 145, 146, Mat.wood)
-        fill(336, 337, 39, 60, 120, 146, Mat.wood)
-        // Mur est à x354-355 : couloir de 8 voxels entre le sauna et
-        // la cloison (à 357-358 il n'en restait que 5, infranchissable,
-        // et toute la zone bain au sud était coupée).
-        fill(354, 355, 39, 60, 120, 146, Mat.wood)
-        fill(354, 355, 39, 58, 130, 138, Mat.glass)
-        fill(354, 355, 39, 60, 131, 137, Mat.air)   // porte du sauna
-        fill(339, 351, 39, 44, 123, 128, Mat.woodDark)
-        fill(339, 351, 45, 49, 123, 128, Mat.wood)
-        fill(336, 352, 39, 45, 154, 172, Mat.white)
-        fill(338, 350, 44, 45, 156, 170, Mat.water)
-        plant(334, 148, 39)   // hors du passage le long du bain
-        bed(372, 120, 39, Mat.blue)
-        wardrobeZ(368, 384, 39, 170, 4, 22)
-        table(386, 394, 148, 154, 39, 45, Mat.wood)
-        chair(388, 158, 39, 1, Mat.wood)
-        paintingZ(372, 386, 50, 61, 98, Mat.yellow)
-    }
-
-    // MARK: Jardins sud (x30-408, z318-483)
-
-    private func buildSouthGardens() {
-        // Limites et allées.
-        hedgeRun(30, 408, 478, 480)
-        fill(214, 237, 5, 11, 478, 480, Mat.air)
-        fill(210, 213, 5, 17, 477, 481, Mat.brick)
-        fill(238, 241, 5, 17, 477, 481, Mat.brick)
-        fill(210, 213, 18, 19, 477, 481, Mat.yellow)
-        fill(238, 241, 18, 19, 477, 481, Mat.yellow)
-        hedgeRun(30, 32, 318, 480)
-        hedgeRun(30, 408, 318, 320)
-        fill(214, 237, 5, 11, 318, 320, Mat.air)
-        fill(216, 235, 4, 4, 318, 483, Mat.pavement)
-        fill(40, 400, 4, 4, 396, 405, Mat.pavement)
-        fill(356, 408, 4, 4, 440, 454, Mat.pavement)
-        lampPost(210, 390, 5)
-        bench(252, 326)
-        // Massifs fleuris le long de l'allée principale.
-        fill(206, 213, 4, 4, 330, 390, Mat.dirt)
-        fill(238, 245, 4, 4, 330, 390, Mat.dirt)
-        var flowerZ = 332
-        while flowerZ < 390 {
-            putRaw(209, 5, flowerZ, Mat.red)
-            putRaw(211, 5, flowerZ + 2, Mat.yellow)
-            putRaw(240, 5, flowerZ, Mat.white)
-            putRaw(243, 5, flowerZ + 2, Mat.red)
-            flowerZ += 12
-        }
-
-        // Tennis : court bleu, lignes blanches, filet, haie basse.
-        fill(48, 176, 4, 4, 334, 432, Mat.pavement)
-        fill(56, 168, 4, 4, 342, 424, Mat.blue)
-        fill(64, 160, 4, 4, 350, 416, Mat.poolTile)
-        fill(64, 160, 4, 4, 350, 351, Mat.white)
-        fill(64, 160, 4, 4, 415, 416, Mat.white)
-        fill(64, 65, 4, 4, 350, 416, Mat.white)
-        fill(159, 160, 4, 4, 350, 416, Mat.white)
-        fill(110, 112, 4, 4, 350, 416, Mat.white)
-        fill(54, 55, 5, 16, 380, 386, Mat.black)
-        fill(169, 170, 5, 16, 380, 386, Mat.black)
-        fill(56, 168, 5, 12, 382, 384, Mat.black)
-        fill(56, 168, 13, 13, 382, 384, Mat.white)
-        fill(48, 176, 5, 9, 334, 335, Mat.hedge)
-        fill(48, 176, 5, 9, 431, 432, Mat.hedge)
-        fill(48, 49, 5, 9, 334, 432, Mat.hedge)
-        fill(175, 176, 5, 9, 334, 395, Mat.hedge)
-        fill(175, 176, 5, 9, 406, 432, Mat.hedge)
-        bench(96, 326)
-
-        buildPoolHouse()
-        buildOrangery()
-
-        // Étang et pont de bois.
-        fill(196, 292, 4, 5, 426, 428, Mat.stone)
-        fill(196, 292, 4, 5, 466, 468, Mat.stone)
-        fill(196, 198, 4, 5, 426, 468, Mat.stone)
-        fill(290, 292, 4, 5, 426, 468, Mat.stone)
-        fill(200, 288, 2, 3, 430, 464, Mat.poolTile)
-        fill(200, 288, 4, 4, 430, 464, Mat.water)
-        fill(239, 249, 6, 6, 424, 470, Mat.wood)
-        fill(239, 240, 4, 5, 430, 431, Mat.woodDark)
-        fill(248, 249, 4, 5, 430, 431, Mat.woodDark)
-        fill(239, 240, 4, 5, 462, 463, Mat.woodDark)
-        fill(248, 249, 4, 5, 462, 463, Mat.woodDark)
-        fill(239, 239, 7, 10, 426, 468, Mat.woodDark)
-        fill(249, 249, 7, 10, 426, 468, Mat.woodDark)
-        sphere(206, 8, 436, 4, Mat.leaves)
-        sphere(282, 8, 458, 4, Mat.leaves)
-        sphere(282, 8, 436, 4, Mat.leaves)
-
-        // Verger sud-ouest.
-        tree(80, 458)
-        tree(145, 458)
-
-        // Carport sud-est : toit sur poteaux, voiture, établi, caisses.
-        fill(324, 400, 4, 4, 428, 472, Mat.pavement)
-        fill(328, 330, 5, 29, 432, 434, Mat.woodDark)
-        fill(392, 394, 5, 29, 432, 434, Mat.woodDark)
-        fill(328, 330, 5, 29, 464, 466, Mat.woodDark)
-        fill(392, 394, 5, 29, 464, 466, Mat.woodDark)
-        fill(320, 404, 30, 32, 424, 476, Mat.roof)
-        // Carport laissé vide : les trois véhicules du domaine sont
-        // espacés côté cour/allée, pas accumulés dans les jardins.
-        fill(386, 398, 5, 12, 430, 446, Mat.wood)
-        fill(386, 398, 13, 13, 430, 446, Mat.woodDark)
-    }
-
-    private func buildPoolHouse() {
-        fill(196, 296, 5, 6, 340, 404, Mat.concrete)
-        fill(198, 294, 6, 6, 342, 402, Mat.wood)
-        fill(196, 296, 7, 32, 340, 341, Mat.plaster)
-        fill(196, 296, 7, 32, 403, 404, Mat.plaster)
-        fill(196, 197, 7, 32, 340, 404, Mat.plaster)
-        fill(295, 296, 7, 32, 340, 404, Mat.plaster)
-        flatRoof(192, 300, 336, 408, 33, Mat.woodDark, Mat.woodDark)
-        windowZ(210, 240, 10, 28, 403, 404)
-        windowZ(255, 285, 10, 28, 403, 404)
-        windowZ(210, 235, 14, 28, 340, 341)
-        windowX(360, 385, 14, 28, 295, 296)
-        windowX(360, 385, 14, 28, 196, 197)
-        fill(244, 252, 7, 28, 340, 341, Mat.air)
-        fill(244, 252, 7, 28, 403, 404, Mat.air)
-        fill(242, 254, 5, 6, 336, 339, Mat.pavement)
-        fill(242, 254, 5, 6, 405, 408, Mat.pavement)
-        // Bar (caisse du butin sur le comptoir), tabourets, canapé.
-        fill(230, 262, 7, 13, 368, 374, Mat.wood)
-        fill(229, 263, 14, 14, 367, 375, Mat.marble)
-        fill(234, 236, 15, 19, 369, 370, Mat.emerald)
-        fill(256, 258, 15, 18, 369, 370, Mat.red)
-        chair(238, 378, 7, 1, Mat.wood)
-        chair(248, 378, 7, 1, Mat.wood)
-        // Salon ouest décalé vers le mur : couloir libre entre le
-        // canapé/la table et le bar, sinon la moitié sud du pool
-        // house (et sa porte sud) est coupée du nord par le mobilier.
-        sofaX(202, 228, 348, 356, 7, true, Mat.fabric)
-        table(206, 218, 360, 366, 7, 12, Mat.wood)
-        plant(202, 390, 7)
-        // Sauna en bois à l'est.
-        fill(268, 292, 7, 28, 348, 349, Mat.wood)
-        fill(268, 292, 7, 28, 371, 372, Mat.wood)
-        fill(268, 269, 7, 28, 348, 372, Mat.wood)
-        fill(291, 292, 7, 28, 348, 372, Mat.wood)
-        fill(268, 269, 7, 26, 358, 366, Mat.glass)
-        fill(268, 269, 7, 28, 359, 365, Mat.air)   // porte du sauna
-        fill(272, 289, 7, 12, 352, 357, Mat.woodDark)
-        fill(272, 289, 13, 17, 352, 357, Mat.wood)
-        alarmPanelZ(256, 16, 342)
-        fill(200, 202, 29, 31, 342, 343, Mat.cameraDark)
-        // Terrasse sud et pergola face à l'étang.
-        fill(196, 296, 5, 5, 406, 422, Mat.wood)
-        fill(202, 203, 6, 28, 410, 411, Mat.woodDark)
-        fill(288, 289, 6, 28, 410, 411, Mat.woodDark)
-        fill(202, 203, 6, 28, 418, 419, Mat.woodDark)
-        fill(288, 289, 6, 28, 418, 419, Mat.woodDark)
-        var beamX = 200
-        while beamX <= 290 {
-            fill(beamX, beamX + 1, 29, 30, 408, 421, Mat.woodDark)
-            beamX += 8
-        }
-        fill(200, 292, 29, 30, 410, 411, Mat.woodDark)
-        fill(200, 292, 29, 30, 418, 419, Mat.woodDark)
-        table(238, 254, 410, 416, 6, 12, Mat.wood)
-        chair(242, 406, 6, 0, Mat.fabric)
-        chair(242, 418, 6, 1, Mat.fabric)
-    }
-
-    private func buildOrangery() {
-        fill(316, 400, 5, 6, 336, 408, Mat.concrete)
-        fill(318, 398, 6, 6, 338, 406, Mat.pavement)
-        perimeterWalls(316, 400, 336, 408, 7, 28, Mat.glass)
-        // Montants bois sur le verre.
-        fill(316, 318, 7, 30, 336, 338, Mat.woodDark)
-        fill(398, 400, 7, 30, 336, 338, Mat.woodDark)
-        fill(316, 318, 7, 30, 406, 408, Mat.woodDark)
-        fill(398, 400, 7, 30, 406, 408, Mat.woodDark)
-        fill(356, 358, 7, 30, 336, 337, Mat.woodDark)
-        fill(356, 358, 7, 30, 407, 408, Mat.woodDark)
-        fill(316, 317, 7, 30, 370, 372, Mat.woodDark)
-        fill(399, 400, 7, 30, 370, 372, Mat.woodDark)
-        fill(316, 316, 7, 28, 362, 370, Mat.air)
-        fill(310, 315, 5, 6, 360, 372, Mat.pavement)   // seuil
-        // Toit vitré sur poutres.
-        perimeterWalls(316, 400, 336, 408, 29, 30, Mat.woodDark)
-        var beamX = 324
-        while beamX <= 392 {
-            fill(beamX, beamX + 1, 29, 30, 336, 408, Mat.woodDark)
-            beamX += 16
-        }
-        fill(317, 399, 31, 31, 337, 407, Mat.glass)
-        // Rangées de plantes, fontaine centrale, table.
-        plant(326, 352, 7)
-        plant(326, 384, 7)
-        plant(386, 352, 7)
-        plant(386, 384, 7)
-        fill(350, 366, 7, 10, 364, 380, Mat.stone)
-        fill(352, 364, 10, 10, 366, 378, Mat.water)
-        fill(357, 359, 7, 12, 371, 373, Mat.metal)
-        table(340, 352, 388, 394, 7, 12, Mat.wood)
-        chair(344, 398, 7, 1, Mat.wood)
-        crate(376, 7, 392, 6)
-        sphere(342, 20, 352, 7, Mat.leaves)
-        fill(341, 342, 7, 16, 351, 352, Mat.trunk)
-        sphere(374, 20, 352, 7, Mat.leaves)
-        fill(373, 374, 7, 16, 351, 352, Mat.trunk)
-    }
-
-
-
-
-
-    // MARK: - Garage attenant (x18-54, z82-120)
-
-    private func buildGarage() {
-        // Dalle et murs (épaisseur 2), soubassement brique.
-        fill(18, 54, 5, 6, 82, 120, Mat.concrete)
-        fill(18, 54, 6, 6, 82, 120, Mat.pavement)
-        perimeterWalls(18, 19, 82, 120, 7, 34, Mat.wallWhite)
-        fill(53, 54, 7, 34, 82, 120, Mat.wallWhite)
-        fill(18, 54, 7, 34, 82, 83, Mat.wallWhite)
-        fill(18, 54, 7, 34, 119, 120, Mat.wallWhite)
-        perimeterWalls(18, 19, 82, 120, 7, 10, Mat.brick)
-        fill(53, 54, 7, 10, 82, 120, Mat.brick)
-        fill(18, 54, 7, 10, 82, 83, Mat.brick)
-        fill(18, 54, 7, 10, 119, 120, Mat.brick)
-        // Toit plat avec acrotère.
-        fill(16, 56, 35, 36, 80, 122, Mat.concrete)
-        perimeterWalls(16, 56, 80, 122, 37, 38, Mat.brick)
-        fill(20, 30, 37, 37, 86, 96, Mat.blue)             // panneau solaire
-        // Ouverture côté rue (sud) + linteau + seuil en pente douce.
-        fill(24, 48, 7, 30, 119, 120, Mat.air)
-        fill(24, 48, 31, 31, 119, 120, Mat.woodDark)
-        fill(24, 48, 5, 6, 121, 123, Mat.pavement)
-        // Porte battante relevée, visible sous le plafond.
-        fill(24, 48, 31, 31, 112, 118, Mat.metal)
-        // Fenêtre ouest et porte vers la cuisine (mur est partagé).
-        windowX(92, 104, 18, 28, 18, 19)
-        fill(53, 56, 7, 28, 96, 103, Mat.air)
-        fill(53, 56, 29, 29, 96, 103, Mat.woodDark)
-        alarmPanelX(52, 16, 92)
-
-        // ---- Voiture rouge (nez vers la rue, au sud) ----
-        // Roues.
-        fill(25, 28, 7, 12, 90, 95, Mat.black)
-        fill(43, 46, 7, 12, 90, 95, Mat.black)
-        fill(25, 28, 7, 12, 106, 111, Mat.black)
-        fill(43, 46, 7, 12, 106, 111, Mat.black)
-        fill(24, 24, 9, 10, 92, 93, Mat.metal)
-        fill(47, 47, 9, 10, 92, 93, Mat.metal)
-        fill(24, 24, 9, 10, 108, 109, Mat.metal)
-        fill(47, 47, 9, 10, 108, 109, Mat.metal)
-        // Carrosserie basse, capot et coffre.
-        fill(26, 45, 11, 16, 86, 114, Mat.red)
-        fill(26, 45, 17, 17, 86, 114, Mat.red)             // capot, coffre, tablier
-        fill(27, 44, 12, 12, 114, 114, Mat.black)          // calandre
-        fill(27, 31, 14, 15, 114, 114, Mat.yellow)         // phares
-        fill(40, 44, 14, 15, 114, 114, Mat.yellow)
-        fill(27, 31, 14, 15, 86, 86, Mat.red)
-        fill(32, 39, 13, 14, 86, 86, Mat.white)            // plaque
-        fill(26, 45, 10, 10, 86, 114, Mat.black)           // bas de caisse
-        // Habitacle vitré + toit.
-        fill(28, 43, 18, 23, 93, 105, Mat.glass)
-        fill(28, 43, 18, 23, 93, 94, Mat.red)
-        fill(28, 43, 18, 23, 104, 105, Mat.red)
-        fill(27, 44, 24, 24, 92, 106, Mat.red)
-        fill(34, 37, 18, 22, 97, 101, Mat.black)           // sièges (vus au travers)
-        // Rétroviseurs.
-        fill(24, 27, 19, 20, 103, 104, Mat.red)
-        fill(44, 47, 19, 20, 103, 104, Mat.red)
-
-        // ---- Aménagement du garage ----
-        // Établi contre le mur est (la montre est posée dessus).
-        fill(48, 52, 7, 12, 86, 96, Mat.wood)
-        fill(48, 52, 13, 13, 86, 96, Mat.woodDark)
-        fill(49, 51, 14, 16, 88, 90, Mat.red)              // caisse à outils
-        fill(49, 50, 14, 15, 93, 94, Mat.metal)
-        // Étagères nord avec cartons et bidons.
-        fill(22, 44, 7, 24, 84, 86, Mat.woodDark)
-        fill(23, 29, 9, 13, 84, 86, Mat.wood)
-        fill(31, 36, 9, 13, 84, 86, Mat.blue)
-        fill(38, 43, 9, 13, 84, 86, Mat.yellow)
-        fill(23, 28, 16, 20, 84, 86, Mat.books)
-        fill(30, 35, 16, 20, 84, 86, Mat.wood)
-        fill(37, 42, 16, 20, 84, 86, Mat.metal)
-        // Pneus, vélo, tondeuse rangés côté ouest : le couloir est
-        // (x48-52) reste libre de l'ouverture rue à la porte cuisine
-        // et à l'établi. Avant, la tondeuse fermait ce couloir au sud
-        // et l'établi au nord : l'intérieur du garage était isolé.
-        fill(20, 25, 7, 9, 100, 105, Mat.black)
-        fill(20, 25, 10, 12, 100, 105, Mat.black)
-        fill(21, 24, 13, 13, 101, 104, Mat.metal)
-        fill(20, 21, 7, 13, 90, 95, Mat.blue)
-        fill(20, 21, 14, 14, 90, 95, Mat.black)
-        fill(19, 24, 7, 11, 112, 117, Mat.red)
-        fill(21, 22, 12, 18, 116, 117, Mat.black)
-        // Congélateur et chauffe-eau.
-        fill(48, 52, 7, 18, 84, 85, Mat.white)
-        fill(20, 24, 7, 26, 84, 88, Mat.metal)
-        // Néons au plafond.
-        fill(28, 44, 34, 34, 94, 95, Mat.white)
-        fill(28, 44, 34, 34, 106, 107, Mat.white)
-    }
-
-    // MARK: - Structure de la villa
-
-    private func buildVillaStructure(vaultClosed: Bool) {
-        // Dalles rez-de-chaussée et étage.
-        fill(55, 185, 5, 6, 40, 120, Mat.concrete)
-        fill(55, 185, 6, 6, 40, 120, Mat.wood)
-        fill(55, 185, 37, 38, 40, 120, Mat.concrete)
-        fill(55, 185, 38, 38, 40, 120, Mat.wood)
-        // Trémie d'escalier (l'escalier monte du sud vers le nord).
-        fill(117, 126, 37, 38, 64, 114, Mat.air)
-        // Balcon sud de l'étage + colonnes.
-        fill(144, 182, 37, 37, 121, 132, Mat.concrete)
-        fill(144, 182, 38, 38, 121, 132, Mat.wood)
-        fill(145, 147, 6, 36, 129, 131, Mat.plaster)
-        fill(179, 181, 6, 36, 129, 131, Mat.plaster)
-        // Garde-corps du balcon (verre + main courante).
-        fill(144, 182, 39, 46, 132, 132, Mat.glass)
-        fill(144, 144, 39, 46, 121, 132, Mat.glass)
-        fill(182, 182, 39, 46, 121, 132, Mat.glass)
-        fill(144, 182, 47, 47, 132, 132, Mat.woodDark)
-        fill(144, 144, 47, 47, 121, 132, Mat.woodDark)
-        fill(182, 182, 47, 47, 121, 132, Mat.woodDark)
-
-        // Murs périmètre épaisseur 2, deux niveaux.
-        // Rez-de-chaussée y7-36, soubassement brique y7-10.
-        fill(55, 185, 7, 36, 40, 41, Mat.wallWhite)
-        fill(55, 185, 7, 36, 119, 120, Mat.wallWhite)
-        fill(55, 56, 7, 36, 40, 120, Mat.wallWhite)
-        fill(184, 185, 7, 36, 40, 120, Mat.wallWhite)
-        fill(55, 185, 7, 10, 40, 41, Mat.brick)
-        fill(55, 185, 7, 10, 119, 120, Mat.brick)
-        fill(55, 56, 7, 10, 40, 120, Mat.brick)
-        fill(184, 185, 7, 10, 40, 120, Mat.brick)
-        // Étage y39-66, bandeau plaster entre niveaux.
-        fill(55, 185, 39, 66, 40, 41, Mat.wallWhite)
-        fill(55, 185, 39, 66, 119, 120, Mat.wallWhite)
-        fill(55, 56, 39, 66, 40, 120, Mat.wallWhite)
-        fill(184, 185, 39, 66, 40, 120, Mat.wallWhite)
-        fill(54, 186, 37, 38, 39, 39, Mat.plaster)
-        fill(54, 186, 37, 38, 121, 121, Mat.plaster)
-        fill(54, 54, 37, 38, 40, 120, Mat.plaster)
-        fill(186, 186, 37, 38, 40, 120, Mat.plaster)
-        // Angles en pierre de taille simulée.
-        fill(54, 57, 7, 66, 39, 42, Mat.plaster)
-        fill(183, 186, 7, 66, 39, 42, Mat.plaster)
-        fill(54, 57, 7, 66, 118, 121, Mat.plaster)
-        fill(183, 186, 7, 66, 118, 121, Mat.plaster)
-
-        fill(57, 183, 67, 67, 42, 118, Mat.plaster)        // plafond étage
-        // Cloisons intérieures (épaisseur 2, plaster) aux deux niveaux.
-        // Verticales x100-101 (ouest) et x140-141 (est), hall au centre.
-        fill(100, 101, 7, 36, 42, 118, Mat.plaster)
-        fill(140, 141, 7, 36, 42, 118, Mat.plaster)
-        fill(100, 101, 39, 66, 42, 118, Mat.plaster)
-        fill(140, 141, 39, 66, 42, 118, Mat.plaster)
-        // Horizontales z83-84 côté ouest et côté est.
-        fill(57, 99, 7, 36, 83, 84, Mat.plaster)
-        fill(142, 183, 7, 36, 83, 84, Mat.plaster)
-        fill(57, 99, 39, 66, 83, 84, Mat.plaster)
-        fill(142, 183, 39, 66, 83, 84, Mat.plaster)
-        // Salle du coffre nord-est : doublage béton renforcé.
-        fill(156, 157, 7, 36, 42, 71, Mat.concrete)
-        fill(156, 183, 7, 36, 70, 71, Mat.concrete)
-        fill(182, 183, 7, 36, 42, 71, Mat.concrete)
-        fill(152, 183, 7, 36, 42, 43, Mat.concrete)
-
-        // Portes intérieures (ouvertures 0,8 x 2,2 m : le step-assist
-        // soulève le joueur de 0,55 m, un linteau à 2,0 m le bloquerait
-        // dès qu'un seuil ou un tapis borde la porte).
-        // Rez-de-chaussée.
-        fill(100, 101, 7, 28, 60, 67, Mat.air)             // hall -> salon
-        fill(100, 101, 7, 28, 96, 103, Mat.air)            // hall -> cuisine
-        fill(140, 141, 7, 28, 52, 59, Mat.air)             // hall -> antichambre
-        fill(140, 141, 7, 28, 96, 103, Mat.air)            // hall -> salle à manger
-        fill(76, 83, 7, 28, 83, 84, Mat.air)               // salon <-> cuisine
-        fill(143, 150, 7, 28, 83, 84, Mat.air)             // antichambre <-> salle à manger
-        // Étage.
-        fill(100, 101, 39, 60, 60, 67, Mat.air)            // couloir -> chambre 1
-        fill(100, 101, 39, 60, 96, 103, Mat.air)           // couloir -> chambre 2
-        fill(140, 141, 39, 60, 52, 59, Mat.air)            // couloir -> salle de bain
-        fill(140, 141, 39, 60, 96, 103, Mat.air)           // couloir -> bureau
-        fill(76, 83, 39, 60, 83, 84, Mat.air)              // chambre 1 <-> chambre 2
-        fill(143, 150, 39, 60, 83, 84, Mat.air)            // salle de bain <-> bureau
-
-        // Porte du coffre (mur ouest de la salle, x156-157, z52-59).
-        fill(156, 157, 7, 28, 52, 59, Mat.air)
-        fill(156, 157, 29, 29, 52, 59, Mat.metal)
-        if vaultClosed {
-            fill(156, 157, 7, 28, 52, 59, Mat.metal)
-            fill(155, 155, 14, 19, 54, 57, Mat.black)      // volant du coffre
-            putRaw(155, 16, 55, Mat.gold)
-            putRaw(155, 17, 56, Mat.gold)
-        } else {
-            // Battant ouvert, plaqué contre le mur nord intérieur.
-            fill(159, 166, 7, 26, 44, 45, Mat.metal)
-            fill(165, 166, 14, 19, 46, 46, Mat.black)
-        }
-
-        // Porte d'entrée sud (0,8 x 2,2 m) + battant ouvert dans le hall.
-        fill(117, 124, 7, 28, 119, 120, Mat.air)
-        fill(116, 116, 7, 29, 119, 120, Mat.woodDark)
-        fill(125, 125, 7, 29, 119, 120, Mat.woodDark)
-        fill(116, 125, 29, 29, 119, 120, Mat.woodDark)
-        fill(108, 115, 7, 26, 118, 118, Mat.woodDark)
-        fill(109, 114, 16, 23, 118, 118, Mat.glass)
-        putRaw(114, 15, 117, Mat.gold)
-        // Perron : deux marches devant l'entrée.
-        fill(114, 127, 5, 5, 121, 124, Mat.pavement)
-        fill(116, 125, 6, 6, 121, 122, Mat.pavement)
-        // Auvent d'entrée.
-        fill(112, 129, 30, 31, 121, 126, Mat.roof)
-        fill(113, 114, 7, 29, 124, 125, Mat.plaster)
-        fill(127, 128, 7, 29, 124, 125, Mat.plaster)
-
-        // Porte-fenêtre du bureau vers le balcon.
-        fill(158, 165, 39, 60, 119, 120, Mat.air)
-        fill(157, 157, 39, 61, 119, 120, Mat.woodDark)
-        fill(166, 166, 39, 61, 119, 120, Mat.woodDark)
-        fill(157, 166, 61, 61, 119, 120, Mat.woodDark)
-        fill(167, 174, 39, 58, 118, 118, Mat.glass)
-        fill(167, 174, 39, 58, 118, 118, Mat.woodDark)
-        fill(168, 173, 41, 56, 118, 118, Mat.glass)
-
-        // Fenêtres rez-de-chaussée.
-        windowZ(66, 86, 15, 29, 119, 120)                  // cuisine sud
-        windowZ(106, 111, 15, 29, 119, 120)                // hall sud ouest
-        windowZ(130, 135, 15, 29, 119, 120)                // hall sud est
-        windowZ(152, 174, 15, 29, 119, 120)                // salle à manger sud
-        windowZ(66, 88, 15, 29, 40, 41)                    // salon nord
-        windowZ(112, 128, 15, 29, 40, 41)                  // hall nord
-        windowZ(164, 172, 25, 30, 40, 41)                  // coffre (petite, haute)
-        windowX(50, 66, 15, 29, 55, 56)                    // salon ouest
-        windowX(94, 110, 15, 29, 184, 185)                 // salle à manger est
-        windowX(74, 80, 20, 29, 184, 185)                  // WC est
-        shuttersSouth(66, 86, 15, 29)
-        shuttersSouth(152, 174, 15, 29)
-
-        // Fenêtres étage.
-        windowZ(66, 86, 47, 61, 119, 120)                  // chambre 2 sud
-        windowZ(106, 111, 47, 61, 119, 120)                // couloir sud ouest
-        windowZ(130, 135, 47, 61, 119, 120)                // couloir sud est
-        windowZ(146, 154, 47, 61, 119, 120)                // bureau sud ouest
-        windowZ(168, 178, 47, 61, 119, 120)                // bureau sud est
-        windowZ(66, 88, 47, 61, 40, 41)                    // chambre 1 nord
-        windowZ(112, 128, 47, 61, 40, 41)                  // couloir nord
-        windowZ(158, 174, 50, 61, 40, 41)                  // salle de bain nord
-        windowX(50, 66, 47, 61, 55, 56)                    // chambre 1 ouest
-        windowX(94, 110, 47, 61, 55, 56)                   // chambre 2 ouest
-        windowX(52, 68, 50, 61, 184, 185)                  // salle de bain est
-        windowX(94, 110, 47, 61, 184, 185)                 // bureau est
-        shuttersSouth(66, 86, 47, 61)
-
-        // Rideaux intérieurs (fabric) sur quelques baies.
-        fill(66, 69, 15, 30, 118, 118, Mat.fabric)
-        fill(83, 86, 15, 30, 118, 118, Mat.fabric)
-        fill(152, 155, 15, 30, 118, 118, Mat.fabric)
-        fill(171, 174, 15, 30, 118, 118, Mat.fabric)
-        fill(66, 69, 47, 62, 118, 118, Mat.fabric)
-        fill(83, 86, 47, 62, 118, 118, Mat.fabric)
-
-        // Panneaux d'alarme près des portes.
-        alarmPanelZ(126, 16, 118)                          // entrée, dans le hall
-        alarmPanelZ(126, 16, 121)                          // entrée, extérieur
-        alarmPanelX(155, 16, 47)                           // porte du coffre
-        alarmPanelZ(155, 48, 118)                          // porte du balcon
-
-        buildStaircase()
-    }
-
-    /// Escalier droit dans le hall : 16 marches de 2 voxels de haut,
-    /// giron de 3 voxels, du sud (z110) vers le nord (z65).
-    private func buildStaircase() {
-        var step = 0
-        while step < 16 {
-            let topY = 8 + step * 2                        // dessus de la marche
-            let zHi = 112 - step * 3
-            let zLo = zHi - 2
-            fill(118, 125, 7, topY - 1, zLo, zHi, Mat.plaster)
-            fill(118, 125, topY, topY, zLo, zHi, Mat.wood)
-            // Nez de marche sombre.
-            fill(118, 125, topY, topY, zHi, zHi, Mat.woodDark)
-            // Garde-corps latéraux : poteaux + main courante inclinée.
-            if step % 3 == 0 {
-                fill(117, 117, 7, topY + 10, zLo, zLo, Mat.woodDark)
-                fill(126, 126, 7, topY + 10, zLo, zLo, Mat.woodDark)
-            }
-            // Main courante épaisse de 3 : les segments successifs
-            // (décalés de 2 en hauteur) restent connectés entre eux.
-            fill(117, 117, topY + 8, topY + 10, zLo, zHi, Mat.woodDark)
-            fill(126, 126, topY + 8, topY + 10, zLo, zHi, Mat.woodDark)
-            step += 1
-        }
-        // Nez du palier nord, dans l'alignement de la dernière marche.
-        fill(118, 125, 37, 38, 64, 64, Mat.wood)
-        // Placard sous l'escalier (fausse porte côté ouest).
-        fill(117, 117, 7, 22, 104, 109, Mat.wood)
-        putRaw(116, 15, 108, Mat.gold)
-        // Garde-corps de la trémie à l'étage (ouvert au nord, arrivée).
-        fill(116, 116, 39, 47, 64, 114, Mat.woodDark)
-        fill(127, 127, 39, 47, 64, 114, Mat.woodDark)
-        fill(116, 127, 39, 47, 114, 114, Mat.woodDark)
-        // Barreaux ajourés : on rouvre entre les poteaux.
-        var railZ = 66
-        while railZ < 114 {
-            fill(116, 116, 40, 45, railZ, railZ + 1, Mat.air)
-            fill(127, 127, 40, 45, railZ, railZ + 1, Mat.air)
-            railZ += 4
-        }
-    }
-
-    // MARK: - Rez-de-chaussée (pieds y7, sol 0,7 m)
-
-    private func buildGroundFloor(vaultClosed: Bool) {
-        // Sols par pièce (couche y6) et tapis (y7).
-        fill(57, 99, 6, 6, 85, 118, Mat.marble)            // cuisine
-        fill(142, 155, 6, 6, 42, 82, Mat.marble)          // antichambre + WC
-        fill(158, 181, 6, 6, 44, 69, Mat.concrete)         // salle du coffre
-        fill(102, 139, 6, 6, 42, 118, Mat.marble)          // hall
-        fill(64, 94, 6, 6, 48, 76, Mat.carpet)             // tapis salon
-        fill(148, 176, 6, 6, 90, 110, Mat.carpet)          // tapis salle à manger
-        fill(104, 115, 6, 6, 88, 117, Mat.carpet)          // couloir hall ouest
-        fill(128, 138, 6, 6, 88, 117, Mat.carpet)          // couloir hall est
-        fill(110, 133, 6, 6, 44, 60, Mat.carpet)           // hall nord
-
-        buildSalon()
-        buildKitchen()
-        buildDiningRoom()
-        buildHall()
-        buildVaultRoom(vaultClosed: vaultClosed)
-    }
-
-    private func buildSalon() {
-        // Salon nord-ouest x57-99, z42-82. TV au mur ouest, cheminée nord.
-        // Meuble TV + écran noir plaqué au mur ouest.
-        fill(57, 61, 7, 11, 52, 72, Mat.woodDark)
-        fill(57, 58, 14, 27, 54, 70, Mat.black)
-        fill(58, 58, 15, 26, 55, 69, Mat.blue)
-        fill(59, 60, 12, 13, 60, 64, Mat.black)            // barre de son
-        // Canapé face à la TV (dossier à l'est) + fauteuils.
-        fill(84, 91, 7, 11, 52, 72, Mat.fabric)
-        fill(89, 91, 12, 17, 52, 72, Mat.fabric)
-        fill(84, 91, 12, 15, 52, 54, Mat.fabric)
-        fill(84, 91, 12, 15, 70, 72, Mat.fabric)
-        fill(85, 88, 12, 12, 57, 62, Mat.white)
-        fill(85, 88, 12, 12, 64, 69, Mat.yellow)
-        chair(74, 46, 7, 0, Mat.fabric)
-        chair(74, 74, 7, 1, Mat.fabric)
-        // Table basse + piédestal du vase (butin) à côté.
-        table(66, 76, 58, 66, 7, 11, Mat.wood)
-        fill(68, 72, 12, 12, 60, 63, Mat.books)
-        fill(78, 81, 7, 11, 60, 63, Mat.marble)
-        fill(79, 80, 12, 12, 61, 62, Mat.emerald)          // vase décoratif
-        // Cheminée en brique au mur nord, foyer noir, bûches.
-        fill(84, 96, 7, 36, 42, 46, Mat.brick)
-        fill(87, 93, 7, 16, 44, 46, Mat.black)
-        fill(88, 92, 7, 9, 45, 46, Mat.trunk)
-        fill(83, 97, 17, 18, 42, 47, Mat.woodDark)         // manteau
-        fill(85, 86, 19, 23, 44, 45, Mat.gold)             // chandeliers
-        fill(94, 95, 19, 23, 44, 45, Mat.gold)
-        paintingZ(86, 94, 24, 32, 47, Mat.blue)
-        // Bibliothèque au mur sud de la pièce, tableaux, plantes.
-        bookshelfZ(58, 72, 7, 80)
-        paintingX(72, 80, 18, 27, 57, Mat.red)
-        paintingZ(60, 70, 18, 27, 42, Mat.yellow)
-        plant(58, 44, 7)
-        plant(58, 76, 7)
-        // Piano droit contre la cloison est (hors passage de porte).
-        fill(95, 99, 7, 19, 70, 82, Mat.black)
-        fill(94, 94, 12, 13, 72, 80, Mat.white)
-        chandelier(78, 62, 36)
-    }
-
-    private func buildKitchen() {
-        // Cuisine sud-ouest x57-99, z85-118. Plans de travail marbre.
-        // Meubles bas + plan marbre le long des murs ouest et sud,
-        // coupés devant la porte du garage (z96-103) : le plan
-        // continu bouchait complètement cette porte.
-        fill(57, 63, 7, 13, 85, 95, Mat.wood)
-        fill(57, 63, 7, 13, 104, 118, Mat.wood)
-        fill(57, 64, 14, 14, 85, 95, Mat.marble)
-        fill(57, 64, 14, 14, 104, 118, Mat.marble)
-        fill(64, 99, 7, 13, 112, 118, Mat.wood)
-        fill(64, 99, 14, 14, 111, 118, Mat.marble)
-        // Évier, plaque de cuisson, four.
-        fill(58, 62, 14, 14, 92, 98, Mat.metal)
-        fill(59, 59, 15, 19, 94, 94, Mat.metal)
-        fill(72, 79, 14, 14, 113, 117, Mat.black)
-        fill(72, 79, 8, 12, 112, 112, Mat.black)
-        // Meubles hauts + hotte.
-        fill(57, 61, 22, 32, 86, 95, Mat.wood)
-        fill(57, 61, 22, 32, 104, 110, Mat.wood)
-        fill(70, 82, 24, 32, 114, 118, Mat.metal)
-        // Frigo américain inox près de la porte du garage.
-        fill(90, 98, 7, 27, 85, 92, Mat.metal)
-        fill(94, 94, 8, 26, 92, 92, Mat.black)
-        putRaw(93, 18, 93, Mat.black)
-        putRaw(95, 18, 93, Mat.black)
-        // Îlot central marbre (les bouteilles du butin sont au bord sud).
-        fill(72, 92, 7, 13, 94, 101, Mat.wood)
-        fill(71, 93, 14, 14, 93, 102, Mat.marble)
-        fill(74, 76, 15, 19, 95, 96, Mat.emerald)          // bouteilles décor
-        fill(78, 79, 15, 18, 95, 96, Mat.red)
-        fill(86, 89, 15, 15, 97, 100, Mat.white)           // corbeille de fruits
-        putRaw(87, 16, 98, Mat.red)
-        putRaw(88, 16, 99, Mat.yellow)
-        // Tabourets de l'îlot, côté sud.
-        chair(74, 104, 7, 1, Mat.wood)
-        chair(82, 104, 7, 1, Mat.wood)
-        // Pots d'herbes aromatiques sur le plan de travail ouest.
-        fill(58, 60, 15, 17, 90, 92, Mat.emerald)
-        fill(58, 60, 15, 16, 106, 108, Mat.leaves)
-        paintingZ(88, 96, 18, 26, 118, Mat.emerald)
-        // Suspensions au-dessus de l'îlot.
-        fill(76, 76, 28, 36, 97, 97, Mat.black)
-        fill(88, 88, 28, 36, 97, 97, Mat.black)
-        fill(74, 78, 25, 27, 95, 99, Mat.yellow)
-        fill(86, 90, 25, 27, 95, 99, Mat.yellow)
-    }
-
-    private func buildDiningRoom() {
-        // Salle à manger sud-est x142-183, z85-118.
-        table(152, 174, 94, 104, 8, 14, Mat.wood)
-        fill(160, 166, 15, 15, 97, 101, Mat.white)         // nappe / centre
-        fill(162, 164, 16, 19, 98, 100, Mat.emerald)       // vase
-        chair(154, 88, 8, 0, Mat.wood)
-        chair(161, 88, 8, 0, Mat.wood)
-        chair(168, 88, 8, 0, Mat.wood)
-        chair(154, 106, 8, 1, Mat.wood)
-        chair(161, 106, 8, 1, Mat.wood)
-        chair(168, 106, 8, 1, Mat.wood)
-        chair(146, 97, 8, 2, Mat.wood)
-        chair(177, 97, 8, 3, Mat.wood)
-        // Buffet + vaisselier au mur est, grand tableau au nord.
-        fill(178, 183, 7, 15, 92, 112, Mat.wood)
-        fill(178, 183, 16, 16, 92, 112, Mat.marble)
-        fill(180, 182, 17, 21, 96, 100, Mat.gold)
-        fill(180, 182, 17, 20, 104, 108, Mat.white)
-        paintingZ(152, 172, 18, 30, 85, Mat.blue)
-        paintingX(88, 96, 20, 29, 183, Mat.red)
-        plant(144, 112, 7)
-        plant(144, 86, 7)
-        chandelier(163, 99, 36)
-        // Bar / desserte près de la porte du hall.
-        fill(144, 150, 7, 13, 106, 110, Mat.woodDark)
-        fill(145, 146, 14, 18, 107, 108, Mat.emerald)
-        fill(148, 149, 14, 17, 107, 108, Mat.gold)
-    }
-
-    private func buildHall() {
-        // Hall central x102-139 : console, miroir, vestiaire, plantes.
-        fill(102, 108, 7, 13, 86, 92, Mat.woodDark)
-        fill(102, 108, 14, 14, 86, 92, Mat.marble)
-        paintingX(86, 92, 18, 28, 102, Mat.glass)
-        fill(134, 138, 7, 24, 86, 90, Mat.wood)            // vestiaire
-        fill(135, 137, 10, 20, 90, 90, Mat.fabric)         // manteaux
-        plant(103, 112, 7)
-        plant(103, 44, 7)
-        plant(133, 44, 7)
-        // Banc + chaussures près de l'entrée.
-        fill(128, 137, 7, 10, 114, 117, Mat.wood)
-        fill(129, 131, 7, 8, 110, 112, Mat.red)
-        fill(133, 135, 7, 8, 110, 112, Mat.blue)
-        // Grand tableau au mur nord, lustre.
-        paintingZ(112, 128, 20, 30, 42, Mat.red)
-        chandelier(110, 52, 36)
-        chandelier(110, 104, 36)
-    }
-
-    private func buildVaultRoom(vaultClosed: Bool) {
-        // Antichambre x142-155 + WC, salle du coffre x158-181, z44-69.
-        // WC et lavabo contre le mur ouest, passage libre à l'est.
-        fill(142, 146, 7, 11, 74, 79, Mat.white)
-        fill(142, 146, 12, 17, 74, 75, Mat.white)
-        fill(142, 147, 7, 13, 66, 71, Mat.marble)          // lavabo
-        paintingX(66, 71, 18, 26, 142, Mat.glass)
-        plant(143, 44, 7)
-        fill(142, 144, 7, 18, 60, 64, Mat.wood)            // armoire technique
-        putRaw(144, 14, 62, Mat.alarm)
-
-        // Coffre-fort principal contre le mur nord-est.
-        fill(166, 180, 7, 21, 44, 54, Mat.metal)
-        fill(168, 178, 9, 19, 54, 54, Mat.black)
-        fill(170, 176, 11, 17, 55, 55, Mat.metal)
-        fill(172, 174, 13, 15, 56, 56, Mat.gold)           // volant doré
-        // Étagères métalliques ouvertes avec lingots et émeraudes.
-        fill(180, 181, 7, 24, 58, 68, Mat.metal)           // fond
-        fill(176, 181, 9, 9, 58, 68, Mat.metal)            // tablettes
-        fill(176, 181, 15, 15, 58, 68, Mat.metal)
-        fill(176, 181, 21, 21, 58, 68, Mat.metal)
-        fill(176, 176, 7, 24, 58, 58, Mat.metal)           // montants
-        fill(176, 176, 7, 24, 68, 68, Mat.metal)
-        fill(177, 179, 10, 12, 59, 62, Mat.gold)
-        fill(177, 179, 16, 18, 59, 62, Mat.gold)
-        fill(177, 179, 10, 12, 64, 67, Mat.emerald)
-        fill(177, 179, 16, 18, 64, 67, Mat.gold)
-        // Piles d'or au sol + piédestal du lingot (butin) devant le coffre.
-        fill(159, 165, 7, 10, 47, 52, Mat.gold)
-        fill(160, 164, 11, 12, 48, 51, Mat.gold)
-        fill(168, 175, 7, 10, 57, 60, Mat.metal)
-        fill(170, 173, 11, 11, 58, 59, Mat.gold)
-        // Caisses de billets / bijoux.
-        crate(159, 7, 62, 6)
-        fill(164, 169, 7, 11, 64, 68, Mat.woodDark)
-        fill(165, 168, 12, 12, 65, 67, Mat.emerald)
-        // Néon de sécurité au plafond.
-        fill(158, 176, 35, 35, 54, 55, Mat.white)
-        _ = vaultClosed
-    }
-
-    // MARK: - Étage (pieds y39, sol 3,9 m)
-
-    private func buildFirstFloor() {
-        // Sols par pièce et tapis de couloir.
-        fill(142, 183, 38, 38, 42, 82, Mat.marble)         // salle de bain
-        fill(104, 115, 38, 38, 44, 117, Mat.carpet)        // couloir ouest
-        fill(128, 138, 38, 38, 44, 117, Mat.carpet)        // couloir est
-        fill(104, 138, 38, 38, 44, 62, Mat.carpet)         // palier nord
-        fill(62, 92, 38, 38, 48, 76, Mat.carpet)           // chambre 1
-        fill(62, 92, 38, 38, 90, 112, Mat.carpet)          // chambre 2
-        fill(148, 176, 38, 38, 90, 112, Mat.carpet)        // bureau
-
-        buildBedroom1()
-        buildBedroom2()
-        buildBathroom()
-        buildOffice()
-        // Couloir : plantes, console, tableaux.
-        plant(103, 112, 39)
-        plant(133, 112, 39)
-        fill(102, 107, 39, 45, 70, 76, Mat.woodDark)
-        paintingX(70, 76, 50, 59, 102, Mat.blue)
-        paintingZ(112, 128, 52, 62, 42, Mat.yellow)
-        chandelier(110, 52, 66)
-        chandelier(132, 104, 66)
-    }
-
-    private func buildBedroom1() {
-        // Chambre principale nord-ouest x57-99, z42-82.
-        bed(62, 44, 39, Mat.fabric)
-        // Tables de chevet + lampes.
-        fill(58, 60, 39, 44, 44, 48, Mat.wood)
-        fill(77, 80, 39, 44, 44, 48, Mat.wood)
-        fill(58, 59, 45, 48, 45, 46, Mat.yellow)
-        fill(78, 79, 45, 48, 45, 46, Mat.yellow)
-        // Commode au mur nord (les bijoux du butin sont dessus).
-        fill(84, 96, 39, 45, 42, 46, Mat.wood)
-        fill(84, 96, 46, 46, 42, 46, Mat.marble)
-        fill(86, 88, 47, 48, 43, 44, Mat.gold)             // coffret à bijoux
-        fill(92, 94, 47, 50, 43, 45, Mat.red)
-        // Armoire murale côté est, hors porte.
-        wardrobeZ(84, 98, 39, 78, 4, 22)
-        // Coin lecture + coiffeuse.
-        chair(60, 72, 39, 1, Mat.fabric)
-        table(68, 74, 72, 77, 39, 45, Mat.wood)
-        fill(58, 66, 39, 45, 56, 60, Mat.wood)
-        paintingZ(62, 74, 52, 61, 42, Mat.red)
-        plant(92, 68, 39)
-        chandelier(78, 62, 66)
-    }
-
-    private func buildBedroom2() {
-        // Chambre sud-ouest x57-99, z85-118 : deux lits simples.
-        // Lits resserrés à l'ouest : couloir entre les lits et bande
-        // libre à l'est devant la porte, sinon la pièce se réduisait
-        // à une bande coincée entre le lit est et la cloison.
-        bed(58, 84, 39, Mat.blue)
-        bed(74, 84, 39, Mat.red)
-        fill(88, 92, 39, 44, 84, 88, Mat.wood)
-        fill(89, 90, 45, 48, 85, 86, Mat.yellow)
-        wardrobeZ(58, 74, 39, 114, 4, 22)
-        // Bureau d'enfant + chaise + bibliothèque.
-        table(84, 96, 110, 116, 39, 45, Mat.wood)
-        chair(86, 111, 39, 2, Mat.wood)
-        fill(86, 89, 46, 46, 112, 114, Mat.books)
-        bookshelfX(106, 118, 39, 97)
-        paintingZ(62, 72, 52, 60, 118, Mat.yellow)
-        // Coffre à jouets.
-        fill(60, 68, 39, 44, 112, 117, Mat.red)
-        fill(60, 68, 45, 45, 112, 117, Mat.yellow)
-    }
-
-    private func buildBathroom() {
-        // Salle de bain nord-est x142-183, z42-82.
-        // Baignoire blanche le long du mur est.
-        fill(172, 182, 39, 45, 46, 72, Mat.white)
-        fill(174, 180, 44, 45, 48, 70, Mat.water)
-        fill(172, 182, 46, 46, 46, 47, Mat.metal)          // robinetterie
-        putRaw(177, 47, 46, Mat.metal)
-        // Douche vitrée au coin nord-ouest.
-        fill(142, 154, 39, 39, 42, 50, Mat.poolTile)
-        fill(154, 154, 40, 60, 42, 50, Mat.glass)
-        fill(142, 154, 40, 60, 50, 50, Mat.glass)
-        fill(146, 150, 40, 60, 50, 50, Mat.air)            // entrée douche
-        fill(153, 154, 40, 60, 49, 50, Mat.metal)
-        fill(144, 144, 40, 60, 42, 42, Mat.metal)          // colonne de douche
-        fill(143, 145, 58, 60, 43, 45, Mat.metal)          // pommeau
-        // Double vasque marbre au mur nord + miroirs.
-        fill(156, 170, 39, 45, 42, 47, Mat.wood)
-        fill(156, 170, 46, 46, 42, 47, Mat.marble)
-        fill(158, 161, 46, 46, 43, 46, Mat.white)
-        fill(164, 167, 46, 46, 43, 46, Mat.white)
-        paintingZ(157, 162, 50, 60, 42, Mat.glass)
-        paintingZ(164, 169, 50, 60, 42, Mat.glass)
-        // WC + bidet au mur sud, serviettes, plante.
-        fill(176, 181, 39, 43, 76, 81, Mat.white)
-        fill(176, 181, 44, 49, 80, 81, Mat.white)
-        fill(166, 171, 39, 43, 76, 81, Mat.white)
-        fill(152, 160, 48, 56, 82, 82, Mat.fabric)
-        fill(162, 166, 48, 54, 82, 82, Mat.white)
-        plant(144, 76, 39)
-        // Tapis de bain.
-        fill(160, 170, 38, 38, 52, 68, Mat.fabric)
-    }
-
-    private func buildOffice() {
-        // Bureau sud-est x142-183, z85-118. Bureau face à la fenêtre sud.
-        fill(168, 182, 39, 44, 108, 114, Mat.woodDark)
-        fill(168, 182, 45, 45, 108, 114, Mat.wood)
-        fill(170, 174, 46, 50, 112, 113, Mat.black)        // écran
-        fill(176, 179, 46, 46, 109, 111, Mat.books)
-        chair(173, 102, 39, 1, Mat.black)
-        // Tableau du butin posé contre le mur, au bout du bureau.
-        fill(180, 182, 46, 54, 114, 115, Mat.woodDark)
-        fill(181, 181, 47, 53, 114, 115, Mat.gold)
-        // Bibliothèques au mur nord, canapé, fauteuil.
-        bookshelfZ(152, 166, 39, 85)
-        bookshelfZ(168, 182, 39, 85)
-        sofaX(146, 164, 92, 99, 39, true, Mat.fabric)
-        chair(170, 92, 39, 0, Mat.fabric)
-        table(150, 160, 102, 107, 39, 44, Mat.wood)
-        paintingX(92, 104, 50, 61, 183, Mat.emerald)
-        plant(142, 114, 39)
-        chandelier(163, 101, 66)
-    }
-
-    // MARK: - Toit en pente
-
-    private func buildRoof() {
-        // Faîtage est-ouest à z80, y~84 ; débords z36-124, x51-189.
-        // Pente : 17 voxels de montée pour 44 de course.
-        var z = 36
-        while z <= 124 {
-            let run: Int
-            if z <= 80 {
-                run = z - 36
-            } else {
-                run = 124 - z
-            }
-            let y = 67 + (run * 17) / 44
-            fill(51, 189, y, y + 1, z, z, Mat.terracotta)
-            // Rangées de tuiles plus sombres tous les 6 voxels de pente.
-            if run % 6 == 0 {
-                fill(51, 189, y + 1, y + 1, z, z, Mat.roof)
-            }
-            z += 1
-        }
-        // Faîtière.
-        fill(51, 189, 85, 85, 79, 81, Mat.roof)
-        // Pignons est et ouest (triangle plaster sous le toit).
-        var gz = 42
-        while gz <= 118 {
-            let run: Int
-            if gz <= 80 {
-                run = gz - 36
-            } else {
-                run = 124 - gz
-            }
-            let roofY = 67 + (run * 17) / 44
-            if roofY > 67 {
-                fill(55, 56, 67, roofY - 1, gz, gz, Mat.plaster)
-                fill(184, 185, 67, roofY - 1, gz, gz, Mat.plaster)
-            }
-            gz += 1
-        }
-        // Fenêtres des pignons.
-        windowX(76, 84, 70, 77, 55, 56)
-        windowX(76, 84, 70, 77, 184, 185)
-        // Gouttières.
-        fill(51, 189, 66, 66, 36, 36, Mat.metal)
-        fill(51, 189, 66, 66, 124, 124, Mat.metal)
-
-        // Cheminée brique près du faîtage, chapeau noir.
-        fill(160, 165, 78, 87, 76, 81, Mat.brick)
-        fill(159, 166, 88, 88, 75, 82, Mat.concrete)
-        fill(161, 164, 88, 88, 77, 80, Mat.black)
-
-        // Lucarne sur le versant sud, au-dessus de la chambre 2.
-        fill(84, 98, 66, 78, 104, 112, Mat.plaster)
-        windowZ(87, 95, 68, 76, 111, 112)
-        fill(82, 100, 79, 80, 102, 114, Mat.roof)
-        fill(82, 100, 81, 81, 102, 108, Mat.roof)
-        // Panneaux solaires sur le versant sud, côté bureau.
-        var pz = 96
-        while pz <= 112 {
-            let run = 124 - pz
-            let y = 67 + (run * 17) / 44
-            fill(150, 176, y + 2, y + 2, pz, pz, Mat.blue)
-            pz += 1
-        }
-        // Antenne + girouette.
-        fill(70, 70, 84, 89, 80, 80, Mat.metal)
-        fill(67, 73, 88, 88, 80, 80, Mat.metal)
-        putRaw(73, 89, 80, Mat.gold)
-    }
-
-    // MARK: - Camion de fuite (rue, près de la zone d'échappée)
-
-    private func buildEscapeTruck() {
-        // Camion garé sur la rue, cabine à l'est (x182-192), caisse
-        // blanche à l'ouest (x152-180), zone d'échappée juste devant.
-        // Roues.
-        fill(156, 161, 5, 11, 154, 157, Mat.black)
-        fill(156, 161, 5, 11, 168, 171, Mat.black)
-        fill(184, 189, 5, 11, 154, 157, Mat.black)
-        fill(184, 189, 5, 11, 168, 171, Mat.black)
-        fill(155, 192, 10, 11, 158, 167, Mat.black)        // châssis
-        // Caisse blanche, bande bleue, portes arrière à l'ouest.
-        fill(152, 180, 12, 30, 155, 170, Mat.white)
-        fill(152, 180, 18, 20, 155, 155, Mat.blue)
-        fill(152, 180, 18, 20, 170, 170, Mat.blue)
-        fill(152, 152, 12, 30, 162, 163, Mat.metal)
-        fill(152, 152, 14, 16, 156, 158, Mat.red)
-        fill(152, 152, 14, 16, 167, 169, Mat.red)
-        // Cabine bleue, pare-brise incliné en marches.
-        fill(182, 192, 12, 20, 156, 169, Mat.blue)
-        fill(182, 190, 21, 27, 156, 169, Mat.blue)
-        fill(191, 192, 21, 23, 157, 168, Mat.glass)
-        fill(190, 190, 24, 26, 157, 168, Mat.glass)
-        fill(189, 189, 27, 27, 157, 168, Mat.glass)
-        fill(182, 191, 28, 28, 155, 170, Mat.blue)         // toit cabine
-        fill(182, 190, 21, 26, 156, 156, Mat.glass)        // vitres latérales
-        fill(182, 190, 21, 26, 169, 169, Mat.glass)
-        fill(192, 192, 13, 15, 157, 159, Mat.yellow)       // phares
-        fill(192, 192, 13, 15, 166, 168, Mat.yellow)
-        fill(192, 192, 12, 12, 156, 169, Mat.metal)        // pare-chocs
-        fill(186, 189, 16, 17, 155, 155, Mat.black)        // rétroviseurs
-        fill(186, 189, 16, 17, 170, 170, Mat.black)
-        // Gyrophare orange sur la cabine.
-        fill(185, 187, 29, 30, 161, 164, Mat.yellow)
+        buildVillaCotiereEstate(variant: variant)
     }
 }
