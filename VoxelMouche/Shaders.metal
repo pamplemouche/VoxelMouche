@@ -1116,13 +1116,13 @@ float voxelAO(texture3d<uint, access::read> atlas,
                + (aoOccupied(atlas, indexTex, recipes, u, front + axisV) ? fv : 0.0);
     float occ = occU * 0.42 + occV * 0.42;
     if (u.misc.w > 0.5) {
-        float occC = (aoOccupied(atlas, indexTex, recipes, u, front - axisU - axisV, dims)
+        float occC = (aoOccupied(atlas, indexTex, recipes, u, front - axisU - axisV)
                           ? (1.0 - fu) * (1.0 - fv) : 0.0)
-                   + (aoOccupied(atlas, indexTex, recipes, u, front + axisU - axisV, dims)
+                   + (aoOccupied(atlas, indexTex, recipes, u, front + axisU - axisV)
                           ? fu * (1.0 - fv) : 0.0)
-                   + (aoOccupied(atlas, indexTex, recipes, u, front - axisU + axisV, dims)
+                   + (aoOccupied(atlas, indexTex, recipes, u, front - axisU + axisV)
                           ? (1.0 - fu) * fv : 0.0)
-                   + (aoOccupied(atlas, indexTex, recipes, u, front + axisU + axisV, dims)
+                   + (aoOccupied(atlas, indexTex, recipes, u, front + axisU + axisV)
                           ? fu * fv : 0.0);
         occ += occC * 0.34;
     }
@@ -1580,54 +1580,7 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
             fireCol = mix(fireCol, float3(1.0, 0.55, 0.12), flicker);
             col = fireCol * (1.35 + 0.75 * flicker);
         } else {
-            // Matériau d'un voxel dans le stockage creux : index de briques
-// 16^3, atlas des briques allouées, recettes sentinelles.
-uint brickCode(texture3d<uint, access::read> indexTex, int3 voxel) {
-    int3 b = voxel >> 4;
-    return indexTex.read(uint3(uint(b.x), uint(b.z), uint(b.y))).x;
-}
-
-uint voxelMaterial(texture3d<uint, access::read> atlas,
-                   texture3d<uint, access::read> indexTex,
-                   constant RecipeGPU *recipes,
-                   constant Uniforms &u, int3 voxel) {
-    int3 dims = int3(int(u.gridDims.x), int(u.gridDims.y),
-                     int(u.gridDims.z));
-    if (voxel.x < 0 || voxel.x >= dims.x || voxel.y < 0
-        || voxel.y >= dims.y || voxel.z < 0 || voxel.z >= dims.z) {
-        return 0u;
-    }
-    uint code = brickCode(indexTex, voxel);
-    if (code == 0u) return 0u;
-    int3 local = voxel & 15;
-    if (code >= 8192u) {
-        RecipeGPU r = recipes[code - 8192u];
-        if (r.a.x == 0u) return r.a.y;
-        int top = int(r.b.x) - 1;
-        if (local.y > top) return 0u;
-        if (local.y < top) return r.a.y;
-        if (r.a.w != 0u
-            && local.x >= int(r.b.y & 255u)
-            && local.x <= int((r.b.y >> 8) & 255u)
-            && local.z >= int(r.b.z & 255u)
-            && local.z <= int((r.b.z >> 8) & 255u)) {
-            return r.a.w;
-        }
-        return r.a.z;
-    }
-    uint slot = code - 1u;
-    uint tilesX = uint(u.atlasDims.x);
-    uint tilesZ = uint(u.atlasDims.y);
-    uint layer = slot / (tilesX * tilesZ);
-    uint inLayer = slot % (tilesX * tilesZ);
-    uint tileX = inLayer % tilesX;
-    uint tileZ = inLayer / tilesX;
-    return atlas.read(uint3(tileX * 16u + uint(local.x),
-                            tileZ * 16u + uint(local.z),
-                            layer * 16u + uint(local.y))).x;
-}
-
-// Occlusion ambiante voxel (angles, plinthes, dessous
+            // Occlusion ambiante voxel (angles, plinthes, dessous
             // de toit) : elle creuse le plan sans texture.
             float ao = voxelAO(atlas, indexTex, recipes, hit.voxel, n, hitPosVox, u);
 
