@@ -7,13 +7,18 @@ import simd
 enum Screen {
     case menu, missions, help, playing, paused, ended
     case mapList, editor
+    case pc, loading
 }
 
 enum GameMode: Equatable {
-    case story(mission: Int)   // 1...3
+    case story(mission: Int)   // 1...3 (ancienne Villa)
     case sandbox
     case customMission         // test mission d'une map joueur
     case customSandbox         // test sandbox d'une map joueur
+    case hub                   // Hangar Côtier (campagne Cap-Saphir)
+    case contract(id: String)  // contrat Partie 1
+    case openWorld             // Cap-Saphir, actes I à III
+    case transition            // corniche, skyline HLOD
 }
 
 enum ToolKind: Int {
@@ -390,6 +395,34 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                    daylight: 0.15, rewardText: "La villa n'aura plus de secret pour toi")
     ]
 
+    // Campagne Cap-Saphir
+    private let campaign = CampaignStore()
+    private var pcView: CampaignPCView!
+    private var loadingView: CampaignLoadingView!
+    private var interactPromptButton: UIButton!
+    private var alertLabel: UILabel!
+    private var currentContract: ContractDef?
+    private var contractObjectives: [CampaignObjective] = []
+    private var objectiveIndex = 0
+    private var objectiveBaseLoot = 0
+    private var attemptID = ""
+    private var attemptStartTime: Float = 0
+    private var alertLevel = 0
+    private var alertHeat: Float = 0
+    private var alertDecayTimer: Float = 0
+    private var policeSpawnTimer: Float = 0
+    private var chunkWindow = ChunkWindow()
+    private var pristineHashes: [UInt64] = []
+    private var pristineKind = ""
+    private var loadingSteps: [(label: String, work: () -> Void)] = []
+    private var loadingStepIndex = 0
+    private var loadingTitle = ""
+    private var loadingObjective = ""
+    private var pendingSpawnYaw: Float = 0
+    private var objectiveOverride: String?
+    private var dronePos = SIMD3<Float>(0, 12, 0)
+    private var raceStartTime: Float = -1
+
     // UI
     private var menuView: UIView!
     private var missionView: UIView!
@@ -538,6 +571,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         buildEnd()
         buildMapList()
         buildEditor()
+        buildCampaignUI()
         showScreen(.menu)
 
         let link = CADisplayLink(target: self, selector: #selector(frameTick(_:)))
@@ -809,16 +843,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         menuView = makeOverlay()
         let stack = centeredPanel(in: menuView, width: 520, ref: "Réf. 00 — Menu")
         stack.spacing = 9
-        stack.addArrangedSubview(makeLabel("Dossier 01 — Villa Côtière", size: 12,
+        stack.addArrangedSubview(makeLabel("Les Ruines de Cap-Saphir", size: 12,
                                            weight: .bold, color: PlanPalette.orange))
         stack.addArrangedSubview(makeLabel("VoxelMouche", size: 40, weight: .black,
                                            color: PlanPalette.paper))
         stack.addArrangedSubview(makeRule(color: PlanPalette.orange, height: 3))
         stack.addArrangedSubview(makeLabel(
-            "Casse la villa, vole tout, fuis avant la police.\nChaque voxel peut brûler, s'effondrer… ou te servir.",
+            "Sacha Morel, démolisseur. Un syndicat, une ville,\nchaque cratère compte. Casse — ou construis.",
             size: 13, weight: .medium,
             color: PlanPalette.paper.withAlphaComponent(0.88)))
-        let story = makeButton("01 / Histoire", size: 18, primary: true, align: .left)
+        let story = makeButton("01 / Histoire — Hangar Côtier", size: 18, primary: true, align: .left)
         story.addTarget(self, action: #selector(menuStory), for: .touchUpInside)
         stack.addArrangedSubview(story)
         let creator = makeButton("02 / Créateur de map", size: 17, align: .left)
@@ -840,7 +874,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         stack.addArrangedSubview(dev)
         stack.addArrangedSubview(makeRule())
         stack.addArrangedSubview(makeLabel(
-            "Réf. VM-0.1.0  |  3 missions  |  Créateur de map",
+            "Réf. VM-0.1.0  |  5 contrats  |  Open world  |  Créateur",
             size: 10.5, weight: .medium, color: PlanPalette.steel))
     }
 
@@ -1443,6 +1477,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// n'est pas terminée. En sandbox, tout est ouvert.
     private func isLocked(_ kind: ToolKind) -> Bool {
         if devUnlockTools { return false }
+        if isCampaign {
+            switch kind {
+            case .charge:
+                return !campaign.state.hasFlag("tool-charge")
+                    && currentContract?.id != "c01"
+            case .rocket:
+                return !campaign.state.hasFlag("tool-rocket")
+            default: return false
+            }
+        }
         guard isStory else { return false }
         switch kind {
         case .charge: return unlockedMission < 2
@@ -1567,8 +1611,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
             if i < hotbarBadges.count {
                 let badge = hotbarBadges[i]
-                let ammo: Int? = (isMission && kind == .charge) ? chargeAmmo
-                               : (isMission && kind == .rocket) ? rocketAmmo : nil
+                let showAmmo = isMission || isCampaign
+                let ammo: Int? = (showAmmo && kind == .charge) ? chargeAmmo
+                               : (showAmmo && kind == .rocket) ? rocketAmmo : nil
                 if let ammo = ammo {
                     badge.text = "\(max(0, ammo))"
                     badge.isHidden = locked
@@ -1734,17 +1779,28 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// joueur. Tout le gameplay mission passe par ce prédicat.
     private var isMission: Bool {
         switch mode {
-        case .story, .customMission: return true
-        case .sandbox, .customSandbox: return false
+        case .story, .customMission, .contract: return true
+        case .sandbox, .customSandbox, .hub, .openWorld,
+             .transition: return false
         }
     }
 
     private var isCustom: Bool {
         switch mode {
         case .customMission, .customSandbox: return true
-        case .story, .sandbox: return false
+        case .story, .sandbox, .hub, .contract, .openWorld,
+             .transition: return false
         }
     }
+
+    private var isCampaign: Bool {
+        switch mode {
+        case .hub, .contract, .openWorld, .transition: return true
+        case .story, .sandbox, .customMission, .customSandbox:
+            return false
+        }
+    }
+    private var isHub: Bool { mode == .hub }
 
     private func showScreen(_ s: Screen) {
         screen = s
@@ -1754,18 +1810,21 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         pauseView.isHidden = s != .paused
         endView.isHidden = s != .ended
         mapListView.isHidden = s != .mapList
+        pcView?.isHidden = s != .pc
+        loadingView?.isHidden = s != .loading
+        if s == .pc { pcView?.refresh() }
         editorMenuView.isHidden = !(s == .editor && editorMenuOpen)
         editorElements.forEach { $0.isHidden = s != .editor }
         if s == .editor { refreshEditorBars() }
-        let hudVisible = (s == .playing || s == .paused || s == .editor)
+        let hudVisible = (s == .playing || s == .paused || s == .editor || s == .pc)
         hudElements.forEach { $0.isHidden = !hudVisible }
         toastLabel.isHidden = false   // alpha 0 au repos, visible partout
         if hudVisible {
             // Étiquettes conditionnelles : ne pas les rallumer à vide
             // (chrono hors alarme, détection hors repérage).
             timerLabel.isHidden = !(alarmTriggered && isMission)
-            objectiveLabel.isHidden = !isMission
-            moneyLabel.isHidden = !(isMission && money > 0)
+            objectiveLabel.isHidden = !(isMission || objectiveOverride != nil)
+            moneyLabel.isHidden = !((isMission && money > 0) || isCampaign)
             healthViews.forEach { $0.isHidden = health >= 100 }
             let showDetection = isMission && !alarmTriggered && detection > 0.02
             detectionBar.isHidden = !showDetection
@@ -1790,10 +1849,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
         refreshVehicleHUDVisibility()
         if s == .playing { refreshVehiclePrompt() }
+        interactPromptButton?.isHidden = s != .playing
+        alertLabel?.isHidden = !(s == .playing && isCampaign && alertLevel > 0)
         if s == .missions { refreshMissionButtons() }
         if s == .mapList { refreshMapList() }
         if s == .paused {
-            pauseSandboxStack.isHidden = isStory || isCustom
+            pauseSandboxStack.isHidden = isStory || isCustom || isCampaign
             pauseEditorButton.isHidden = !isCustom
         }
         if s == .ended {
@@ -1825,7 +1886,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     @objc private func menuStory() {
         sound.start(); sound.startAmbience(); sound.play("click", volume: 0.7)
-        showScreen(.missions)
+        startCampaign(mode: .hub, title: "Hangar Côtier",
+                      objective: "Le PC de Milo t'attend")
     }
 
     @objc private func menuCreator() {
@@ -1845,11 +1907,26 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     @objc private func backToMenu() {
         sound.play("click", volume: 0.7)
+        if isCampaign && screen == .paused {
+            // Abandon depuis la pause : règlement échec puis retour
+            // QG par le pipeline, jamais coupure brutale.
+            if currentContract != nil {
+                settleContract(success: false, reason: "abandon")
+            }
+            startCampaign(mode: .hub, title: "Hangar Côtier",
+                          objective: "Retour au QG")
+            return
+        }
         sound.stopMusic()
         // Depuis l'édition : sauver avant de quitter. Depuis un test
         // de map joueur : ne JAMAIS sauver le monde détruit du test
         // par-dessus la map (l'instantané pré-test fait foi).
         if screen == .editor { saveCurrentMap(showToast: false) }
+        if isCampaign { saveCampaignDelta() }
+        currentContract = nil
+        contractObjectives = []
+        objectiveOverride = nil
+        alertLevel = 0; alertHeat = 0
         editorSnapshotData = nil
         currentMapMeta = nil
         editorMenuOpen = false
@@ -1975,11 +2052,32 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     @objc private func restartTapped() {
         sound.play("click", volume: 0.6)
-        startGame(mode: mode)
+        if isCampaign {
+            if currentContract != nil {
+                settleContract(success: false, reason: "abandon")
+            }
+            startCampaign(mode: mode, title: loadingTitleFor(mode),
+                          objective: "Rechargement propre")
+        } else {
+            startGame(mode: mode)
+        }
     }
 
     @objc private func nextMissionTapped() {
-        if case .story(let m) = mode, m < missions.count {
+        if isCampaign {
+            if currentContract?.id == "c05"
+                && campaign.state.hasFlag("done-c05") {
+                startCampaign(mode: .transition,
+                              title: "Corniche de Cap-Saphir",
+                              objective: "Lever du soleil, radio de Nora")
+            } else if mode == .transition {
+                startCampaign(mode: .openWorld, title: "Cap-Saphir",
+                              objective: "Acte I — Permis de casser")
+            } else {
+                startCampaign(mode: .hub, title: "Hangar Côtier",
+                              objective: "Retour au QG")
+            }
+        } else if case .story(let m) = mode, m < missions.count {
             startGame(mode: .story(mission: m + 1))
         } else {
             showScreen(.missions)
@@ -2189,22 +2287,26 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 chargeAmmo = -1
                 rocketAmmo = -1
             }
+        case .hub, .contract, .openWorld, .transition:
+            prepareCampaignWorld(newMode)
         }
 
         playerPos = world.spawn
         playerVel = SIMD3(0, 0, 0)
-        yaw = isCustom ? (currentMapMeta?.spawnYaw ?? 0) : 0
+        yaw = isCustom ? (currentMapMeta?.spawnYaw ?? 0) : pendingSpawnYaw
         pitch = 0
         selectedSlot = 0
         rebuildHotbar()
         updateObjectiveLabel()
-        moneyLabel.text = ""
-        moneyLabel.isHidden = true
+        moneyLabel.text = isCampaign ? planText("  \(campaign.state.cash) €  ") : ""
+        moneyLabel.isHidden = !isCampaign
         timerLabel.text = ""
         timerLabel.isHidden = true
         showScreen(.playing)
 
-        if let def = mission {
+        if isCampaign {
+            toast(campaignBriefingToast())
+        } else if let def = mission {
             toast("Voler \(def.requiredLoot) objets, puis fuir")
         }
     }
@@ -2213,6 +2315,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // Une ligne courte, jamais tronquée ni recouverte : en
         // sandbox rien en haut d'écran, en mission le compte de
         // butin et l'état (préparation / alarme) en quelques mots.
+        if let objectiveOverride = objectiveOverride {
+            objectiveLabel.text = planText("  \(objectiveOverride)  ")
+            objectiveLabel.isHidden = false
+            objectiveLabel.layer.borderColor = alertLevel > 0
+                ? PlanPalette.alert.cgColor : PlanPalette.line.cgColor
+            return
+        }
         guard let def = mission else {
             objectiveLabel.text = ""
             objectiveLabel.isHidden = true
@@ -2346,12 +2455,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             sound.updateAmbience(dt: dt, daylight: daylight, interior: 0,
                                  alarmLevel: 0, urgency: 0,
                                  fireLevel: 0, master: 0.8)
-        case .paused, .ended:
+        case .paused, .ended, .pc:
             sound.updateAmbience(dt: dt, daylight: daylight,
                                  interior: interiorFactor,
                                  alarmLevel: alarmTriggered ? 0.4 : 0,
                                  urgency: 0, fireLevel: fireLevel * 0.4,
                                  master: 0.22)
+        case .loading:
+            elapsed += dt
+            advanceLoadingPipeline()
         case .editor:
             elapsed += dt
             updateEditor(dt: dt)
@@ -2400,12 +2512,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             updateFireAndCollapse(dt: dt)
             updateCameras(dt: dt)
             updateLootAndEscape(dt: dt)
+            if isCampaign { updateCampaign(dt: dt) }
             updateInterior(dt: dt)
             updateMotes(dt: dt, center: playerPos)
             sound.updateAmbience(
                 dt: dt, daylight: daylight, interior: interiorFactor,
                 alarmLevel: alarmTriggered ? 1 : detection * 0.4,
-                urgency: alarmTriggered && isStory
+                urgency: alarmTriggered && (isStory || currentContract != nil)
                     ? clampf(1 - timeLeft / 30, 0, 1) : 0,
                 fireLevel: fireLevel, master: 1)
             updateParticles(dt: dt)
@@ -2446,6 +2559,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             alarmBorder.layer.borderColor = PlanPalette.alert.withAlphaComponent(0).cgColor
         }
         refreshVehiclePrompt()
+        refreshCampaignHUD()
     }
 
     /// Porte visée à portée d'interaction (~3 m), battant touché
@@ -2866,7 +2980,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 let center = SIMD3<Float>(Float(hit.voxel.0) + 0.5,
                                           Float(hit.voxel.1) + 0.5,
                                           Float(hit.voxel.2) + 0.5)
-                let result = world.destroySphere(centerVoxel: center, radius: 3.1,
+                let sledgeRadius: Float = isCampaign
+                    && campaign.state.hasUpgrade("sledge-plus") ? 4.0 : 3.1
+                let result = world.destroySphere(centerVoxel: center, radius: sledgeRadius,
                                                  maxHardness: 4, power: 2.4, igniteRim: false)
                 particles.append(contentsOf: result.particles)
                 addRubbleChunks(result.chunks)
@@ -3017,7 +3133,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if let vhit = world.raycastVehicles(origin: eyePos,
                                             direction: dir,
                                             maxDistance: 4.2) {
-            torchAccumulator += dt
+            torchAccumulator += dt * (isCampaign && campaign.state.hasUpgrade("torch-plus") ? 2 : 1)
             if torchAccumulator >= 0.05 {
                 torchAccumulator = 0
                 _ = world.damageVehicleSphere(index: vhit.index,
@@ -3074,7 +3190,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
         // Destruction à cadence fixe (20 Hz) plutôt qu'à chaque frame :
         // même sensation, coût CPU borné sur A13/A15.
-        torchAccumulator += dt
+        torchAccumulator += dt * (isCampaign && campaign.state.hasUpgrade("torch-plus") ? 2 : 1)
         guard torchAccumulator >= 0.05 else {
             trimParticles()
             return
@@ -3318,6 +3434,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
         }
         trimParticles()
+        if isCampaign { raiseAlert(minimum: 2, reason: "Explosion") }
     }
 
     /// Bonbonnes de propane du débarras : si le voxel central rouge
@@ -3664,7 +3781,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func updateCameras(dt: Float) {
         detectingCamera = false
         detectingCameraIndex = -1
-        guard isMission, !alarmTriggered else {
+        guard isMission || isCampaign, !alarmTriggered else {
             detection = max(0, detection - dt * 0.6)
             return
         }
@@ -3691,8 +3808,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func triggerAlarm(reason: String) {
-        guard isMission, !alarmTriggered else { return }
+        guard isMission || isCampaign, !alarmTriggered else { return }
         alarmTriggered = true
+        if isCampaign { raiseAlert(minimum: 1, reason: reason) }
         detection = 0
         sound.play("alarm", volume: 1)
         toast("Alarme — \(reason)")
@@ -3706,6 +3824,18 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 world.loot[i].taken = true
                 lootTaken += 1
                 money += world.loot[i].value
+                if isCampaign
+                    && world.loot[i].name.hasPrefix("Secret Cap-Saphir") {
+                    let secretName = world.loot[i].name
+                    let secretValue = world.loot[i].value
+                    campaign.update { state in
+                        if !state.secrets.contains(secretName) {
+                            state.secrets.append(secretName)
+                            state.cash += secretValue
+                            state.totalEarned += secretValue
+                        }
+                    }
+                }
                 sound.play("pickup", volume: 0.9)
                 toast("\(world.loot[i].name) : +\(world.loot[i].value) €")
                 if isMission {
@@ -3752,7 +3882,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let dz = playerPos.z - world.escapeCenter.z
         if dx * dx + dz * dz < 2.3 * 2.3
             && abs(playerPos.y - world.escapeCenter.y) < 2.5 {
-            if alarmTriggered && lootTaken >= def.requiredLoot {
+            if alarmTriggered && lootTaken >= def.requiredLoot
+                && (currentContract == nil
+                    || objectiveIndex >= contractObjectives.count - 1) {
                 victory()
             } else if hintTimer <= 0 {
                 hintTimer = 4
@@ -3781,6 +3913,26 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
         }
         sound.play("success", volume: 1)
+        if currentContract != nil {
+            let credited = settleContract(success: true, reason: "victoire")
+            endTitleLabel.text = planText("Contrat terminé")
+            endTitleLabel.textColor = PlanPalette.orange
+            endBodyLabel.text = planText("""
+            Butin .......... \(lootTaken) objets — \(money) €
+            Bonus temps .... +\(timeBonus) €
+            Crédité ........ \(credited) €
+            Cash ........... \(campaign.state.cash) €
+            """)
+            nextMissionButton.setTitle(
+                planText(currentContract?.id == "c05"
+                         ? "Fuir vers Cap-Saphir →" : "Retour au QG →"),
+                for: .normal)
+            nextMissionButton.isHidden = false
+            actionHeld = false
+            gasHeld = false; brakeHeld = false; handbrakeHeld = false
+            showScreen(.ended)
+            return
+        }
         endTitleLabel.text = planText("Casse réussi")
         endTitleLabel.textColor = PlanPalette.orange
         endBodyLabel.text = planText("""
@@ -3801,6 +3953,22 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func defeat(reason: String) {
         guard isMission else { return }
         sound.play("fail", volume: 1)
+        if currentContract != nil {
+            settleContract(success: false, reason: reason)
+            endTitleLabel.text = planText("Contrat échoué")
+            endTitleLabel.textColor = PlanPalette.alert
+            endBodyLabel.text = planText("""
+            \(reason)
+            Butin perdu .... \(lootTaken) objets — \(money) €
+            Le contrat redevient disponible au PC du hangar.
+            """)
+            nextMissionButton.setTitle(planText("Retour au QG →"),
+                                       for: .normal)
+            nextMissionButton.isHidden = false
+            actionHeld = false
+            showScreen(.ended)
+            return
+        }
         endTitleLabel.text = planText("Échec du casse")
         endTitleLabel.textColor = PlanPalette.alert
         let required = mission?.requiredLoot ?? 0
@@ -3864,7 +4032,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             cameraPos = editorCamPos
             camYaw = yaw
             camPitch = pitch
-        case .playing, .paused, .ended:
+        case .playing, .paused, .ended, .pc, .loading:
             if let index = drivingIndex,
                world.vehicles.indices.contains(index) {
                 let v = world.vehicles[index]
@@ -4107,6 +4275,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                         color: SIMD4(1, 0.353, 0, 0.65), emissive: 0.5))
                 }
             }
+        }
+
+        // Campagne : marqueur objectif, drone d'alerte, HLOD.
+        if isCampaign && screen != .menu {
+            boxes.append(contentsOf: campaignBoxes())
         }
 
         // Morceaux de débris en vol : texture procédurale du matériau
@@ -4730,6 +4903,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             return
         }
         drivingIndex = index
+        if isCampaign && campaign.state.hasUpgrade("engine")
+            && !v.name.hasPrefix("Police")
+            && !v.name.hasPrefix("Fourgon") {
+            world.vehicles[index].accel = max(v.accel, v.accel * 1.25)
+            world.vehicles[index].maxSpeed = max(v.maxSpeed, v.maxSpeed * 1.12)
+        }
+        // Changer de véhicule brouille la piste (alerte étoiles).
+        if isCampaign && alertLevel > 0 {
+            alertHeat = max(0, alertHeat - 0.8)
+        }
         gasHeld = false; brakeHeld = false; handbrakeHeld = false
         actionHeld = false
         camYawOffset = 0; camPitchOffset = 0
@@ -6963,4 +7146,866 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         toast("Retour édition — map intacte, test non conservé")
     }
 
+}
+
+// MARK: - Campagne Cap-Saphir (intégration)
+
+extension GameViewController {
+
+    func buildCampaignUI() {
+        pcView = CampaignPCView(store: campaign)
+        pcView.translatesAutoresizingMaskIntoConstraints = false
+        pcView.isHidden = true
+        view.addSubview(pcView)
+        loadingView = CampaignLoadingView()
+        loadingView.translatesAutoresizingMaskIntoConstraints = false
+        loadingView.isHidden = true
+        view.addSubview(loadingView)
+        NSLayoutConstraint.activate([
+            pcView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pcView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            pcView.topAnchor.constraint(equalTo: view.topAnchor),
+            pcView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            loadingView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            loadingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            loadingView.topAnchor.constraint(equalTo: view.topAnchor),
+            loadingView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        pcView.onClose = { [weak self] in
+            self?.sound.play("click", volume: 0.6)
+            self?.showScreen(.playing)
+        }
+        pcView.onMarkMailRead = { [weak self] id in
+            self?.campaign.update { state in
+                if !state.readMails.contains(id) {
+                    state.readMails.append(id)
+                }
+            }
+        }
+        pcView.onAcceptContract = { [weak self] contract in
+            guard let self = self else { return }
+            self.sound.play("success", volume: 0.7)
+            self.startCampaign(
+                mode: .contract(id: contract.id),
+                title: "Contrat \(contract.number) — \(contract.title)",
+                objective: contract.objectiveLines.first ?? contract.place)
+        }
+        pcView.onBuy = { [weak self] item in
+            self?.buyCampaignItem(item)
+        }
+        pcView.onOpenSpecialMaps = { [weak self] in
+            guard let self = self else { return }
+            self.saveCampaignDelta()
+            self.currentContract = nil
+            self.objectiveOverride = nil
+            self.mode = .sandbox
+            self.mission = nil
+            self.world.buildVilla(variant: 0)
+            self.daylight = 0.78
+            self.showScreen(.mapList)
+        }
+        pcView.onOpenOpenWorld = { [weak self] in
+            self?.startCampaign(mode: .openWorld, title: "Cap-Saphir",
+                                objective: "Ville persistante")
+        }
+
+        interactPromptButton = makeButton("Utiliser PC", size: 13,
+                                          primary: true, marker: false,
+                                          scale: hudScale)
+        interactPromptButton.addTarget(
+            self, action: #selector(interactPromptTapped),
+            for: .touchUpInside)
+        interactPromptButton.isHidden = true
+        interactPromptButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(interactPromptButton)
+        hudElements.append(interactPromptButton)
+        alertLabel = makeLabel("", size: 15, weight: .black,
+                               color: PlanPalette.alert, scale: hudScale)
+        alertLabel.numberOfLines = 1
+        styleTag(alertLabel, border: PlanPalette.alert)
+        alertLabel.isHidden = true
+        alertLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(alertLabel)
+        hudElements.append(alertLabel)
+        NSLayoutConstraint.activate([
+            interactPromptButton.centerXAnchor.constraint(
+                equalTo: view.centerXAnchor),
+            interactPromptButton.bottomAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+                constant: -132 * hudScale),
+            interactPromptButton.widthAnchor.constraint(
+                equalToConstant: 240 * hudScale),
+            interactPromptButton.heightAnchor.constraint(
+                equalToConstant: 48 * hudScale),
+            alertLabel.trailingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.trailingAnchor,
+                constant: -12),
+            alertLabel.topAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.topAnchor,
+                constant: 42 * hudScale),
+            alertLabel.heightAnchor.constraint(
+                equalToConstant: 28 * hudScale)
+        ])
+    }
+
+    func loadingTitleFor(_ mode: GameMode) -> String {
+        switch mode {
+        case .hub: return "Hangar Côtier"
+        case .contract(let id):
+            return CampaignCatalog.contract(id)?.title ?? "Contrat"
+        case .openWorld: return "Cap-Saphir"
+        case .transition: return "Corniche de Cap-Saphir"
+        default: return "VoxelMouche"
+        }
+    }
+
+    func campaignBriefingToast() -> String {
+        switch mode {
+        case .hub:
+            let unread = CampaignCatalog.visibleMails(
+                state: campaign.state)
+                .filter { !campaign.state.readMails.contains($0.id) }.count
+            return unread > 0
+                ? "Hangar Côtier — \(unread) mail(s) sur le PC"
+                : "Hangar Côtier — approche le PC"
+        case .contract:
+            return currentContract?.briefing ?? "Contrat accepté"
+        case .openWorld:
+            return "Cap-Saphir — la ville retient tout"
+        case .transition:
+            return "Nora : « Regarde, Sacha. Cap-Saphir. »"
+        default: return ""
+        }
+    }
+
+    // MARK: Pipeline de chargement
+
+    /// Téléportation campagne : jamais de coupure brutale. Étapes
+    /// réelles avancées une par frame sous l'écran Plan de casse :
+    /// sauvegarde delta → déchargement complet CPU/GPU → génération
+    /// → véhicules/objectifs → préchauffage → spawn en fondu.
+    func startCampaign(mode newMode: GameMode, title: String,
+                       objective: String) {
+        sound.start(); sound.startMusic(); sound.startAmbience()
+        actionHeld = false
+        gasHeld = false; brakeHeld = false; handbrakeHeld = false
+        loadingTitle = title
+        loadingObjective = objective
+        loadingStepIndex = 0
+        let previousCampaign = isCampaign
+        loadingSteps = [
+            ("Sauvegarde du delta QG / ville", { [weak self] in
+                guard let self = self else { return }
+                if previousCampaign { self.saveCampaignDelta() }
+                self.syncAmmoToInventory()
+                self.campaign.save()
+            }),
+            ("Déchargement complet des briques et du GPU", { [weak self] in
+                guard let self = self else { return }
+                self.exitVehicleState()
+                self.particles.removeAll(); self.charges.removeAll()
+                self.rockets.removeAll(); self.rubbleChunks.removeAll()
+                self.pendingDeposits.removeAll()
+                self.world.unloadAll()
+                self.renderer?.unloadWorldGPU()
+            }),
+            ("Génération de la map et des véhicules", { [weak self] in
+                guard let self = self else { return }
+                self.startGame(mode: newMode)
+                // startGame affiche le jeu : on recouvre jusqu'au
+                // spawn pour garder le pipeline visible et monotone.
+                self.showScreen(.loading)
+                self.view.bringSubviewToFront(self.loadingView)
+            }),
+            ("Objectifs, caméras et alerte", { [weak self] in
+                guard let self = self else { return }
+                self.updateObjectiveLabel()
+                self.refreshCampaignHUD()
+            }),
+            ("Préchauffage shaders et textures", { [weak self] in
+                self?.world.markAllDirty()
+            }),
+            ("Placement au spawn", { [weak self] in
+                guard let self = self else { return }
+                self.playerPos = self.world.spawn
+                self.showScreen(.playing)
+                self.toast(self.campaignBriefingToast())
+            })
+        ]
+        loadingView.show(title: title, objective: objective,
+                         step: loadingSteps[0].label, progress: 0)
+        showScreen(.loading)
+        view.bringSubviewToFront(loadingView)
+    }
+
+    func advanceLoadingPipeline() {
+        guard loadingStepIndex < loadingSteps.count else {
+            showScreen(.playing)
+            return
+        }
+        let step = loadingSteps[loadingStepIndex]
+        loadingView.show(
+            title: loadingTitle, objective: loadingObjective,
+            step: step.label,
+            progress: Float(loadingStepIndex)
+                / Float(max(1, loadingSteps.count)))
+        step.work()
+        loadingStepIndex += 1
+        if loadingStepIndex >= loadingSteps.count {
+            loadingSteps = []
+            if screen == .loading { showScreen(.playing) }
+        }
+    }
+
+    // MARK: Préparation des modes campagne
+
+    func prepareCampaignWorld(_ newMode: GameMode) {
+        slots = [.sledge, .torch, .charge, .rocket,
+                 .matConcrete, .matWood, .matBrick, .matGlass]
+        chargeAmmo = campaign.state.inventory["charge"] ?? 0
+        rocketAmmo = campaign.state.inventory["rocket"] ?? 0
+        if campaign.state.hasUpgrade("armor") { health = 150 }
+        alertLevel = 0; alertHeat = 0; policeSpawnTimer = 0
+        pendingSpawnYaw = 0
+        switch newMode {
+        case .hub:
+            currentContract = nil
+            mission = nil
+            contractObjectives = []
+            daylight = 0.78
+            world.buildHangarCotier(trophies: campaign.state.trophies)
+            pristineHashes = world.brickHashes()
+            pristineKind = "hub"
+            if let delta = loadDelta(kind: "hub") {
+                _ = world.applyDelta(delta)
+            }
+            objectiveOverride = "Hangar Côtier · Utiliser le PC"
+            pendingSpawnYaw = -1.57
+        case .contract(let id):
+            guard let contract = CampaignCatalog.contract(id) else {
+                mission = nil
+                return
+            }
+            currentContract = contract
+            daylight = contract.daylight
+            mission = MissionDef(
+                title: contract.title, subtitle: contract.summary,
+                requiredLoot: contract.requiredLoot,
+                timeLimit: contract.timeLimit,
+                cameraCount: 99, variant: 0,
+                daylight: contract.daylight,
+                rewardText: contract.trophy)
+            timeLeft = contract.timeLimit
+            switch id {
+            case "c01":
+                world.buildContract01()
+                if chargeAmmo < 2 { chargeAmmo = 2 }
+            case "c02": world.buildContract02()
+            case "c03": world.buildContract03Villa()
+            case "c04": world.buildContract04()
+            case "c05":
+                world.buildHangarCotier(
+                    trophies: campaign.state.trophies, encircled: true)
+            default: world.buildContract01()
+            }
+            pristineKind = ""
+            pristineHashes = []
+            contractObjectives = objectives(for: contract)
+            objectiveIndex = 0
+            objectiveBaseLoot = 0
+            attemptStartTime = elapsed
+            attemptID = "\(id)-\(UUID().uuidString)"
+            campaign.update { state in
+                state.attempts[id, default: 0] += 1
+                if state.state(of: contract) != .completed {
+                    state.contractStates[id] =
+                        ContractState.accepted.rawValue
+                }
+            }
+            objectiveOverride = contractObjectives.first?.title
+            if id == "c05" {
+                alarmTriggered = true
+                alertLevel = 3
+                alertHeat = 3
+            }
+        case .openWorld:
+            currentContract = nil
+            mission = nil
+            let act = min(max(0, campaign.state.actIndex),
+                          CampaignCatalog.acts.count)
+            daylight = act == 1
+                && campaign.state.actObjectiveIndex == 3 ? 0.15 : 0.78
+            world.buildCapSaphirOpenWorld(
+                trophies: campaign.state.trophies)
+            pristineHashes = world.brickHashes()
+            pristineKind = "openworld"
+            if let delta = loadDelta(kind: "openworld") {
+                _ = world.applyDelta(delta)
+            }
+            contractObjectives = act < CampaignCatalog.acts.count
+                ? CampaignCatalog.acts[act].objectives
+                : CampaignCatalog.epilogueObjectives
+            objectiveIndex = min(
+                max(0, campaign.state.actObjectiveIndex),
+                max(0, contractObjectives.count - 1))
+            objectiveBaseLoot = 0
+            chunkWindow = ChunkWindow(centerX: 0, centerZ: 1)
+            world.simulationRect = chunkWindow.activeRect
+            objectiveOverride = currentObjectiveTitle()
+        case .transition:
+            currentContract = nil
+            mission = nil
+            daylight = 0.82
+            world.buildCornicheTransition()
+            pristineKind = ""
+            pristineHashes = []
+            contractObjectives = [
+                CampaignObjective(
+                    id: "transition-skyline",
+                    title: "Rejoindre le belvédère face à Cap-Saphir",
+                    kind: .reach, target: SIMD3(140, 3.3, 60), radius: 6)
+            ]
+            objectiveIndex = 0
+            objectiveOverride = contractObjectives.first?.title
+            pendingSpawnYaw = 1.57
+        default:
+            break
+        }
+    }
+
+    func objectives(for contract: ContractDef) -> [CampaignObjective] {
+        switch contract.id {
+        case "c01":
+            return [
+                CampaignObjective(id: "c01-coffre",
+                    title: "Ouvrir le coffre rouillé",
+                    kind: .interact, target: SIMD3(68, 4.2, 55.8),
+                    radius: 3.4),
+                CampaignObjective(id: "c01-cabane",
+                    title: "Déblayer la cabane condamnée",
+                    kind: .destroy, target: SIMD3(68, 4.2, 64),
+                    radius: 5, voxel: (680, 42, 640)),
+                CampaignObjective(id: "c01-indice",
+                    title: "Récupérer l'indice Zénith BTP",
+                    kind: .collect, target: SIMD3(68, 4.6, 58),
+                    radius: 3, lootName: "Indice Zénith BTP"),
+                CampaignObjective(id: "c01-fuite",
+                    title: "Fuir en van par la route côtière",
+                    kind: .escape, target: SIMD3(79, 3.3, 73), radius: 4)
+            ]
+        case "c02":
+            return [
+                CampaignObjective(id: "c02-alarme",
+                    title: "Couper le panneau d'alarme",
+                    kind: .destroy, target: SIMD3(68.7, 5, 67.9),
+                    radius: 4, voxel: (687, 46, 679)),
+                CampaignObjective(id: "c02-caisses",
+                    title: "Récupérer les deux caisses",
+                    kind: .collect, target: SIMD3(69, 4.6, 51),
+                    radius: 8, count: 2),
+                CampaignObjective(id: "c02-fuite",
+                    title: "Fuir avant la fin du chrono",
+                    kind: .escape, target: SIMD3(68, 3.3, 79), radius: 4)
+            ]
+        case "c03":
+            return [
+                CampaignObjective(id: "c03-tableaux",
+                    title: "Voler 3 tableaux de Krol",
+                    kind: .collect, target: SIMD3(80, 4.8, 48),
+                    radius: 10, count: 3),
+                CampaignObjective(id: "c03-bibliotheque",
+                    title: "Trouver le passage de la bibliothèque",
+                    kind: .interact, target: SIMD3(66, 4.8, 46),
+                    radius: 4),
+                CampaignObjective(id: "c03-disque",
+                    title: "Prendre le disque dur chiffré",
+                    kind: .collect, target: SIMD3(92.5, 1.4, 58),
+                    radius: 3, lootName: "Disque dur chiffré"),
+                CampaignObjective(id: "c03-fuite",
+                    title: "Fuir par le bateau ou le portail",
+                    kind: .escape, target: SIMD3(94, 4.3, 114), radius: 4)
+            ]
+        case "c04":
+            return [
+                CampaignObjective(id: "c04-relais",
+                    title: "Détruire le relais Zénith",
+                    kind: .destroy, target: SIMD3(71.6, 5, 29.6),
+                    radius: 6, voxel: (701, 40, 281)),
+                CampaignObjective(id: "c04-cargaison",
+                    title: "Neutraliser la cargaison truquée",
+                    kind: .destroy, target: SIMD3(83.7, 4.6, 54.7),
+                    radius: 6, voxel: (837, 40, 547)),
+                CampaignObjective(id: "c04-preuve",
+                    title: "Récupérer la preuve de cargaison",
+                    kind: .collect, target: SIMD3(83.7, 4.6, 54.7),
+                    radius: 3, lootName: "Preuve de cargaison"),
+                CampaignObjective(id: "c04-fuite",
+                    title: "Fuir par la corniche",
+                    kind: .escape, target: SIMD3(74, 3.3, 73.5), radius: 4)
+            ]
+        case "c05":
+            return [
+                CampaignObjective(id: "c05-disque",
+                    title: "Récupérer le disque dur",
+                    kind: .collect, target: SIMD3(38, 4.4, 45),
+                    radius: 3, lootName: "Disque dur chiffré"),
+                CampaignObjective(id: "c05-fuite",
+                    title: "Forcer le barrage ou fuir par le ponton",
+                    kind: .escape, target: SIMD3(48, 3.6, 112), radius: 5)
+            ]
+        default:
+            return []
+        }
+    }
+
+    func currentObjective() -> CampaignObjective? {
+        guard contractObjectives.indices.contains(objectiveIndex)
+        else { return nil }
+        return contractObjectives[objectiveIndex]
+    }
+
+    func currentObjectiveTitle() -> String {
+        if mode == .openWorld {
+            let act = campaign.state.actIndex
+            let actTitle = act < CampaignCatalog.acts.count
+                ? CampaignCatalog.acts[act].title
+                : "Épilogue — ville ouverte"
+            return "\(actTitle) · \(currentObjective()?.title ?? "Sandbox libre")"
+        }
+        return currentObjective()?.title ?? objectiveOverride ?? ""
+    }
+
+    // MARK: Delta hub / open world
+
+    func deltaURL(kind: String) -> URL {
+        let docs = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent(
+            "voxelmouche-\(kind)-delta.bin")
+    }
+
+    func loadDelta(kind: String) -> Data? {
+        try? Data(contentsOf: deltaURL(kind: kind))
+    }
+
+    func saveCampaignDelta() {
+        guard pristineKind == "hub" || pristineKind == "openworld",
+              !pristineHashes.isEmpty else { return }
+        let kind = pristineKind
+        let data = world.encodeDelta(pristineHashes: pristineHashes)
+        let url = deltaURL(kind: kind)
+        // Écriture disque en arrière-plan sur le snapshot encodé :
+        // le monde mutable n'est jamais lu depuis une autre file.
+        DispatchQueue.global(qos: .utility).async {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    func syncAmmoToInventory() {
+        guard isCampaign else { return }
+        campaign.update { state in
+            state.inventory["charge"] = max(0, chargeAmmo)
+            state.inventory["rocket"] = max(0, rocketAmmo)
+        }
+    }
+
+    // MARK: Boutique / règlement
+
+    func buyCampaignItem(_ item: ShopItem) {
+        if item.id == "repair-vehicle" || item.id == "repair-world" {
+            guard campaign.state.cash >= item.price else {
+                toast("Cash insuffisant")
+                return
+            }
+            campaign.update { state in
+                state.cash -= item.price
+                state.totalSpent += item.price
+            }
+            if item.id == "repair-vehicle" {
+                for i in world.vehicles.indices {
+                    world.vehicles[i].health = 100
+                    world.vehicles[i].engineDamage = 0
+                    world.vehicles[i].wheelDamage = 0
+                    world.vehicles[i].exploded = false
+                    world.vehicles[i].burningTimer = -1
+                    world.vehicles[i].cachedBoxes = nil
+                }
+                saveCampaignDelta()
+                toast("Milo : véhicule remis à neuf")
+            } else {
+                let kind = pristineKind.isEmpty ? "hub" : pristineKind
+                try? FileManager.default.removeItem(
+                    at: deltaURL(kind: kind))
+                toast("Équipe Milo : dégâts rebouchés")
+                startCampaign(mode: mode == .openWorld ? .openWorld : .hub,
+                              title: loadingTitleFor(mode),
+                              objective: "Réparations terminées")
+            }
+            sound.play("success", volume: 0.7)
+            return
+        }
+        if campaign.buy(item) {
+            chargeAmmo = campaign.state.inventory["charge"] ?? chargeAmmo
+            rocketAmmo = campaign.state.inventory["rocket"] ?? rocketAmmo
+            rebuildHotbar()
+            sound.play("success", volume: 0.7)
+            toast("\(item.title) — installé")
+        } else {
+            toast("Cash insuffisant ou déjà installé")
+        }
+    }
+
+    @discardableResult
+    func settleContract(success: Bool, reason: String) -> Int {
+        guard let contract = currentContract else { return 0 }
+        syncAmmoToInventory()
+        let timeBonus = success ? Int(max(0, timeLeft)) * 10 : 0
+        let credited = campaign.settle(
+            attemptID: attemptID, contract: contract,
+            lootMoney: success ? money : 0,
+            timeBonus: timeBonus, success: success)
+        if success {
+            campaign.update { state in
+                if contract.id == "c01" { state.setFlag("tool-charge") }
+                if contract.id == "c04" { state.setFlag("tool-rocket") }
+                let duration = max(1, elapsed - attemptStartTime)
+                if state.bestTimes[contract.id] == nil
+                    || duration < (state.bestTimes[contract.id] ?? .infinity) {
+                    state.bestTimes[contract.id] = duration
+                }
+            }
+        }
+        return credited
+    }
+
+    // MARK: Interaction PC / objectifs
+
+    @objc func interactPromptTapped() {
+        if isHub, let pc = world.campaignMarkers["pc"],
+           simd_length(playerPos - pc) < 4.2 {
+            actionHeld = false
+            gasHeld = false; brakeHeld = false; handbrakeHeld = false
+            sound.play("click", volume: 0.7)
+            showScreen(.pc)
+            view.bringSubviewToFront(pcView)
+            return
+        }
+        if let objective = currentObjective(),
+           objective.kind == .interact,
+           simd_length(playerPos - objective.target) < objective.radius + 1 {
+            completeCurrentObjective()
+        }
+    }
+
+    func refreshCampaignHUD() {
+        guard interactPromptButton != nil, alertLabel != nil else { return }
+        moneyLabel.text = isCampaign
+            ? planText("  \(campaign.state.cash + money) €  ") : moneyLabel.text
+        moneyLabel.isHidden = !isCampaign && !(isMission && money > 0)
+        if isCampaign && alertLevel > 0 {
+            alertLabel.text = planText(
+                "  " + String(repeating: "★", count: alertLevel)
+                + String(repeating: "☆", count: 5 - alertLevel) + "  ")
+            alertLabel.isHidden = screen != .playing
+        } else {
+            alertLabel.isHidden = true
+        }
+        var prompt: String? = nil
+        if screen == .playing && drivingIndex == nil && isCampaign {
+            if isHub, let pc = world.campaignMarkers["pc"],
+               simd_length(playerPos - pc) < 4.2 {
+                prompt = "Utiliser PC"
+            } else if let objective = currentObjective(),
+                      objective.kind == .interact,
+                      simd_length(playerPos - objective.target)
+                        < objective.radius + 1 {
+                prompt = objective.title
+            }
+        }
+        if let prompt = prompt, vehiclePromptButton.isHidden {
+            interactPromptButton.setTitle(planText(prompt), for: .normal)
+            interactPromptButton.isHidden = false
+        } else {
+            interactPromptButton.isHidden = true
+        }
+    }
+
+    func completeCurrentObjective() {
+        guard let objective = currentObjective() else { return }
+        sound.play("success", volume: 0.8)
+        toast("Objectif : \(objective.title) ✓")
+        objectiveIndex += 1
+        objectiveBaseLoot = lootTaken
+        if mode == .transition {
+            campaign.update { state in
+                state.setFlag("open-world")
+                state.actIndex = 0
+                state.actObjectiveIndex = 0
+            }
+            startCampaign(mode: .openWorld, title: "Cap-Saphir",
+                          objective: "Acte I — Permis de casser")
+            return
+        }
+        if mode == .openWorld {
+            campaign.update { state in
+                if objectiveIndex >= contractObjectives.count {
+                    state.actIndex += 1
+                    state.actObjectiveIndex = 0
+                    if state.actIndex >= CampaignCatalog.acts.count {
+                        state.setFlag("epilogue")
+                    }
+                } else {
+                    state.actObjectiveIndex = objectiveIndex
+                }
+                state.cash += 250
+                state.totalEarned += 250
+            }
+            if objectiveIndex >= contractObjectives.count {
+                saveCampaignDelta()
+                startCampaign(mode: .openWorld, title: "Cap-Saphir",
+                              objective: currentObjectiveTitle())
+                return
+            }
+            objectiveOverride = currentObjectiveTitle()
+            updateObjectiveLabel()
+            return
+        }
+        if objectiveIndex >= contractObjectives.count {
+            victory()
+            return
+        }
+        objectiveOverride = currentObjective()?.title
+        updateObjectiveLabel()
+    }
+
+    func updateCampaign(dt: Float) {
+        updateAlert(dt: dt)
+        if mode == .openWorld {
+            if chunkWindow.update(player: playerPos) {
+                world.simulationRect = chunkWindow.activeRect
+                world.suspendSimulationOutsideWindow()
+                toast(chunkWindow.label)
+            }
+            // Sauvegarde delta périodique bornée : à chaque
+            // changement de chunk, pas à chaque frame.
+        }
+        guard let objective = currentObjective() else { return }
+        let dist = simd_length(playerPos - objective.target)
+        switch objective.kind {
+        case .reach, .checkpoint:
+            if dist < objective.radius {
+                if objective.id.hasPrefix("epi-race") {
+                    if raceStartTime < 0 { raceStartTime = elapsed }
+                    if objective.id == "epi-race-3" {
+                        let duration = elapsed - raceStartTime
+                        raceStartTime = -1
+                        campaign.update { state in
+                            if state.raceBest == 0
+                                || duration < state.raceBest {
+                                state.raceBest = duration
+                            }
+                            state.cash += 500
+                        }
+                        toast("Course : \(Int(duration)) s")
+                    }
+                }
+                completeCurrentObjective()
+            }
+        case .driveReach:
+            if drivingIndex != nil && dist < objective.radius {
+                completeCurrentObjective()
+            }
+        case .interact:
+            break // prompt contextuel
+        case .collect:
+            if let name = objective.lootName {
+                if world.loot.contains(where: {
+                    $0.name == name && $0.taken
+                }) {
+                    completeCurrentObjective()
+                }
+            } else if lootTaken - objectiveBaseLoot >= objective.count {
+                completeCurrentObjective()
+            }
+        case .destroy:
+            var done = false
+            if let voxel = objective.voxel {
+                done = world.voxel(voxel.0, voxel.1, voxel.2) == Mat.air
+            }
+            if objective.id == "c02-alarme" {
+                done = done || world.alarmPanels.allSatisfy { !$0.alive }
+            }
+            if objective.id == "a1-sauna" {
+                done = world.propaneTanks.count < 3
+            }
+            if objective.id == "a2-convoi" {
+                done = world.vehicles.contains {
+                    $0.name == "Convoi blindé"
+                        && ($0.exploded || $0.health < 65)
+                }
+            }
+            if done { completeCurrentObjective() }
+        case .escape:
+            let gateEscape = currentContract?.id == "c03"
+                && drivingIndex != nil && alarmTriggered
+                && playerPos.x < 7 && playerPos.z > 37
+                && playerPos.z < 45
+            if dist < objective.radius || gateEscape {
+                completeCurrentObjective()
+            }
+        }
+    }
+
+    // MARK: Alerte 1 à 5 étoiles
+
+    func raiseAlert(minimum: Int, reason: String) {
+        guard isCampaign else { return }
+        alertHeat = max(alertHeat, Float(minimum))
+        alertLevel = min(5, max(alertLevel, minimum))
+        alertDecayTimer = 0
+        campaign.update { state in
+            state.alertPeak = max(state.alertPeak, alertLevel)
+        }
+        if alertLevel >= 4 {
+            toast("Alerte \(alertLevel)★ — fourgons et barrages")
+        }
+    }
+
+    func updateAlert(dt: Float) {
+        guard isCampaign else { return }
+        // Drone 1★ : il suit le joueur à distance.
+        let droneTarget = playerPos + SIMD3(
+            sin(elapsed * 0.7) * 9, 11, cos(elapsed * 0.7) * 9)
+        dronePos += (droneTarget - dronePos) * min(1, dt * 1.6)
+        if detectingCamera {
+            alertHeat = min(5, alertHeat + dt * 0.45)
+            alertDecayTimer = 0
+        } else {
+            alertDecayTimer += dt
+            let hidden = playerPos.y < 2.6
+                || (isHub && playerPos.z > 100)
+            if alertDecayTimer > (hidden ? 3 : 9) {
+                alertHeat = max(0, alertHeat - dt * 0.22)
+            }
+        }
+        alertLevel = alertHeat <= 0.05 ? 0
+            : min(5, max(1, Int(ceil(alertHeat))))
+        if alertLevel == 0 && mode == .openWorld {
+            alarmTriggered = false
+        }
+        // Police rapide 2-3★, fourgons/barrages 4-5★.
+        policeSpawnTimer -= dt
+        if alertLevel >= 2 && policeSpawnTimer <= 0 {
+            policeSpawnTimer = alertLevel >= 4 ? 18 : 26
+            spawnPoliceUnit()
+        }
+        updatePoliceUnits(dt: dt)
+    }
+
+    func spawnPoliceUnit() {
+        let policeCount = world.vehicles.filter {
+            $0.name.hasPrefix("Police") || $0.name.hasPrefix("Fourgon Delorme")
+        }.count
+        guard policeCount < alertLevel else { return }
+        let angle = Float.random(in: 0...(2 * Float.pi))
+        let px = clampf(playerPos.x + cos(angle) * 34, 8, 152)
+        let pz = clampf(playerPos.z + sin(angle) * 34, 8, 120)
+        let before = world.vehicles.count
+        world.registerVehicle(
+            cx: Int(px * 10), cz: Int(pz * 10),
+            baseY: World.groundY + 1, alongX: abs(cos(angle)) > 0.7,
+            length: 53, width: 21,
+            color: alertLevel >= 4 ? Mat.black : Mat.blue,
+            van: true,
+            name: alertLevel >= 4 ? "Fourgon Delorme" : "Police Cap-Saphir")
+        if world.vehicles.count > before {
+            world.vehicles[before].drivable = false
+        }
+        if alertLevel >= 4 {
+            // Barrage béton destructible devant le joueur.
+            let bx = Int(clampf(playerPos.x + sin(yaw) * 12, 4, 150) * 10)
+            let bz = Int(clampf(playerPos.z - cos(yaw) * 12, 4, 120) * 10)
+            world.fill(bx - 30, bx + 30, World.groundY + 1,
+                       World.groundY + 14, bz, bz + 10, Mat.concrete)
+            toast("Barrage béton — casse, rampe ou contourne")
+        }
+    }
+
+    func updatePoliceUnits(dt: Float) {
+        for i in world.vehicles.indices
+        where world.vehicles[i].name.hasPrefix("Police")
+            || world.vehicles[i].name.hasPrefix("Fourgon Delorme") {
+            if drivingIndex == i { continue }
+            var v = world.vehicles[i]
+            let toPlayer = playerPos - v.pos
+            let dist = simd_length(SIMD3(toPlayer.x, 0, toPlayer.z))
+            if dist > 7 && alertLevel > 0 {
+                let dir = SIMD3(toPlayer.x, 0, toPlayer.z) / max(0.1, dist)
+                let speed: Float = alertLevel >= 4 ? 13 : 16
+                v.pos += dir * speed * dt
+                v.pos.y = World.groundMeters
+                v.yaw = atan2(dir.x, -dir.z)
+                v.speed = speed
+                v.cachedBoxes = nil
+                world.vehicles[i] = v
+            }
+        }
+    }
+
+    // MARK: Boîtes campagne (objectif, drone, HLOD, PC)
+
+    func campaignBoxes() -> [BoxInstance] {
+        var boxes: [BoxInstance] = []
+        if let objective = currentObjective() {
+            let pulse = 0.75 + 0.25 * sin(elapsed * 5)
+            boxes.append(BoxInstance(
+                center: objective.target + SIMD3(0, 2.2, 0),
+                size: SIMD3(0.35, 4.4, 0.35),
+                yaw: elapsed, pitch: 0,
+                color: SIMD4(1, 0.353, 0, 0.75),
+                emissive: pulse))
+            boxes.append(BoxInstance(
+                center: objective.target + SIMD3(0, 0.12, 0),
+                size: SIMD3(objective.radius * 2, 0.12,
+                            objective.radius * 2),
+                yaw: 0, pitch: 0,
+                color: SIMD4(1, 0.353, 0, 0.20),
+                emissive: 0.35))
+        }
+        if let pc = world.campaignMarkers["pc"], isHub {
+            let blink: Float = sin(elapsed * 3) > 0 ? 1.1 : 0.5
+            boxes.append(BoxInstance(
+                center: pc + SIMD3(0, 0.35, 0),
+                size: SIMD3(0.7, 0.5, 0.06),
+                yaw: 0, pitch: 0,
+                color: SIMD4(0.25, 0.55, 1, 1), emissive: blink))
+        }
+        if alertLevel >= 1 {
+            boxes.append(BoxInstance(
+                center: dronePos, size: SIMD3(0.7, 0.22, 0.7),
+                yaw: elapsed * 2, pitch: 0,
+                color: SIMD4(0.043, 0.051, 0.055, 1), emissive: 0))
+            boxes.append(BoxInstance(
+                center: dronePos + SIMD3(0, -0.18, 0),
+                size: SIMD3(0.18, 0.18, 0.18),
+                yaw: 0, pitch: 0,
+                color: SIMD4(0.902, 0.180, 0.141, 1),
+                emissive: sin(elapsed * 7) > 0 ? 1.4 : 0.2))
+        }
+        // HLOD : silhouettes seulement hors anneau 5×5 ou loin,
+        // fondues par la brume du shader, zéro pop-in brutal car
+        // les volumes réels prennent le relais en approchant.
+        for landmark in world.campaignLandmarks {
+            let dist = simd_length(landmark.center - playerPos)
+            let outsideRing = mode != .openWorld
+                || !chunkWindow.isInRing(landmark.center)
+            if outsideRing || dist > 58 {
+                boxes.append(BoxInstance(
+                    center: landmark.center, size: landmark.size,
+                    yaw: 0, pitch: 0, color: landmark.color,
+                    emissive: mode == .transition ? 0.22 : 0.05))
+            }
+        }
+        return boxes
+    }
 }

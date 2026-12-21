@@ -119,6 +119,25 @@ final class World {
     var propaneTanks: [SIMD3<Float>] = []
     /// Véhicules dynamiques conduisibles (voir Vehicles.swift).
     var vehicles: [VehicleState] = []
+    /// Marqueurs campagne (objectifs, PC, secrets) par identifiant,
+    /// positions en mètres. Remplis par les builders Cap-Saphir,
+    /// vidés à chaque resetSparseWorld.
+    var campaignMarkers: [String: SIMD3<Float>] = [:]
+    /// Silhouettes HLOD low-poly (centre, taille, couleur) rendues
+    /// en boîtes quand leur macro-chunk sort de l'anneau 5×5.
+    var campaignLandmarks: [(center: SIMD3<Float>, size: SIMD3<Float>,
+                             color: SIMD4<Float>)] = []
+    /// Fenêtre de simulation open world (mètres, x/z) : hors de ce
+    /// rectangle, destruction et feu sont en pause (anneau lecture
+    /// seule). Nil = simulation partout (maps spéciales, sandbox).
+    var simulationRect: (minX: Float, maxX: Float,
+                         minZ: Float, maxZ: Float)? = nil
+
+    func inSimulationWindow(_ p: SIMD3<Float>) -> Bool {
+        guard let r = simulationRect else { return true }
+        return p.x >= r.minX && p.x <= r.maxX
+            && p.z >= r.minZ && p.z <= r.maxZ
+    }
     private(set) var spawn: SIMD3<Float> = SIMD3(8, World.groundMeters, 41)
     private(set) var escapeCenter: SIMD3<Float> = SIMD3(94, 4.0, 112)
     /// Vrai après le chargement d'une sauvegarde dense ancienne :
@@ -563,6 +582,45 @@ final class World {
         dirtyIndex = true
         dirtyRecipes = true
         loadedLegacySave = false
+        campaignMarkers = [:]
+        campaignLandmarks = []
+        simulationRect = nil
+    }
+
+    /// Déchargement complet avant chargement d'une autre map
+    /// campagne : briques, objets, feu et graines libérés, le
+    /// renderer rétrécit son atlas à la frame suivante. Le hub et
+    /// la mission ne coexistent jamais en RAM.
+    func unloadAll() {
+        loot = []; cameras = []; alarmPanels = []; doors = []
+        propaneTanks = []; vehicles = []
+        fireTimers.removeAll(); fireAccumulator = 0
+        disturbanceSeeds.removeAll()
+        resetSparseWorld()
+        installGroundSentinels(surface: Mat.grass)
+        markAllDirty()
+    }
+
+    /// Pause feu/effondrement hors fenêtre active open world :
+    /// les timers hors rectangle sont gelés (retirés sans brûler),
+    /// les graines d'effondrement hors fenêtre sont abandonnées.
+    /// À l'intérieur, rien ne change.
+    func suspendSimulationOutsideWindow() {
+        guard let r = simulationRect else { return }
+        fireTimers = fireTimers.filter { entry in
+            let c = coords(ofIndex: entry.key)
+            let mx = Float(c.0) * World.voxelSize
+            let mz = Float(c.2) * World.voxelSize
+            return mx >= r.minX && mx <= r.maxX
+                && mz >= r.minZ && mz <= r.maxZ
+        }
+        disturbanceSeeds = disturbanceSeeds.filter { i in
+            let c = coords(ofIndex: i)
+            let mx = Float(c.0) * World.voxelSize
+            let mz = Float(c.2) * World.voxelSize
+            return mx >= r.minX && mx <= r.maxX
+                && mz >= r.minZ && mz <= r.maxZ
+        }
     }
 
     // MARK: - Raycast (DDA voxel)
@@ -682,6 +740,12 @@ final class World {
                        igniteRim: Bool)
         -> (destroyed: Int, particles: [Particle], chunks: [RubbleChunk]) {
         if !radius.isFinite || radius <= 0 {
+            return (destroyed: 0, particles: [], chunks: [])
+        }
+        // Open world : hors fenêtre active 3×3, l'explosion est
+        // visuelle seulement, aucune brique de l'anneau ne bouge.
+        if simulationRect != nil
+            && !inSimulationWindow(centerVoxel * World.voxelSize) {
             return (destroyed: 0, particles: [], chunks: [])
         }
         let radius = min(radius, 400)
@@ -1771,6 +1835,216 @@ final class World {
     }
 
     // MARK: - Sauvegarde creuse VMW2 + migration VMW1
+
+    // MARK: - Delta campagne CSD1 (hub / open world)
+    //
+    // Le builder produit un monde pristine ; on en garde un hash
+    // par brique (96 000 × 8 octets, transitoire). Le delta ne
+    // contient que les briques modifiées ou détruites depuis, plus
+    // butins pris et trailer véhicules VMV1. Au retour : rebuild
+    // pristine + application du delta. Aucune copie dense.
+
+    func brickHashes() -> [UInt64] {
+        var hashes = [UInt64](repeating: 0, count: World.brickCount)
+        for bi in 0..<World.brickCount {
+            var h: UInt64 = 1469598103934665603
+            func mix(_ v: UInt64) {
+                h ^= v &+ 0x9e3779b97f4a7c15
+                h = h &* 1099511628211
+            }
+            mix(UInt64(brickStates[bi]))
+            if brickStates[bi] == BrickState.sentinel.rawValue {
+                let rid = Int(brickRecipeIDs[bi]) - 1
+                if rid >= 0 && rid < recipes.count {
+                    let r = recipes[rid]
+                    mix(UInt64(r.kind)); mix(UInt64(r.fillMat))
+                    mix(UInt64(r.surfaceMat)); mix(UInt64(r.overlayMat))
+                    mix(UInt64(UInt8(bitPattern: r.topLocal)))
+                    mix(UInt64(r.rectX0)); mix(UInt64(r.rectX1))
+                    mix(UInt64(r.rectZ0)); mix(UInt64(r.rectZ1))
+                    if r.kind == 2 {
+                        for m in r.layerMats { mix(UInt64(m)) }
+                    }
+                }
+            } else if brickStates[bi] == BrickState.allocated.rawValue,
+                      let data = allocatedBrickData(bi) {
+                for v in data { mix(UInt64(v == Mat.fire ? Mat.air : v)) }
+            }
+            hashes[bi] = h
+        }
+        return hashes
+    }
+
+    /// Delta des briques différentes du pristine. Encodage pensé
+    /// pour tourner en arrière-plan sur un snapshot de hashes :
+    /// aucun accès concurrent au monde mutable pendant l'écriture
+    /// disque (voir le pipeline chargement du contrôleur).
+    func encodeDelta(pristineHashes: [UInt64]) -> Data {
+        finalizeDoorAnimations()
+        var bytes: [UInt8] = [0x43, 0x53, 0x44, 0x31] // CSD1
+        var changed: [Int] = []
+        if pristineHashes.count == World.brickCount {
+            let now = brickHashes()
+            for bi in 0..<World.brickCount where now[bi] != pristineHashes[bi] {
+                changed.append(bi)
+            }
+        }
+        appendUInt32LE(&bytes, UInt32(changed.count))
+        for bi in changed {
+            appendUInt32LE(&bytes, UInt32(bi))
+            if brickStates[bi] == BrickState.empty.rawValue {
+                bytes.append(0)
+            } else if brickStates[bi] == BrickState.sentinel.rawValue {
+                bytes.append(1)
+                let rid = Int(brickRecipeIDs[bi]) - 1
+                let r = rid >= 0 && rid < recipes.count
+                    ? recipes[rid] : BrickRecipe.uniform(Mat.air)
+                bytes.append(contentsOf: [r.kind, r.fillMat, r.surfaceMat,
+                                          r.overlayMat,
+                                          UInt8(bitPattern: r.topLocal),
+                                          r.rectX0, r.rectX1,
+                                          r.rectZ0, r.rectZ1])
+                if r.kind == 2 {
+                    for ly in 0..<16 {
+                        bytes.append(ly < r.layerMats.count
+                                     ? r.layerMats[ly] : Mat.air)
+                    }
+                }
+            } else {
+                bytes.append(2)
+                let data = allocatedBrickData(bi)
+                    ?? [UInt8](repeating: Mat.air,
+                               count: World.brickVoxelCount)
+                var i = 0
+                while i < data.count {
+                    let value = data[i] == Mat.fire ? Mat.air : data[i]
+                    var run = 1
+                    while i + run < data.count
+                        && (data[i + run] == Mat.fire
+                            ? Mat.air : data[i + run]) == value {
+                        run += 1
+                    }
+                    bytes.append(value)
+                    appendUInt16LE(&bytes, UInt16(run))
+                    i += run
+                }
+            }
+        }
+        // Butins déjà pris (par nom) + véhicules (trailer VMV1).
+        let taken = loot.filter { $0.taken }.map { $0.name }
+        appendUInt16LE(&bytes, UInt16(min(taken.count, 512)))
+        for name in taken.prefix(512) {
+            let utf8 = Array(name.utf8.prefix(64))
+            bytes.append(UInt8(utf8.count))
+            bytes.append(contentsOf: utf8)
+        }
+        appendVehicleTrailer(&bytes)
+        return Data(bytes)
+    }
+
+    /// Applique un delta CSD1 sur le monde pristine fraîchement
+    /// construit. Validation complète avant mutation des briques.
+    @discardableResult
+    func applyDelta(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 8, bytes[0] == 0x43, bytes[1] == 0x53,
+              bytes[2] == 0x44, bytes[3] == 0x31 else { return false }
+        func u16(_ at: Int) -> Int {
+            Int(bytes[at]) | (Int(bytes[at + 1]) << 8)
+        }
+        func u32(_ at: Int) -> Int {
+            Int(bytes[at]) | (Int(bytes[at + 1]) << 8)
+                | (Int(bytes[at + 2]) << 16) | (Int(bytes[at + 3]) << 24)
+        }
+        var pos = 4
+        let count = u32(pos); pos += 4
+        guard count <= World.brickCount else { return false }
+        var entries: [(Int, BrickRecipe?, [UInt8]?)] = []
+        for _ in 0..<count {
+            guard pos + 5 <= bytes.count else { return false }
+            let bi = u32(pos); let kind = bytes[pos + 4]; pos += 5
+            guard bi < World.brickCount else { return false }
+            if kind == 0 {
+                entries.append((bi, nil, nil))
+            } else if kind == 1 {
+                guard pos + 9 <= bytes.count else { return false }
+                var r = BrickRecipe(
+                    kind: bytes[pos], fillMat: bytes[pos + 1],
+                    surfaceMat: bytes[pos + 2],
+                    overlayMat: bytes[pos + 3],
+                    topLocal: Int8(bitPattern: bytes[pos + 4]),
+                    rectX0: bytes[pos + 5], rectX1: bytes[pos + 6],
+                    rectZ0: bytes[pos + 7], rectZ1: bytes[pos + 8])
+                pos += 9
+                if r.kind == 2 {
+                    guard pos + 16 <= bytes.count else { return false }
+                    r.layerMats = Array(bytes[pos..<(pos + 16)])
+                    pos += 16
+                }
+                entries.append((bi, r, nil))
+            } else if kind == 2 {
+                var brick = [UInt8](repeating: Mat.air,
+                                    count: World.brickVoxelCount)
+                var filled = 0
+                while filled < World.brickVoxelCount {
+                    guard pos + 3 <= bytes.count else { return false }
+                    let value = bytes[pos]
+                    let run = u16(pos + 1); pos += 3
+                    guard run > 0,
+                          filled + run <= World.brickVoxelCount
+                    else { return false }
+                    for k in 0..<run { brick[filled + k] = value }
+                    filled += run
+                }
+                entries.append((bi, nil, brick))
+            } else { return false }
+        }
+        guard pos + 2 <= bytes.count else { return false }
+        let takenCount = u16(pos); pos += 2
+        var takenNames: [String] = []
+        for _ in 0..<takenCount {
+            guard pos < bytes.count else { return false }
+            let len = Int(bytes[pos]); pos += 1
+            guard pos + len <= bytes.count else { return false }
+            takenNames.append(String(
+                bytes: bytes[pos..<(pos + len)], encoding: .utf8) ?? "")
+            pos += len
+        }
+        var parsedVehicles: [VehicleState]? = nil
+        if pos < bytes.count {
+            parsedVehicles = parseVehicleTrailer(bytes, from: pos)
+            guard parsedVehicles != nil else { return false }
+        }
+        for entry in entries {
+            if let recipe = entry.1 {
+                setSentinelBrick(entry.0, recipe: recipe)
+            } else if let brick = entry.2 {
+                if brick.allSatisfy({ $0 == Mat.air }) {
+                    clearBrick(entry.0)
+                } else if let slot = materializeBrick(entry.0) {
+                    allocatedData[slot] = brick
+                    allocatedNonAir[slot] = UInt16(
+                        brick.reduce(0) { $0 + ($1 == Mat.air ? 0 : 1) })
+                    if allocatedNonAir[slot] == 0 {
+                        clearBrick(entry.0)
+                    } else {
+                        markBrickDirty(entry.0)
+                    }
+                }
+            } else {
+                clearBrick(entry.0)
+            }
+        }
+        for i in loot.indices where takenNames.contains(loot[i].name) {
+            loot[i].taken = true
+        }
+        if let parsedVehicles = parsedVehicles {
+            vehicles = parsedVehicles
+        }
+        _ = compactAllocatedBricks()
+        markAllDirty()
+        return true
+    }
 
     /// VMW2 : en-tête dimensions, table des recettes, puis entrées
     /// de briques non vides triées. Sentinelle = recette seule.

@@ -11,6 +11,47 @@ vise le réalisme atmosphérique.
 Écrit en Swift natif + Metal, sans moteur tiers, sans assets : les sons,
 la musique et l'icône sont générés par le code.
 
+## Les Ruines de Cap-Saphir (mode histoire)
+
+Histoire 100 % originale. Sacha Morel, ancien démolisseur
+indépendant, découvre que le syndicat immobilier Zénith BTP et le
+commissaire Marc Delorme provoquent de faux effondrements pour
+racheter les quartiers de Cap-Saphir. Milo « Le Carrossier »
+répare et vend, Nora Haddad brouille les réseaux depuis sa
+péniche, Viktor Krol blanchit l'argent à la Villa Côtière, Élise
+Varenne tient les docks.
+
+- **Hangar Côtier** : QG permanent (établi, garage, ponton,
+  trophées aux murs, vieux PC allumé). Le PC donne accès aux
+  **MAILS**, **CONTRATS**, **ATELIER / BOUTIQUE** et
+  **MAPS SPÉCIALES**. Accepter un contrat passe par un écran de
+  chargement Plan de casse : sauvegarde du delta du QG,
+  déchargement complet des briques et du GPU, génération de la
+  map, préchauffage, spawn — jamais le hub et la mission en
+  mémoire en même temps.
+- **Partie 1 — 5 contrats** : Dernier coup de masse (tutoriel),
+  Court-circuit au dépôt, La Villa Côtière (tableaux, passage de
+  la bibliothèque, disque dur chiffré, cinéma secret),
+  Brouillage de piste (relais et cargaison truquée), Hangar
+  encerclé (évasion du QG). Transition par la corniche au lever
+  du soleil, skyline HLOD de Cap-Saphir dans la brume.
+- **Partie 2 — Open world** : 4 quartiers (Villa Côtière reprise
+  en QG, Docks de l'Anse, Zone des Ateliers, Centre-Ville &
+  Front de Mer), macro-chunks 32×32 m, fenêtre active 3×3
+  destructible et simulée, anneau 5×5 en lecture seule, HLOD
+  low-poly au-delà. Actes I « Permis de casser », II « Terrain
+  glissant », III « Tout raser, tout rebâtir », puis épilogue
+  sandbox : courses chronométrées, contrats express « Zéro
+  trace », 22 secrets.
+- **Alerte 1 à 5 étoiles** : drone, police rapide, fourgons
+  blindés et barrages béton destructibles. Échapper en changeant
+  de véhicule, en coupant caméras et relais, ou en se cachant.
+- **Persistance** : cash, inventaire, améliorations, mails et
+  contrats sauvegardés ; dégâts du QG et de la ville conservés
+  en delta par briques modifiées jusqu'à réparation payante par
+  l'équipe de Milo. Construction béton / bois / brique / verre
+  partout en campagne.
+
 ## Fonctionnalités (V1)
 
 - **Mode histoire** : 3 missions de vol d'œuvres (3/4/5 tableaux,

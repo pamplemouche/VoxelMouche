@@ -276,6 +276,31 @@ final class Renderer {
         return Renderer.particleCaps[tier]
     }
 
+    /// Déchargement GPU complet entre deux maps campagne :
+    /// draine les frames en vol, rétrécit l'atlas au minimum et
+    /// le buffer recettes. Pipelines et buffers dynamiques restent
+    /// permanents (préchauffage court au chargement suivant).
+    func unloadWorldGPU() {
+        for _ in 0..<Renderer.framesInFlight {
+            inFlightSemaphore.wait()
+        }
+        let minCapacity = Renderer.atlasCapacity(forAllocated: 0)
+        if let texture = Renderer.makeAtlasTexture(
+                device: device, capacityBricks: minCapacity) {
+            atlasTexture = texture
+            atlasCapacityBricks = minCapacity
+        }
+        if let buffer = device.makeBuffer(
+                length: 64 * MemoryLayout<VMRecipeGPU>.stride,
+                options: .storageModeShared) {
+            recipeBuffer = buffer
+            recipeCapacity = 64
+        }
+        for _ in 0..<Renderer.framesInFlight {
+            inFlightSemaphore.signal()
+        }
+    }
+
     // MARK: - Rendu d'une frame
 
     func render(in view: MTKView, params: RenderParams, particles: [Particle],

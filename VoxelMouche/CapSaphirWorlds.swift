@@ -1,0 +1,616 @@
+import Foundation
+import simd
+
+// MARK: - Builders Cap-Saphir (hub, contrats, open world)
+//
+// Même emprise creuse 160×128 m, sol y=32, briques 16³ sentinelles.
+// Les petites maps n'occupent qu'une partie de l'emprise : le reste
+// est pelouse/mer analytique, zéro brique allouée. L'open world
+// remplit l'emprise avec 4 quartiers ; la fenêtre active 3×3
+// macro-chunks (32×32 m) borne simulation et destruction, l'anneau
+// 5×5 reste en lecture seule, au-delà les landmarks HLOD prennent
+// le relais en boîtes low-poly dans la brume.
+
+struct ChunkWindow {
+    static let chunkMeters: Float = 32
+    /// Centre macro-chunk courant (indices 0...4 x, 0...3 z).
+    var centerX: Int = 2
+    var centerZ: Int = 2
+    private(set) var slideCount: Int = 0
+
+    /// Hystérésis 6 m : la grille ne glisse que quand le joueur
+    /// dépasse le bord du chunk central de plus de 6 m, jamais
+    /// d'oscillation sur une frontière.
+    mutating func update(player: SIMD3<Float>) -> Bool {
+        let cx = Float(centerX) * Self.chunkMeters
+        let cz = Float(centerZ) * Self.chunkMeters
+        var moved = false
+        if player.x < cx - 6 && centerX > 0 {
+            centerX -= 1; moved = true
+        } else if player.x > cx + Self.chunkMeters + 6 && centerX < 4 {
+            centerX += 1; moved = true
+        }
+        if player.z < cz - 6 && centerZ > 0 {
+            centerZ -= 1; moved = true
+        } else if player.z > cz + Self.chunkMeters + 6 && centerZ < 3 {
+            centerZ += 1; moved = true
+        }
+        if moved { slideCount += 1 }
+        return moved
+    }
+
+    /// Rectangle actif 3×3 (96×96 m) en mètres.
+    var activeRect: (minX: Float, maxX: Float, minZ: Float, maxZ: Float) {
+        (Float(centerX - 1) * Self.chunkMeters,
+         Float(centerX + 2) * Self.chunkMeters,
+         Float(centerZ - 1) * Self.chunkMeters,
+         Float(centerZ + 2) * Self.chunkMeters)
+    }
+    /// Anneau lecture seule 5×5 (160×160 m, borné à l'emprise).
+    var ringRect: (minX: Float, maxX: Float, minZ: Float, maxZ: Float) {
+        (Float(centerX - 2) * Self.chunkMeters,
+         Float(centerX + 3) * Self.chunkMeters,
+         Float(centerZ - 2) * Self.chunkMeters,
+         Float(centerZ + 3) * Self.chunkMeters)
+    }
+    func isActive(_ p: SIMD3<Float>) -> Bool {
+        let r = activeRect
+        return p.x >= r.minX && p.x <= r.maxX
+            && p.z >= r.minZ && p.z <= r.maxZ
+    }
+    func isInRing(_ p: SIMD3<Float>) -> Bool {
+        let r = ringRect
+        return p.x >= r.minX && p.x <= r.maxX
+            && p.z >= r.minZ && p.z <= r.maxZ
+    }
+    var label: String {
+        "CHUNK \(centerX),\(centerZ) · ACTIF 3×3 · ANNEAU 5×5"
+    }
+}
+
+extension World {
+    private var g: Int { World.groundY }
+
+    /// Base commune des maps campagne : tout est vidé, sol
+    /// sentinelle, mer au sud, aucun objet hérité.
+    func beginCampaignMap(surface: UInt8 = Mat.grass) {
+        loot = []; cameras = []; alarmPanels = []; doors = []
+        propaneTanks = []; vehicles = []
+        resetSparseWorld()
+        prepareForPlay()
+        resetRNG()
+        installGroundSentinels(surface: surface)
+        // Plage puis eau au sud, en recettes de surface gratuites.
+        setSurfaceRect(0, World.width - 1, 1040, 1119, Mat.sand)
+        setSurfaceRect(0, World.width - 1, 1120, World.depth - 1, Mat.water)
+    }
+
+    func marker(_ id: String, _ x: Float, _ y: Float, _ z: Float) {
+        campaignMarkers[id] = SIMD3(x, y, z)
+    }
+
+    func road(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+              _ m: UInt8 = Mat.asphalt) {
+        setSurfaceRect(x0, x1, z0, z1, m)
+    }
+
+    /// Bâtiment simple : murs périmètre avec ouvertures au sud,
+    /// toit plat, baies vitrées, sol intérieur. Coordonnées voxel.
+    func building(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+                  height: Int, wall: UInt8, roof: UInt8,
+                  doorX: Int? = nil, windows: Bool = true) {
+        let y0 = g + 1, y1 = g + height
+        setSurfaceRect(x0, x1, z0, z1, Mat.concrete)
+        perimeterWalls(x0, x1, z0, z1, y0, y1, wall)
+        // Porte sud 1,2×2,2 m.
+        let dx = doorX ?? (x0 + x1) / 2
+        fill(dx - 6, dx + 5, y0, g + 22, z1, z1, Mat.air)
+        if windows && height >= 34 {
+            var wx = x0 + 24
+            while wx < x1 - 24 {
+                if abs(wx - dx) > 18 {
+                    windowZ(wx, wx + 14, g + 14, g + 26, z1, z1)
+                    windowZ(wx, wx + 14, g + 14, g + 26, z0, z0)
+                }
+                wx += 36
+            }
+        }
+        fill(x0 - 2, x1 + 2, y1 + 1, y1 + 2, z0 - 2, z1 + 2, roof)
+        perimeterWalls(x0 - 2, x1 + 2, z0 - 2, z1 + 2,
+                       y1 + 3, y1 + 6, Mat.concrete)
+    }
+
+    func fence(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+               gateX: (Int, Int)? = nil, gateZ: (Int, Int)? = nil) {
+        perimeterWalls(x0, x1, z0, z1, g + 1, g + 9, Mat.hedge)
+        if let gate = gateX {
+            fill(gate.0, gate.1, g + 1, g + 9, z1, z1, Mat.air)
+            fill(gate.0, gate.1, g + 1, g + 9, z0, z0, Mat.air)
+        }
+        if let gate = gateZ {
+            fill(x0, x0, g + 1, g + 9, gate.0, gate.1, Mat.air)
+            fill(x1, x1, g + 1, g + 9, gate.0, gate.1, Mat.air)
+        }
+    }
+
+    func container(_ x: Int, _ z: Int, alongX: Bool, color: UInt8) {
+        let l = 60, w = 24, h = 26
+        if alongX {
+            fill(x, x + l, g + 1, g + h, z, z + w, color)
+            fill(x, x + l, g + h + 1, g + h + 1, z, z + w, Mat.metal)
+            for i in stride(from: x + 6, to: x + l, by: 12) {
+                fill(i, i + 1, g + 2, g + h - 1, z, z, Mat.metal)
+                fill(i, i + 1, g + 2, g + h - 1, z + w, z + w, Mat.metal)
+            }
+        } else {
+            fill(x, x + w, g + 1, g + h, z, z + l, color)
+            fill(x, x + w, g + h + 1, g + h + 1, z, z + l, Mat.metal)
+        }
+    }
+
+    func crane(_ x: Int, _ z: Int) {
+        fill(x, x + 8, g + 1, g + 90, z, z + 8, Mat.yellow)
+        fill(x - 60, x + 70, g + 88, g + 94, z + 2, z + 6, Mat.yellow)
+        fill(x + 62, x + 64, g + 40, g + 88, z + 3, z + 5, Mat.metal)
+        fill(x + 52, x + 74, g + 30, g + 39, z - 4, z + 12, Mat.red)
+        fill(x - 64, x - 52, g + 78, g + 92, z, z + 8, Mat.concrete)
+    }
+
+    func tower(_ x: Int, _ z: Int, height: Int, material: UInt8) {
+        for i in 0..<height {
+            let inset = i * 6 / max(1, height)
+            fill(x + inset, x + inset + 2, g + 1 + i, g + 1 + i,
+                 z + inset, z + inset + 2, material)
+            fill(x + 30 - inset, x + 32 - inset, g + 1 + i, g + 1 + i,
+                 z + inset, z + inset + 2, material)
+            fill(x + inset, x + inset + 2, g + 1 + i, g + 1 + i,
+                 z + 30 - inset, z + 32 - inset, material)
+            fill(x + 30 - inset, x + 32 - inset, g + 1 + i, g + 1 + i,
+                 z + 30 - inset, z + 32 - inset, material)
+            if i % 14 == 0 {
+                perimeterWalls(x + inset, x + 32 - inset,
+                               z + inset, z + 32 - inset,
+                               g + 1 + i, g + 2 + i, material)
+            }
+        }
+        fill(x + 13, x + 19, g + height, g + height + 18,
+             z + 13, z + 19, Mat.metal)
+        fill(x + 15, x + 17, g + height + 19, g + height + 24,
+             z + 15, z + 17, Mat.red)
+    }
+
+    func landmark(_ x: Float, _ z: Float, _ w: Float, _ h: Float,
+                  _ d: Float, _ color: SIMD4<Float>) {
+        campaignLandmarks.append(
+            (center: SIMD3(x, World.groundMeters + h / 2, z),
+             size: SIMD3(w, h, d), color: color))
+    }
+
+    func secretLoot(_ index: Int, _ x: Float, _ y: Float, _ z: Float) {
+        loot.append(LootItem(
+            pos: SIMD3(x, y, z),
+            name: "Secret Cap-Saphir \(index)",
+            value: 300 + index * 25))
+    }
+
+    // MARK: - Hub Hangar Côtier
+
+    /// QG permanent. `encircled` = variante Contrat 05 (barrages,
+    /// gyrophares, fourgons). Trophées affichés sur le mur nord.
+    func buildHangarCotier(trophies: [String], encircled: Bool = false) {
+        beginCampaignMap()
+        road(0, 1599, 760, 820)                    // route côtière
+        road(430, 510, 300, 820)                   // accès hangar
+        setSurfaceRect(240, 760, 260, 760, Mat.pavement)
+        fence(220, 780, 240, 760, gateX: (440, 500))
+        // Hangar principal 36×26 m, grande porte sud ouverte.
+        building(300, 660, 300, 560, height: 52,
+                 wall: Mat.metal, roof: Mat.roof, doorX: 480)
+        fill(420, 540, g + 1, g + 40, 560, 560, Mat.air)
+        fill(420, 540, g + 41, g + 44, 558, 562, Mat.metal)
+        // Établi, casiers, pneus, établi Milo.
+        table(330, 430, 330, 360, g + 1, g + 10, Mat.wood)
+        wardrobeZ(330, 470, g + 1, 312, 8, 24)
+        tireStack(600, 330, g + 1, 4)
+        tireStack(620, 330, g + 1, 3)
+        crate(590, g + 1, 470, 12)
+        crate(606, g + 1, 470, 12)
+        crate(598, g + 13, 470, 12)
+        // Bureau + vieux PC allumé en permanence (écran émissif
+        // rendu en boîte par le contrôleur via marqueur pc).
+        table(350, 410, 430, 460, g + 1, g + 9, Mat.woodDark)
+        fill(372, 390, g + 10, g + 22, 438, 440, Mat.black)
+        fill(374, 388, g + 12, g + 20, 441, 441, Mat.blue)
+        chair(374, 466, g + 1, 0, Mat.fabric)
+        marker("pc", 38.0, 4.2, 45.0)
+        marker("etabli", 38.0, 4.2, 34.5)
+        // Mur des trophées : une plaque dorée par contrat terminé.
+        for (i, _) in trophies.prefix(8).enumerated() {
+            let tx = 330 + i * 36
+            fill(tx, tx + 22, g + 26, g + 40, 302, 303, Mat.gold)
+            fill(tx + 4, tx + 18, g + 30, g + 36, 304, 304, Mat.woodDark)
+        }
+        if trophies.isEmpty {
+            fill(330, 352, g + 26, g + 40, 302, 303, Mat.woodDark)
+        }
+        // Garage personnel est + van de Sacha.
+        building(680, 780, 340, 540, height: 40,
+                 wall: Mat.brick, roof: Mat.roof, doorX: 730)
+        fill(700, 760, g + 1, g + 34, 540, 540, Mat.air)
+        car(730, 460, g + 1, alongX: false, length: 53, width: 21,
+            color: Mat.white, van: true, frontNorth: false,
+            name: "Van de Sacha")
+        car(520, 650, g + 1, alongX: true, length: 47, width: 17,
+            color: Mat.blue, name: "Break du hangar")
+        // Ponton mer + bateau prop.
+        fill(460, 500, g - 2, g + 2, 900, 1160, Mat.wood)
+        for pz in stride(from: 920, to: 1160, by: 40) {
+            fill(456, 458, g - 8, g + 6, pz, pz + 2, Mat.woodDark)
+            fill(502, 504, g - 8, g + 6, pz, pz + 2, Mat.woodDark)
+        }
+        fill(520, 590, g - 4, g + 6, 1040, 1120, Mat.white)
+        fill(535, 575, g + 7, g + 20, 1060, 1090, Mat.glass)
+        fill(535, 575, g + 21, g + 23, 1060, 1090, Mat.roof)
+        marker("ponton", 48.0, 3.6, 112.0)
+        marker("disque", 38.0, 4.4, 45.0)
+        loot.append(LootItem(pos: SIMD3(38, 4.4, 45),
+                             name: "Disque dur chiffré", value: 0))
+        secretLoot(1, 64, 4.4, 32)
+        for (tx, tz) in [(260, 300), (720, 280), (260, 700), (720, 700)] {
+            tree(tx, tz)
+        }
+        lampPost(440, 700, g + 1)
+        lampPost(520, 700, g + 1)
+        if encircled {
+            // Barrages béton sur la route, fourgons, gyrophares.
+            for bx in [300, 560, 640] {
+                fill(bx, bx + 70, g + 1, g + 14, 780, 792, Mat.concrete)
+                fill(bx + 8, bx + 62, g + 15, g + 17, 782, 790, Mat.red)
+            }
+            fill(440, 500, g + 1, g + 14, 740, 752, Mat.concrete)
+            car(380, 800, g + 1, alongX: true, length: 53, width: 21,
+                color: Mat.blue, van: true, name: "Fourgon Delorme")
+            car(620, 800, g + 1, alongX: true, length: 53, width: 21,
+                color: Mat.blue, van: true, name: "Fourgon Delorme")
+            for (gx, gz) in [(335, 786), (595, 786), (675, 786)] {
+                fill(gx, gx + 4, g + 18, g + 24, gz, gz + 4, Mat.blue)
+                fill(gx + 8, gx + 12, g + 18, g + 24, gz, gz + 4, Mat.red)
+            }
+            cameras = [
+                CameraUnit(pos: SIMD3(48, 7.5, 57), baseYaw: Float.pi, phase: 0),
+                CameraUnit(pos: SIMD3(30, 7.0, 76), baseYaw: 1.57, phase: 1.4),
+                CameraUnit(pos: SIMD3(66, 7.0, 76), baseYaw: -1.57, phase: 2.8)
+            ]
+            marker("barrage", 47.0, 3.3, 74.6)
+            setEscapeCenter(SIMD3(48, 3.6, 112))
+        } else {
+            setEscapeCenter(SIMD3(48, 3.6, 112))
+        }
+        setSpawn(SIMD3(42, World.groundMeters, 48))
+        _ = compactAllocatedBricks()
+        markAllDirty()
+    }
+
+    // MARK: - Contrats Partie 1
+
+    func buildContract01() {
+        beginCampaignMap()
+        road(0, 1599, 700, 760)
+        road(760, 820, 460, 760)
+        setSurfaceRect(520, 860, 420, 700, Mat.sand)
+        fence(500, 880, 400, 700, gateX: (770, 810))
+        // Cabane condamnée en bois, toit fragile.
+        building(600, 760, 480, 640, height: 34,
+                 wall: Mat.wood, roof: Mat.woodDark, doorX: 680)
+        fill(640, 720, g + 1, g + 20, 640, 640, Mat.woodDark)
+        // Coffre rouillé métal/or au centre.
+        fill(668, 692, g + 1, g + 12, 548, 568, Mat.metal)
+        fill(668, 692, g + 13, g + 15, 548, 568, Mat.gold)
+        marker("coffre", 68.0, 4.2, 55.8)
+        marker("cabane", 68.0, 4.2, 64.0)
+        loot.append(LootItem(pos: SIMD3(68, 4.6, 58),
+                             name: "Indice Zénith BTP", value: 500))
+        crate(560, g + 1, 500, 12)
+        crate(800, g + 1, 520, 12)
+        propaneTanks = [SIMD3(62, 4.2, 62)]
+        fill(614, 626, g + 1, g + 12, 614, 626, Mat.red)
+        car(790, 660, g + 1, alongX: false, length: 53, width: 21,
+            color: Mat.white, van: true, name: "Van de fuite")
+        for (tx, tz) in [(540, 440), (840, 440), (540, 660), (300, 500)] {
+            tree(tx, tz)
+        }
+        secretLoot(2, 52, 4.4, 42)
+        setSpawn(SIMD3(79, World.groundMeters, 68))
+        setEscapeCenter(SIMD3(79, 3.3, 73))
+        _ = compactAllocatedBricks()
+        markAllDirty()
+    }
+
+    func buildContract02() {
+        beginCampaignMap()
+        road(0, 1599, 760, 820)
+        setSurfaceRect(380, 980, 280, 760, Mat.pavement)
+        fence(360, 1000, 260, 760, gateX: (640, 720))
+        building(480, 900, 340, 680, height: 56,
+                 wall: Mat.brick, roof: Mat.metal, doorX: 690)
+        fill(640, 740, g + 1, g + 40, 680, 680, Mat.air)
+        // Rayonnages et caisses.
+        for sx in [540, 620, 760, 840] {
+            fill(sx, sx + 8, g + 1, g + 42, 400, 620, Mat.metal)
+            for level in stride(from: g + 12, to: g + 42, by: 12) {
+                fill(sx - 14, sx + 22, level, level + 2, 400, 620, Mat.wood)
+            }
+        }
+        crate(580, g + 1, 460, 14)
+        crate(800, g + 1, 560, 14)
+        loot.append(LootItem(pos: SIMD3(58.7, 4.6, 46.7),
+                             name: "Caisse du dépôt 1", value: 900))
+        loot.append(LootItem(pos: SIMD3(80.7, 4.6, 56.7),
+                             name: "Caisse du dépôt 2", value: 900))
+        alarmPanelZ(686, g + 12, 679)
+        alarmPanels = [AlarmPanel(pos: SIMD3(68.7, 5.0, 67.9), yaw: Float.pi)]
+        marker("alarme", 68.7, 5.0, 67.9)
+        cameras = [
+            CameraUnit(pos: SIMD3(50, 7.5, 36), baseYaw: Float.pi, phase: 0),
+            CameraUnit(pos: SIMD3(88, 7.5, 36), baseYaw: Float.pi, phase: 1.7),
+            CameraUnit(pos: SIMD3(69, 7.5, 66), baseYaw: 0, phase: 3.1)
+        ]
+        container(420, 700, alongX: true, color: Mat.blue)
+        container(820, 700, alongX: true, color: Mat.red)
+        car(680, 730, g + 1, alongX: false, length: 53, width: 21,
+            color: Mat.white, van: true, name: "Van de Milo")
+        propaneTanks = [SIMD3(86, 4.2, 40)]
+        fill(854, 866, g + 1, g + 12, 394, 406, Mat.red)
+        secretLoot(3, 40, 4.4, 30)
+        setSpawn(SIMD3(68, World.groundMeters, 74))
+        setEscapeCenter(SIMD3(68, 3.3, 79))
+        _ = compactAllocatedBricks()
+        markAllDirty()
+    }
+
+    func buildContract04() {
+        beginCampaignMap()
+        road(0, 1599, 700, 770)
+        road(700, 780, 240, 770)
+        setSurfaceRect(520, 980, 220, 700, Mat.pavement)
+        fence(500, 1000, 200, 700, gateX: (710, 770))
+        // Relais Zénith : tour métal + antenne + local technique.
+        tower(700, 280, height: 110, material: Mat.metal)
+        marker("relais", 71.6, 5.0, 29.6)
+        building(820, 960, 300, 460, height: 40,
+                 wall: Mat.concrete, roof: Mat.roof, doorX: 890)
+        // Cargaison truquée : camion, caisses, bonbonnes.
+        car(740, 560, g + 1, alongX: false, length: 53, width: 21,
+            color: Mat.yellow, van: true, name: "Camion Zénith")
+        crate(820, g + 1, 540, 14)
+        crate(840, g + 1, 540, 14)
+        crate(830, g + 15, 540, 14)
+        loot.append(LootItem(pos: SIMD3(83.7, 4.6, 54.7),
+                             name: "Preuve de cargaison", value: 800))
+        marker("cargaison", 83.7, 4.6, 54.7)
+        propaneTanks = [SIMD3(82, 4.2, 58), SIMD3(85, 4.2, 58),
+                        SIMD3(83.5, 4.2, 60)]
+        for (px, pz) in [(814, 574), (844, 574), (829, 594)] {
+            fill(px, px + 12, g + 1, g + 12, pz, pz + 12, Mat.red)
+        }
+        cameras = [
+            CameraUnit(pos: SIMD3(74, 8.0, 70), baseYaw: 0, phase: 0),
+            CameraUnit(pos: SIMD3(95, 7.0, 32), baseYaw: Float.pi, phase: 2.0),
+            CameraUnit(pos: SIMD3(53, 7.0, 24), baseYaw: 1.57, phase: 4.0)
+        ]
+        alarmPanelZ(886, g + 12, 459)
+        alarmPanels = [AlarmPanel(pos: SIMD3(88.7, 5.0, 45.9), yaw: Float.pi)]
+        car(740, 660, g + 1, alongX: false, length: 47, width: 17,
+            color: Mat.blue, name: "Break de fuite")
+        secretLoot(4, 52, 4.4, 22)
+        setSpawn(SIMD3(74, World.groundMeters, 68))
+        setEscapeCenter(SIMD3(74, 3.3, 73.5))
+        _ = compactAllocatedBricks()
+        markAllDirty()
+    }
+
+    /// Contrat 03 : la Villa Côtière existante + disque dur dans la
+    /// chambre forte (sous-sol, près du lingot) + marqueurs campagne.
+    func buildContract03Villa() {
+        buildVilla(variant: 2)
+        loot.append(LootItem(pos: SIMD3(92.5, 1.4, 58),
+                             name: "Disque dur chiffré", value: 0))
+        marker("disque", 92.5, 1.4, 58)
+        marker("bibliotheque", 66, 4.8, 46)
+        secretLoot(5, 70, 1.4, 58)
+        _ = compactAllocatedBricks()
+        markAllDirty()
+    }
+
+    // MARK: - Open world Cap-Saphir
+
+    /// Ville complète dans l'emprise 160×128 : Villa QG à l'ouest
+    /// (domaine existant compressé en quartier), docks sud-ouest,
+    /// ateliers nord-est, centre-ville sud-est. Vérité CPU
+    /// résidente creuse ; la fenêtre 3×3 borne la simulation.
+    func buildCapSaphirOpenWorld(trophies: [String]) {
+        // Base : domaine Villa Côtière complet (quartier QG + circuit).
+        buildVilla(variant: 0)
+        // --- Docks de l'Anse (sud-ouest, par-dessus plage ouest) ---
+        road(0, 620, 860, 920)
+        setSurfaceRect(40, 620, 820, 1030, Mat.pavement)
+        container(80, 880, alongX: true, color: Mat.blue)
+        container(80, 920, alongX: true, color: Mat.red)
+        container(200, 880, alongX: false, color: Mat.yellow)
+        container(300, 900, alongX: true, color: Mat.metal)
+        container(440, 880, alongX: true, color: Mat.blue)
+        crane(240, 960)
+        crane(500, 960)
+        building(80, 300, 940, 1020, height: 44,
+                 wall: Mat.brick, roof: Mat.metal, doorX: 190)
+        // Péniche-planque de Nora.
+        fill(120, 300, g - 4, g + 4, 1060, 1110, Mat.woodDark)
+        fill(160, 260, g + 5, g + 22, 1070, 1100, Mat.wood)
+        fill(170, 250, g + 23, g + 25, 1072, 1098, Mat.roof)
+        marker("peniche", 28, 3.3, 104)
+        marker("milo", 18, 3.3, 92)
+        fill(164, 196, g + 1, g + 18, 904, 924, Mat.metal)
+        loot.append(LootItem(pos: SIMD3(18, 4.4, 92),
+                             name: "Clé des docks", value: 400))
+        // Dépôt carburant.
+        for (fx, fz) in [(420, 960), (470, 960), (445, 1000)] {
+            fill(fx, fx + 34, g + 1, g + 30, fz, fz + 34, Mat.white)
+            fill(fx, fx + 34, g + 31, g + 33, fz, fz + 34, Mat.red)
+        }
+        propaneTanks.append(SIMD3(44, 4.2, 98))
+        _ = compactAllocatedBricks()
+        // --- Zone des Ateliers (nord-est) ---
+        road(1020, 1080, 0, 1279)
+        road(1020, 1599, 560, 620)
+        setSurfaceRect(1080, 1590, 60, 560, Mat.pavement)
+        building(1120, 1360, 100, 300, height: 48,
+                 wall: Mat.concrete, roof: Mat.metal, doorX: 1240)
+        building(1400, 1560, 120, 320, height: 40,
+                 wall: Mat.brick, roof: Mat.roof, doorX: 1480)
+        // Casse auto : carcasses empilées.
+        for (cx, cz, color) in [(1160, 380, Mat.red), (1220, 380, Mat.blue),
+                                (1280, 380, Mat.yellow), (1190, 430, Mat.metal)] {
+            car(cx, cz, g + 1, alongX: true, length: 45, width: 18,
+                color: color, wheels: false, name: "Carcasse")
+        }
+        // Usine béton + silos.
+        for sx in [1420, 1480, 1540] {
+            fill(sx, sx + 36, g + 1, g + 80, 380, 416, Mat.concrete)
+            fill(sx, sx + 36, g + 81, g + 84, 380, 416, Mat.metal)
+        }
+        // Chantier suspendu : échafaudage + grue.
+        for ex in stride(from: 1280, to: 1400, by: 30) {
+            fill(ex, ex + 3, g + 1, g + 70, 300, 303, Mat.metal)
+            fill(ex, ex + 3, g + 1, g + 70, 360, 363, Mat.metal)
+        }
+        for level in stride(from: g + 18, to: g + 70, by: 18) {
+            fill(1280, 1400, level, level + 2, 300, 363, Mat.wood)
+        }
+        crane(1440, 460)
+        marker("echafaudage", 132, 3.3, 34)
+        marker("convoi", 124, 3.3, 62)
+        car(1240, 620, g + 1, alongX: true, length: 53, width: 21,
+            color: Mat.black, van: true, name: "Convoi blindé")
+        car(1330, 620, g + 1, alongX: true, length: 53, width: 21,
+            color: Mat.black, van: true, name: "Convoi blindé")
+        // Piste drift nocturne.
+        road(1100, 1560, 640, 700, Mat.asphalt)
+        road(1100, 1160, 640, 820, Mat.asphalt)
+        road(1100, 1560, 760, 820, Mat.asphalt)
+        road(1500, 1560, 640, 820, Mat.asphalt)
+        // Serveur comptable Varenne.
+        building(1340, 1480, 840, 960, height: 44,
+                 wall: Mat.metal, roof: Mat.roof, doorX: 1410)
+        loot.append(LootItem(pos: SIMD3(140, 4.4, 92),
+                             name: "Serveur comptable", value: 2500))
+        marker("serveur", 140, 3.3, 92)
+        _ = compactAllocatedBricks()
+        // --- Centre-ville & front de mer (sud-est) ---
+        road(1020, 1599, 980, 1040)
+        setSurfaceRect(1080, 1590, 840, 1030, Mat.pavement)
+        // Banque centrale + fondations/égouts ouverts au nord.
+        building(1220, 1400, 1000, 1120, height: 64,
+                 wall: Mat.marble, roof: Mat.roof, doorX: 1310)
+        fill(1260, 1360, g - 20, g - 1, 960, 1000, Mat.air)
+        fill(1260, 1360, g - 22, g - 21, 960, 1000, Mat.concrete)
+        loot.append(LootItem(pos: SIMD3(132, 4.4, 108),
+                             name: "Réserve de preuves", value: 4000))
+        marker("banque", 128, 3.3, 104)
+        marker("preuves", 132, 3.3, 108)
+        // Galerie marchande vitrée.
+        building(1040, 1200, 1000, 1100, height: 44,
+                 wall: Mat.glass, roof: Mat.metal, doorX: 1120)
+        marker("galerie", 112, 3.3, 104)
+        // Commissariat Delorme.
+        building(1420, 1560, 840, 960, height: 52,
+                 wall: Mat.wallWhite, roof: Mat.blue, doorX: 1490)
+        fill(1420, 1560, g + 40, g + 46, 958, 962, Mat.blue)
+        // Tour radio.
+        tower(1460, 1000, height: 130, material: Mat.metal)
+        marker("radio", 148, 3.3, 104)
+        // Hôtel de ville à piliers porteurs destructibles.
+        building(1320, 1500, 1140, 1240, height: 56,
+                 wall: Mat.marble, roof: Mat.roof, doorX: 1410)
+        for px in stride(from: 1340, to: 1490, by: 36) {
+            fill(px, px + 10, g + 1, g + 44, 1132, 1142, Mat.marble)
+        }
+        marker("hotel", 140, 3.3, 116)
+        // Immeubles HLOD du centre (silhouettes + volumes réels bas).
+        for (bx, bz, h, wall) in [(1100, 860, 90, Mat.brick),
+                                  (1180, 860, 120, Mat.concrete),
+                                  (1500, 640, 100, Mat.wallWhite),
+                                  (1100, 120, 80, Mat.brick)] {
+            building(bx, bx + 60, bz, bz + 60, height: h,
+                     wall: wall, roof: Mat.roof, doorX: bx + 30)
+            landmark(Float(bx + 30) / 10, Float(bz + 30) / 10,
+                     6.4, Float(h) / 10, 6.4,
+                     SIMD4(0.55, 0.57, 0.60, 1))
+        }
+        landmark(131, 106, 18, 6.4, 12, SIMD4(0.85, 0.84, 0.80, 1))
+        landmark(141, 119, 18, 5.6, 10, SIMD4(0.85, 0.84, 0.80, 1))
+        landmark(147.6, 101.6, 3.4, 15, 3.4, SIMD4(0.35, 0.37, 0.40, 1))
+        landmark(24, 97.6, 7, 9.4, 1, SIMD4(0.95, 0.75, 0.10, 1))
+        // Secrets restants (total campagne : 22 avec hub/contrats).
+        let secretSpots: [(Float, Float, Float)] = [
+            (12, 4.4, 88), (44, 4.4, 102), (116, 4.4, 20),
+            (152, 4.4, 28), (124, 4.4, 44), (148, 4.4, 72),
+            (112, 4.4, 108), (149, 4.4, 90), (136, 4.4, 86),
+            (60, 4.4, 96), (96, 4.4, 74), (80, 4.8, 48),
+            (31, 4.4, 52), (70, 1.4, 58), (15, 4.4, 90),
+            (110, 4.4, 94), (56, 4.3, 11)
+        ]
+        for (i, spot) in secretSpots.enumerated() {
+            secretLoot(6 + i, spot.0, spot.1, spot.2)
+        }
+        // Caméras de ville (alerte étoiles).
+        cameras.append(contentsOf: [
+            CameraUnit(pos: SIMD3(124, 8, 62), baseYaw: Float.pi, phase: 0.5),
+            CameraUnit(pos: SIMD3(131, 9, 100), baseYaw: Float.pi, phase: 1.9),
+            CameraUnit(pos: SIMD3(149, 8, 96), baseYaw: Float.pi, phase: 3.3),
+            CameraUnit(pos: SIMD3(28, 7, 88), baseYaw: Float.pi, phase: 4.7)
+        ])
+        car(960, 850, g + 1, alongX: true, length: 53, width: 21,
+            color: Mat.black, van: true, name: "Van blindé du CLUB")
+        marker("pc", 80, 4.2, 47)
+        marker("villa-hall", 80, 4.1, 47)
+        setSpawn(SIMD3(8, World.groundMeters, 41))
+        setEscapeCenter(SIMD3(94, 4.3, 114))
+        _ = compactAllocatedBricks()
+        markAllDirty()
+    }
+
+    /// Transition Partie 1 → 2 : corniche au lever du soleil,
+    /// skyline low-poly HLOD de Cap-Saphir dans la brume au sud-est.
+    func buildCornicheTransition() {
+        beginCampaignMap()
+        road(0, 1599, 560, 640)
+        setSurfaceRect(0, 1599, 640, 700, Mat.pavement)
+        // Falaise nord, garde-corps sud.
+        fill(0, 1599, g + 1, g + 60, 0, 480, Mat.stone)
+        fill(0, 1599, g + 61, g + 64, 0, 480, Mat.grass)
+        perimeterWalls(0, 1599, 690, 692, g + 1, g + 10, Mat.metal)
+        for lx in stride(from: 100, to: 1600, by: 200) {
+            lampPost(lx, 660, g + 1)
+        }
+        car(400, 600, g + 1, alongX: true, length: 53, width: 21,
+            color: Mat.white, van: true, name: "Van de Sacha")
+        // Skyline HLOD : silhouettes triangulées simulées en boîtes
+        // low-poly émissives douces, fenêtres allumées.
+        var sx: Float = 95
+        var i = 0
+        while sx < 158 {
+            let h: Float = 8 + Float((i * 37) % 14)
+            landmark(sx, 118, 5, h, 5, SIMD4(0.16, 0.20, 0.28, 1))
+            landmark(sx, 112, 3.5, h * 0.7, 3.5,
+                     SIMD4(0.20, 0.24, 0.32, 1))
+            sx += 6.5
+            i += 1
+        }
+        landmark(148, 116, 2, 22, 2, SIMD4(0.30, 0.34, 0.42, 1))
+        marker("skyline", 130, 6, 116)
+        setSpawn(SIMD3(36, World.groundMeters, 62))
+        setEscapeCenter(SIMD3(140, 3.3, 60))
+        _ = compactAllocatedBricks()
+        markAllDirty()
+    }
+}
