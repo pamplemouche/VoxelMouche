@@ -20,7 +20,13 @@ private struct VMUniforms {
                                                   // y = distance de vue (m),
                                                   // z = distance d'ombre (m),
                                                   // w = palier qualité 0/1/2
+    var atlasDims: SIMD4<Float> = .zero           // tuiles x,z, couches, sol y
     var viewProj: simd_float4x4 = matrix_identity_float4x4
+}
+
+private struct VMRecipeGPU {
+    var a: SIMD4<UInt32> = .zero // kind, fill, surface, overlay
+    var b: SIMD4<UInt32> = .zero // topLocal+1, rect x0/x1, rect z0/z1
 }
 
 private struct VMBoxInstanceGPU {
@@ -75,20 +81,22 @@ final class Renderer {
     private static let nearZ: Float = 0.05
     /// Plan far de projection ; la distance de vue effective (palier
     /// qualité) est toujours inférieure ou égale.
-    private static let farZ: Float = 96
+    private static let farZ: Float = 220
     /// Distances de vue / d'ombre par palier qualité (0 bas, 1 moyen,
     /// 2 haut). Le fog du shader se referme exactement à la distance
     /// de vue, donc aucun bord de monde visible quand elle baisse.
-    private static let viewDistances: [Float] = [52, 68, 88]
+    private static let viewDistances: [Float] = [56, 76, 104]
     private static let shadowDistances: [Float] = [10, 13, 16]
     private static let particleCaps = [4096, 6144, 8192]
 
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let world: World
-    private let gridTexture: MTLTexture
-    private let brickTexture: MTLTexture
-    private let superTexture: MTLTexture
+    private var atlasTexture: MTLTexture
+    private let indexTexture: MTLTexture
+    private(set) var atlasCapacityBricks = 0
+    private var recipeCapacity = 0
+    private var recipeBuffer: MTLBuffer
 
     private let raymarchPipeline: MTLRenderPipelineState
     private let boxPipeline: MTLRenderPipelineState
@@ -166,44 +174,30 @@ final class Renderer {
             return nil
         }
 
-        // Texture 3D de la grille : (X, Z, Y), voir le commentaire de classe.
-        let textureDescriptor = MTLTextureDescriptor()
-        textureDescriptor.textureType = .type3D
-        textureDescriptor.pixelFormat = .r8Uint
-        textureDescriptor.width = World.width    // X = 704
-        textureDescriptor.height = World.depth   // Z = 544
-        textureDescriptor.depth = World.height   // Y = 128
-        textureDescriptor.mipmapLevelCount = 1
-        // shaderWrite : requis pour les copies blit buffer -> texture.
-        textureDescriptor.usage = [.shaderRead, .shaderWrite]
-        textureDescriptor.storageMode = .private
-        guard let gridTexture = device.makeTexture(descriptor: textureDescriptor) else {
-            return nil
-        }
-
-        // Textures d'occupation : briques 88 x 68 x 16 et
-        // super-briques 22 x 17 x 4 (axes X, Z, Y comme la grille).
-        func makeOccupancyTexture(width: Int, height: Int,
-                                  depth: Int) -> MTLTexture? {
-            let desc = MTLTextureDescriptor()
-            desc.textureType = .type3D
-            desc.pixelFormat = .r8Uint
-            desc.width = width
-            desc.height = height
-            desc.depth = depth
-            desc.mipmapLevelCount = 1
-            desc.usage = [.shaderRead, .shaderWrite]
-            desc.storageMode = .private
-            return device.makeTexture(descriptor: desc)
-        }
-        guard let brickTexture = makeOccupancyTexture(
-                width: World.brickWidth, height: World.brickDepth,
-                depth: World.brickHeight),
-              let superTexture = makeOccupancyTexture(
-                width: World.superWidth, height: World.superDepth,
-                depth: World.superHeight) else {
-            return nil
-        }
+        // Atlas de briques 16^3 : tuiles 32 x 16 par couche,
+        // capacité par paliers selon les briques allouées.
+        let initialCapacity = Renderer.atlasCapacity(
+            forAllocated: world.allocatedBrickCount)
+        guard let atlasTexture = Renderer.makeAtlasTexture(
+                device: device, capacityBricks: initialCapacity)
+        else { return nil }
+        // Index de briques r16Uint (X, Z, Y) : 0 vide,
+        // 1...6000 slot atlas, 8192+recette sentinelle.
+        let indexDesc = MTLTextureDescriptor()
+        indexDesc.textureType = .type3D
+        indexDesc.pixelFormat = .r16Uint
+        indexDesc.width = World.brickWidth
+        indexDesc.height = World.brickDepth
+        indexDesc.depth = World.brickHeight
+        indexDesc.mipmapLevelCount = 1
+        indexDesc.usage = [.shaderRead, .shaderWrite]
+        indexDesc.storageMode = .private
+        guard let indexTexture = device.makeTexture(descriptor: indexDesc)
+        else { return nil }
+        let recipeCapacity = max(64, world.recipes.count)
+        guard let recipeBuffer = device.makeBuffer(
+                length: recipeCapacity * MemoryLayout<VMRecipeGPU>.stride,
+                options: .storageModeShared) else { return nil }
 
         // Buffers dynamiques préalloués, un jeu par frame en vol.
         guard let boxBuffer = Renderer.makeDynamicBuffer(
@@ -221,24 +215,15 @@ final class Renderer {
             return nil
         }
 
-        // Upload initial complet de la grille et de l'occupation.
-        guard Renderer.uploadFullGrid(device: device, commandQueue: commandQueue,
-                                      texture: gridTexture, world: world,
-                                      waitUntilCompleted: true),
-              Renderer.uploadFullOccupancy(device: device,
-                                           commandQueue: commandQueue,
-                                           brickTexture: brickTexture,
-                                           superTexture: superTexture,
-                                           world: world) else {
-            return nil
-        }
-
+        // Upload initial : atlas, index, recettes.
+        self.atlasCapacityBricks = initialCapacity
+        self.recipeCapacity = recipeCapacity
         self.device = device
         self.commandQueue = commandQueue
         self.world = world
-        self.gridTexture = gridTexture
-        self.brickTexture = brickTexture
-        self.superTexture = superTexture
+        self.atlasTexture = atlasTexture
+        self.indexTexture = indexTexture
+        self.recipeBuffer = recipeBuffer
         // A15 (Apple8) et plus : palier haut d'emblée. A13/A14 :
         // palier moyen, l'adaptation mesurée fera le reste.
         self.qualityTier = device.supportsFamily(.apple8) ? 2 : 1
@@ -360,6 +345,12 @@ final class Renderer {
                               Renderer.viewDistances[tier],
                               Renderer.shadowDistances[tier],
                               Float(tier))
+        uniforms.atlasDims = SIMD4(Float(World.atlasTilesX),
+                                   Float(World.atlasTilesZ),
+                                   Float(atlasCapacityBricks
+                                         / (World.atlasTilesX
+                                            * World.atlasTilesZ)),
+                                   Float(World.groundY))
         uniforms.viewProj = Renderer.perspective(fovY: fovY, aspect: aspect,
                                                  near: Renderer.nearZ,
                                                  far: Renderer.farZ)
@@ -407,9 +398,9 @@ final class Renderer {
                                          index: 1)
             }
         }
-        encoder.setFragmentTexture(gridTexture, index: 0)
-        encoder.setFragmentTexture(brickTexture, index: 1)
-        encoder.setFragmentTexture(superTexture, index: 2)
+        encoder.setFragmentTexture(atlasTexture, index: 0)
+        encoder.setFragmentTexture(indexTexture, index: 1)
+        encoder.setFragmentBuffer(recipeBuffer, offset: 0, index: 2)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
         // 2. Cônes de vision des caméras.
@@ -509,332 +500,157 @@ final class Renderer {
         commandBuffer.commit()
     }
 
-    // MARK: - Upload de la grille vers la texture 3D
+    // MARK: - Upload atlas / index / recettes
 
-    /// Upload complet depuis un buffer staging, par blit.
-    /// Texture en (X, Z, Y) : bytesPerRow = width (ligne X),
-    /// bytesPerImage = width * depth (tranche Y = lignes Z), ce qui est
-    /// exactement l'ordre mémoire de world.grid.
-    private static func uploadFullGrid(device: MTLDevice,
-                                       commandQueue: MTLCommandQueue,
-                                       texture: MTLTexture,
-                                       world: World,
-                                       waitUntilCompleted: Bool) -> Bool {
-        let total = World.width * World.height * World.depth
-        guard let staging = device.makeBuffer(length: total,
-                                              options: .storageModeShared) else {
-            return false
+    static func atlasCapacity(forAllocated allocated: Int) -> Int {
+        let perLayer = World.atlasTilesX * World.atlasTilesZ
+        let layers = max(4, min(World.atlasMaxLayers,
+                                (allocated + perLayer - 1) / perLayer))
+        return layers * perLayer
+    }
+
+    private static func makeAtlasTexture(device: MTLDevice,
+                                         capacityBricks: Int)
+        -> MTLTexture? {
+        let layers = capacityBricks
+            / (World.atlasTilesX * World.atlasTilesZ)
+        let desc = MTLTextureDescriptor()
+        desc.textureType = .type3D
+        desc.pixelFormat = .r8Uint
+        desc.width = World.atlasTilesX * World.brickSize
+        desc.height = World.atlasTilesZ * World.brickSize
+        desc.depth = layers * World.brickSize
+        desc.mipmapLevelCount = 1
+        desc.usage = [.shaderRead, .shaderWrite]
+        desc.storageMode = .private
+        return device.makeTexture(descriptor: desc)
+    }
+
+    /// Upload des briques sales (4 Kio chacune), de l'index si
+    /// nécessaire et des recettes. Recrée l'atlas par palier si le
+    /// nombre de briques allouées dépasse la capacité courante.
+    private func encodeDirtyUpload(in commandBuffer: MTLCommandBuffer) {
+        if world.allocatedBrickCount > atlasCapacityBricks {
+            let needed = Renderer.atlasCapacity(
+                forAllocated: world.allocatedBrickCount)
+            if let texture = Renderer.makeAtlasTexture(
+                    device: device, capacityBricks: needed) {
+                atlasTexture = texture
+                atlasCapacityBricks = needed
+                world.markAllDirty()
+            }
         }
-        // Zéro-remplissage d'abord : si la grille est plus courte que prévu,
-        // le reste de la texture vaut air plutôt que du bruit.
-        _ = staging.contents().initializeMemory(as: UInt8.self, repeating: 0,
-                                            count: total)
-        let copyCount = min(total, world.grid.count)
-        if copyCount > 0 {
-            world.grid.withUnsafeBytes { raw in
-                if let base = raw.baseAddress {
-                    staging.contents().copyMemory(from: base, byteCount: copyCount)
+        if world.recipes.count > recipeCapacity {
+            let capacity = max(world.recipes.count, recipeCapacity * 2)
+            if let buffer = device.makeBuffer(
+                    length: capacity
+                        * MemoryLayout<VMRecipeGPU>.stride,
+                    options: .storageModeShared) {
+                recipeBuffer = buffer
+                recipeCapacity = capacity
+            }
+        }
+        if world.dirtyRecipes {
+            let pointer = recipeBuffer.contents()
+                .bindMemory(to: VMRecipeGPU.self,
+                            capacity: recipeCapacity)
+            for i in 0..<recipeCapacity {
+                if i < world.recipes.count {
+                    let r = world.recipes[i]
+                    pointer[i] = VMRecipeGPU(
+                        a: SIMD4(UInt32(r.kind), UInt32(r.fillMat),
+                                 UInt32(r.surfaceMat),
+                                 UInt32(r.overlayMat)),
+                        b: SIMD4(UInt32(Int(r.topLocal) + 1),
+                                 UInt32(r.rectX0) | (UInt32(r.rectX1) << 8),
+                                 UInt32(r.rectZ0) | (UInt32(r.rectZ1) << 8),
+                                 0))
+                } else {
+                    pointer[i] = VMRecipeGPU()
                 }
             }
         }
-        guard let commandBuffer = commandQueue.makeCommandBuffer(),
-              let blit = commandBuffer.makeBlitCommandEncoder() else {
-            return false
-        }
-        blit.copy(from: staging, sourceOffset: 0,
-                  sourceBytesPerRow: World.width,
-                  sourceBytesPerImage: World.width * World.depth,
-                  sourceSize: MTLSize(width: World.width, height: World.depth,
-                                      depth: World.height),
-                  to: texture, destinationSlice: 0, destinationLevel: 0,
-                  destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-        blit.endEncoding()
-        commandBuffer.commit()
-        if waitUntilCompleted {
-            commandBuffer.waitUntilCompleted()
-        }
-        return true
-    }
-
-    /// Octets d'occupation 0/1 dérivés des compteurs CPU.
-    private static func occupancyBytes(_ counts: [UInt16]) -> [UInt8] {
-        var bytes = [UInt8](repeating: 0, count: counts.count)
-        for i in counts.indices where counts[i] > 0 {
-            bytes[i] = 1
-        }
-        return bytes
-    }
-
-    /// Upload initial des deux textures d'occupation.
-    private static func uploadFullOccupancy(device: MTLDevice,
-                                            commandQueue: MTLCommandQueue,
-                                            brickTexture: MTLTexture,
-                                            superTexture: MTLTexture,
-                                            world: World) -> Bool {
-        let uploads: [(texture: MTLTexture, bytes: [UInt8], size: MTLSize)] = [
-            (brickTexture, occupancyBytes(world.brickCounts),
-             MTLSize(width: World.brickWidth, height: World.brickDepth,
-                     depth: World.brickHeight)),
-            (superTexture, occupancyBytes(world.superCounts),
-             MTLSize(width: World.superWidth, height: World.superDepth,
-                     depth: World.superHeight)),
-        ]
-        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
-            return false
-        }
-        var stagings: [MTLBuffer] = []
-        for upload in uploads {
-            guard let staging = device.makeBuffer(
-                    length: max(1, upload.bytes.count),
-                    options: .storageModeShared) else {
-                return false
-            }
-            upload.bytes.withUnsafeBytes { raw in
-                if let base = raw.baseAddress {
-                    staging.contents().copyMemory(from: base,
-                                                  byteCount: upload.bytes.count)
-                }
-            }
-            stagings.append(staging)
+        let dirtyBricks = world.dirtyBrickIndices
+        if dirtyBricks.isEmpty && !world.dirtyIndex
+            && !world.dirtyRecipes {
+            return
         }
         guard let blit = commandBuffer.makeBlitCommandEncoder() else {
-            return false
-        }
-        for (upload, staging) in zip(uploads, stagings) {
-            blit.copy(from: staging, sourceOffset: 0,
-                      sourceBytesPerRow: upload.size.width,
-                      sourceBytesPerImage: upload.size.width * upload.size.height,
-                      sourceSize: upload.size,
-                      to: upload.texture, destinationSlice: 0,
-                      destinationLevel: 0,
-                      destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-        }
-        blit.endEncoding()
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        return true
-    }
-
-    /// Upload des zones sales du monde dans le command buffer de la
-    /// frame, avant la passe de rendu, puis clearDirty().
-    ///
-    /// Le monde fournit des zones séparées (dirtyBoxes) : deux dégâts
-    /// éloignés n'uploadent que leurs propres boîtes, pas l'immense
-    /// boîte englobante presque vide entre eux. L'occupation
-    /// (briques/super-briques touchées) suit les mêmes zones. Upload
-    /// complet seulement si le volume sale dépasse 40 % de la grille
-    /// (construction, chargement, migration).
-    private func encodeDirtyUpload(in commandBuffer: MTLCommandBuffer) {
-        let boxes = world.dirtyBoxes
-        if boxes.isEmpty { return }
-
-        var clamped: [(min: (Int, Int, Int), max: (Int, Int, Int))] = []
-        var totalVolume = 0
-        for box in boxes {
-            let lo = (max(box.min.0, 0), max(box.min.1, 0), max(box.min.2, 0))
-            let hi = (min(box.max.0, World.width - 1),
-                      min(box.max.1, World.height - 1),
-                      min(box.max.2, World.depth - 1))
-            if hi.0 < lo.0 || hi.1 < lo.1 || hi.2 < lo.2 { continue }
-            clamped.append((min: lo, max: hi))
-            totalVolume += (hi.0 - lo.0 + 1) * (hi.1 - lo.1 + 1)
-                * (hi.2 - lo.2 + 1)
-        }
-        if clamped.isEmpty {
-            world.clearDirty()
             return
         }
-
-        let gridTotal = World.width * World.height * World.depth
-        if totalVolume > gridTotal * 2 / 5 {
-            encodeFullUpload(in: commandBuffer)
-            return
-        }
-
-        // Préparation des uploads partiels : grille par zone, puis
-        // occupation sur l'union des briques/super-briques touchées.
-        var uploads: [(texture: MTLTexture, bytes: [UInt8],
-                       size: MTLSize, origin: MTLOrigin)] = []
-        for box in clamped {
-            let boxW = box.max.0 - box.min.0 + 1
-            let boxH = box.max.1 - box.min.1 + 1
-            let boxD = box.max.2 - box.min.2 + 1
-            var bytes = [UInt8](repeating: 0, count: boxW * boxH * boxD)
-            let grid = world.grid
-            bytes.withUnsafeMutableBytes { dstRaw in
-                grid.withUnsafeBytes { srcRaw in
-                    guard let dst = dstRaw.baseAddress,
-                          let src = srcRaw.baseAddress else { return }
-                    for yy in 0..<boxH {
-                        for zz in 0..<boxD {
-                            let srcOffset = ((box.min.1 + yy) * World.depth
-                                + (box.min.2 + zz)) * World.width + box.min.0
-                            let dstOffset = (yy * boxD + zz) * boxW
-                            dst.advanced(by: dstOffset).copyMemory(
-                                from: src.advanced(by: srcOffset),
-                                byteCount: boxW)
-                        }
+        var stagings: [MTLBuffer] = []
+        // Index complet : 192 Kio, seulement quand il change.
+        if world.dirtyIndex {
+            var codes = [UInt16](repeating: 0, count: World.brickCount)
+            for bi in 0..<World.brickCount {
+                codes[bi] = world.gpuIndexCode(bi)
+            }
+            if let staging = device.makeBuffer(
+                    length: codes.count * 2,
+                    options: .storageModeShared) {
+                codes.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress {
+                        staging.contents().copyMemory(
+                            from: base, byteCount: codes.count * 2)
                     }
                 }
+                stagings.append(staging)
+                blit.copy(from: staging, sourceOffset: 0,
+                          sourceBytesPerRow: World.brickWidth * 2,
+                          sourceBytesPerImage: World.brickWidth
+                              * World.brickDepth * 2,
+                          sourceSize: MTLSize(width: World.brickWidth,
+                                              height: World.brickDepth,
+                                              depth: World.brickHeight),
+                          to: indexTexture, destinationSlice: 0,
+                          destinationLevel: 0,
+                          destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
             }
-            uploads.append((gridTexture, bytes,
-                            MTLSize(width: boxW, height: boxD, depth: boxH),
-                            MTLOrigin(x: box.min.0, y: box.min.2,
-                                      z: box.min.1)))
         }
-        uploads.append(occupancyUpload(
-            counts: world.brickCounts, shift: 3,
-            dims: (World.brickWidth, World.brickHeight, World.brickDepth),
-            boxes: clamped, texture: brickTexture))
-        uploads.append(occupancyUpload(
-            counts: world.superCounts, shift: 5,
-            dims: (World.superWidth, World.superHeight, World.superDepth),
-            boxes: clamped, texture: superTexture))
-
-        encodeUploads(uploads, in: commandBuffer)
-    }
-
-    /// Sous-boîte d'occupation couvrant les zones sales, extraite des
-    /// compteurs CPU dans l'ordre texture (x, z, y).
-    private func occupancyUpload(
-        counts: [UInt16], shift: Int, dims: (Int, Int, Int),
-        boxes: [(min: (Int, Int, Int), max: (Int, Int, Int))],
-        texture: MTLTexture
-    ) -> (texture: MTLTexture, bytes: [UInt8], size: MTLSize,
-          origin: MTLOrigin) {
-        var lo = (Int.max, Int.max, Int.max)
-        var hi = (Int.min, Int.min, Int.min)
-        for box in boxes {
-            lo = (min(lo.0, box.min.0 >> shift),
-                  min(lo.1, box.min.1 >> shift),
-                  min(lo.2, box.min.2 >> shift))
-            hi = (max(hi.0, box.max.0 >> shift),
-                  max(hi.1, box.max.1 >> shift),
-                  max(hi.2, box.max.2 >> shift))
+        // Briques allouées sales, regroupées dans un staging unique.
+        let allocatedDirty = dirtyBricks.filter {
+            world.allocatedSlot($0) != nil
         }
-        let sizeX = hi.0 - lo.0 + 1
-        let sizeY = hi.1 - lo.1 + 1
-        let sizeZ = hi.2 - lo.2 + 1
-        var bytes = [UInt8](repeating: 0, count: sizeX * sizeY * sizeZ)
-        for yy in 0..<sizeY {
-            for zz in 0..<sizeZ {
-                let srcRow = ((lo.1 + yy) * dims.2 + (lo.2 + zz)) * dims.0
-                    + lo.0
-                let dstRow = (yy * sizeZ + zz) * sizeX
-                for xx in 0..<sizeX {
-                    bytes[dstRow + xx] = counts[srcRow + xx] > 0 ? 1 : 0
+        if !allocatedDirty.isEmpty,
+           let staging = device.makeBuffer(
+               length: allocatedDirty.count * World.brickVoxelCount,
+               options: .storageModeShared) {
+            var offset = 0
+            for bi in allocatedDirty {
+                guard let slot = world.allocatedSlot(bi),
+                      let data = world.allocatedBrickData(bi)
+                else { continue }
+                data.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress {
+                        staging.contents().advanced(by: offset)
+                            .copyMemory(from: base,
+                                        byteCount: data.count)
+                    }
                 }
-            }
-        }
-        return (texture, bytes,
-                MTLSize(width: sizeX, height: sizeZ, depth: sizeY),
-                MTLOrigin(x: lo.0, y: lo.2, z: lo.1))
-    }
-
-    /// Alloue les stagings, encode les blits, nettoie les zones
-    /// sales. En cas d'échec d'allocation, les zones sont conservées
-    /// et réessayées à la frame suivante.
-    private func encodeUploads(
-        _ uploads: [(texture: MTLTexture, bytes: [UInt8],
-                     size: MTLSize, origin: MTLOrigin)],
-        in commandBuffer: MTLCommandBuffer) {
-        var stagings: [MTLBuffer] = []
-        for upload in uploads {
-            guard let staging = device.makeBuffer(
-                    length: max(1, upload.bytes.count),
-                    options: .storageModeShared) else {
-                return
-            }
-            upload.bytes.withUnsafeBytes { raw in
-                if let base = raw.baseAddress {
-                    staging.contents().copyMemory(from: base,
-                                                  byteCount: upload.bytes.count)
-                }
+                let perLayer = World.atlasTilesX * World.atlasTilesZ
+                let layer = slot / perLayer
+                let inLayer = slot % perLayer
+                let tileX = inLayer % World.atlasTilesX
+                let tileZ = inLayer / World.atlasTilesX
+                blit.copy(from: staging, sourceOffset: offset,
+                          sourceBytesPerRow: World.brickSize,
+                          sourceBytesPerImage: World.brickSize
+                              * World.brickSize,
+                          sourceSize: MTLSize(width: World.brickSize,
+                                              height: World.brickSize,
+                                              depth: World.brickSize),
+                          to: atlasTexture, destinationSlice: 0,
+                          destinationLevel: 0,
+                          destinationOrigin: MTLOrigin(
+                              x: tileX * World.brickSize,
+                              y: tileZ * World.brickSize,
+                              z: layer * World.brickSize))
+                offset += World.brickVoxelCount
             }
             stagings.append(staging)
         }
-        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
-            return
-        }
-        for (upload, staging) in zip(uploads, stagings) {
-            blit.copy(from: staging, sourceOffset: 0,
-                      sourceBytesPerRow: upload.size.width,
-                      sourceBytesPerImage: upload.size.width * upload.size.height,
-                      sourceSize: upload.size,
-                      to: upload.texture, destinationSlice: 0,
-                      destinationLevel: 0,
-                      destinationOrigin: upload.origin)
-        }
         blit.endEncoding()
-        world.clearDirty()
-    }
-
-    /// Upload complet grille + occupation dans le command buffer de la
-    /// frame (construction, chargement de sauvegarde, migration).
-    private func encodeFullUpload(in commandBuffer: MTLCommandBuffer) {
-        let total = World.width * World.height * World.depth
-        guard let staging = device.makeBuffer(length: total,
-                                              options: .storageModeShared) else {
-            return
-        }
-        _ = staging.contents().initializeMemory(as: UInt8.self, repeating: 0,
-                                                count: total)
-        let copyCount = min(total, world.grid.count)
-        if copyCount > 0 {
-            world.grid.withUnsafeBytes { raw in
-                if let base = raw.baseAddress {
-                    staging.contents().copyMemory(from: base,
-                                                  byteCount: copyCount)
-                }
-            }
-        }
-        let occupancy: [(texture: MTLTexture, bytes: [UInt8],
-                         size: MTLSize, origin: MTLOrigin)] = [
-            (brickTexture, Renderer.occupancyBytes(world.brickCounts),
-             MTLSize(width: World.brickWidth, height: World.brickDepth,
-                     depth: World.brickHeight),
-             MTLOrigin(x: 0, y: 0, z: 0)),
-            (superTexture, Renderer.occupancyBytes(world.superCounts),
-             MTLSize(width: World.superWidth, height: World.superDepth,
-                     depth: World.superHeight),
-             MTLOrigin(x: 0, y: 0, z: 0)),
-        ]
-        var stagings: [MTLBuffer] = []
-        for upload in occupancy {
-            guard let occStaging = device.makeBuffer(
-                    length: max(1, upload.bytes.count),
-                    options: .storageModeShared) else {
-                return
-            }
-            upload.bytes.withUnsafeBytes { raw in
-                if let base = raw.baseAddress {
-                    occStaging.contents().copyMemory(
-                        from: base, byteCount: upload.bytes.count)
-                }
-            }
-            stagings.append(occStaging)
-        }
-        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
-            return
-        }
-        blit.copy(from: staging, sourceOffset: 0,
-                  sourceBytesPerRow: World.width,
-                  sourceBytesPerImage: World.width * World.depth,
-                  sourceSize: MTLSize(width: World.width,
-                                      height: World.depth,
-                                      depth: World.height),
-                  to: gridTexture, destinationSlice: 0, destinationLevel: 0,
-                  destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-        for (upload, occStaging) in zip(occupancy, stagings) {
-            blit.copy(from: occStaging, sourceOffset: 0,
-                      sourceBytesPerRow: upload.size.width,
-                      sourceBytesPerImage: upload.size.width * upload.size.height,
-                      sourceSize: upload.size,
-                      to: upload.texture, destinationSlice: 0,
-                      destinationLevel: 0,
-                      destinationOrigin: upload.origin)
-        }
-        blit.endEncoding()
+        _ = stagings
         world.clearDirty()
     }
 

@@ -139,238 +139,12 @@ extension World {
 
     // MARK: Définitions du domaine
 
-    /// Conversion coordonnées locales villa (échelle 1,6, décalage
-    /// 30) vers coordonnées monde, même formule que `fill` :
-    /// [30 + floor(1,6a), 30 + floor(1,6(b+1)) - 1].
-    private static func villaSpan(_ a: Int, _ b: Int) -> (Int, Int) {
-        (30 + (a * 16) / 10, 30 + ((b + 1) * 16) / 10 - 1)
-    }
-
-    private static func villaDoor(
-        _ name: String, axis: DoorAxis,
-        span: (Int, Int), wall: (Int, Int), baseY: Int,
-        hingeAtStart: Bool, swingSign: Int,
-        style: DoorStyle) -> Door {
-        let s = villaSpan(span.0, span.1)
-        let w = villaSpan(wall.0, wall.1)
-        return Door(name: name, axis: axis,
-                    span0: s.0, span1: s.1, wall0: w.0, wall1: w.1,
-                    baseY: baseY, height: 22,
-                    hingeAtStart: hingeAtStart, swingSign: swingSign,
-                    style: style, inLegacyEstate: true)
-    }
-
-    /// Portes de la Villa Côtière, sur les encadrements percés par
-    /// VillaCotiereComplex/VillaCotiereExterior (ouvertures 9 x 22,
-    /// entrée du hall 12 x 24). Charnière/sens préférés vers
-    /// l'intérieur ; le builder essaie les autres combinaisons si la
-    /// position ouverte est encombrée et saute proprement la porte
-    /// si aucune ne tient. Pièces secrètes incluses (battant caché
-    /// derrière chariot/bibliothèque, passage latéral libre).
+    /// Définitions des portes de la Villa Côtière 160 x 128 m,
+    /// définies avec la géométrie dans VillaCotiereEstate.swift.
     static func estateDoorDefinitions() -> [Door] {
-        var doors: [Door] = []
-        doors.append(Door(name: "Garage pieton sud", axis: .x,
-                          span0: 180, span1: 188, wall0: 309, wall1: 310,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .darkWood))
-        doors.append(Door(name: "Garage secret", axis: .z,
-                          span0: 196, span1: 204, wall0: 160, wall1: 161,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Garage est rez", axis: .z,
-                          span0: 240, span1: 248, wall0: 199, wall1: 200,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Garage est passerelle", axis: .z,
-                          span0: 240, span1: 248, wall0: 199, wall1: 200,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Hall ouest rez", axis: .z,
-                          span0: 240, span1: 248, wall0: 210, wall1: 211,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Hall ouest passerelle", axis: .z,
-                          span0: 240, span1: 248, wall0: 210, wall1: 211,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Hall entree sud", axis: .x,
-                          span0: 265, span1: 276, wall0: 309, wall1: 310,
-                          baseY: 6, height: 24, hingeAtStart: true,
-                          swingSign: 1, style: .darkWood))
-        doors.append(Door(name: "Hall residence rez", axis: .z,
-                          span0: 235, span1: 243, wall0: 339, wall1: 340,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Hall residence etage", axis: .z,
-                          span0: 235, span1: 243, wall0: 339, wall1: 340,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Residence ouest rez", axis: .z,
-                          span0: 235, span1: 243, wall0: 350, wall1: 351,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Residence sud", axis: .x,
-                          span0: 430, span1: 438, wall0: 319, wall1: 320,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .darkWood))
-        doors.append(Door(name: "Residence service sud", axis: .x,
-                          span0: 466, span1: 474, wall0: 319, wall1: 320,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Vestibule salle a manger", axis: .z,
-                          span0: 240, span1: 248, wall0: 380, wall1: 381,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Salle a manger cuisine", axis: .x,
-                          span0: 415, span1: 423, wall0: 229, wall1: 230,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Cuisine couloir", axis: .z,
-                          span0: 195, span1: 203, wall0: 461, wall1: 462,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Salle a manger couloir", axis: .z,
-                          span0: 270, span1: 278, wall0: 461, wall1: 462,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Couloir garde manger", axis: .z,
-                          span0: 175, span1: 183, wall0: 481, wall1: 482,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Couloir sauna", axis: .z,
-                          span0: 215, span1: 223, wall0: 481, wall1: 482,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .sauna))
-        doors.append(Door(name: "Couloir bain rez", axis: .z,
-                          span0: 255, span1: 263, wall0: 481, wall1: 482,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .white))
-        doors.append(Door(name: "Couloir debarras", axis: .z,
-                          span0: 295, span1: 303, wall0: 481, wall1: 482,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Residence ouest etage", axis: .z,
-                          span0: 235, span1: 243, wall0: 350, wall1: 351,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Palier bureau", axis: .z,
-                          span0: 168, span1: 176, wall0: 380, wall1: 381,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Vestibule salon tv", axis: .z,
-                          span0: 240, span1: 248, wall0: 380, wall1: 381,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Bureau salon tv", axis: .x,
-                          span0: 415, span1: 423, wall0: 229, wall1: 230,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Bureau couloir", axis: .z,
-                          span0: 195, span1: 203, wall0: 461, wall1: 462,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Salon tv couloir", axis: .z,
-                          span0: 270, span1: 278, wall0: 461, wall1: 462,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Couloir ascenseur 1", axis: .z,
-                          span0: 175, span1: 183, wall0: 481, wall1: 482,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Couloir bain 1", axis: .z,
-                          span0: 220, span1: 228, wall0: 481, wall1: 482,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .white))
-        doors.append(Door(name: "Couloir chambre ami", axis: .z,
-                          span0: 280, span1: 288, wall0: 481, wall1: 482,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Palier chambre", axis: .z,
-                          span0: 240, span1: 248, wall0: 380, wall1: 381,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Annexe dressing", axis: .z,
-                          span0: 168, span1: 176, wall0: 380, wall1: 381,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Chambre dressing", axis: .x,
-                          span0: 415, span1: 423, wall0: 229, wall1: 230,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Dressing couloir", axis: .z,
-                          span0: 195, span1: 203, wall0: 461, wall1: 462,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Chambre couloir", axis: .z,
-                          span0: 270, span1: 278, wall0: 461, wall1: 462,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Couloir ascenseur 2", axis: .z,
-                          span0: 175, span1: 183, wall0: 481, wall1: 482,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Couloir bain 2", axis: .z,
-                          span0: 220, span1: 228, wall0: 481, wall1: 482,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .white))
-        doors.append(Door(name: "Couloir spa", axis: .z,
-                          span0: 280, span1: 288, wall0: 481, wall1: 482,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Gaine ascenseur cachee", axis: .z,
-                          span0: 180, span1: 188, wall0: 500, wall1: 501,
-                          baseY: 68, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Ado sud", axis: .x,
-                          span0: 590, span1: 598, wall0: 299, wall1: 300,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .darkWood))
-        doors.append(Door(name: "Ado chambre dressing", axis: .z,
-                          span0: 205, span1: 213, wall0: 606, wall1: 607,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Ado chambre bain", axis: .z,
-                          span0: 260, span1: 268, wall0: 606, wall1: 607,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .white))
-        doors.append(Door(name: "Ado salon chambre 2", axis: .z,
-                          span0: 235, span1: 243, wall0: 606, wall1: 607,
-                          baseY: 37, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Cinema secret nord", axis: .x,
-                          span0: 390, span1: 398, wall0: 330, wall1: 331,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .darkWood))
-        doors.append(Door(name: "Atelier course sud", axis: .x,
-                          span0: 82, span1: 90, wall0: 374, wall1: 375,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        doors.append(Door(name: "Maison amis ouest", axis: .z,
-                          span0: 370, span1: 378, wall0: 555, wall1: 556,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .darkWood))
-        doors.append(Door(name: "Jardin hiver ouest", axis: .z,
-                          span0: 360, span1: 368, wall0: 460, wall1: 461,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Poste garde est", axis: .z,
-                          span0: 464, span1: 472, wall0: 81, wall1: 82,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .glass))
-        doors.append(Door(name: "Boite nuit sud", axis: .x,
-                          span0: 250, span1: 258, wall0: 467, wall1: 468,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .darkWood))
-        doors.append(Door(name: "Hangar bateaux sud", axis: .x,
-                          span0: 452, span1: 460, wall0: 454, wall1: 455,
-                          baseY: 6, height: 22, hingeAtStart: true,
-                          swingSign: 1, style: .wood))
-        return doors
+        villaCotiereDoorDefinitions()
     }
 
-    // MARK: Battant voxel : motif, cellules, positions
-
-    /// Matériau du battant en (u, v), hors poignées saillantes.
     private func doorLeafMaterial(_ door: Door, u: Int, v: Int) -> UInt8 {
         let w = door.width
         let h = door.height
@@ -634,9 +408,6 @@ extension World {
     /// passages ouverts comme avant), celles des bâtiments neufs
     /// (aile est, pool house, orangeraie, galerie) sont posées.
     func buildDoors(placeLeaves: Bool = true) {
-        if placeLeaves {
-            clearDecorativeDoorLeaves()
-        }
         doors = []
         for definition in World.estateDoorDefinitions() {
             if placeLeaves || !definition.inLegacyEstate {
@@ -646,34 +417,6 @@ extension World {
                 }
             } else {
                 doors.append(reconstructedDoor(definition))
-            }
-        }
-    }
-
-    /// Retire les anciens battants décoratifs figés ouverts (entrée
-    /// et porte-fenêtre du balcon, plaqués dans le hall/bureau) :
-    /// les vraies portes les remplacent. Ne touche qu'aux voxels des
-    /// matériaux du décor, dans leurs rectangles exacts convertis.
-    private func clearDecorativeDoorLeaves() {
-        let rects: [(x: (Int, Int), z: (Int, Int), y: (Int, Int))] = [
-            // Entrée : local x108-115, z118, y7-26 (+ poignée y15).
-            (World.villaSpan(108, 115), World.villaSpan(118, 118),
-             (7, 26)),
-            // Balcon : local x167-174, z118, y39-58.
-            (World.villaSpan(167, 174), World.villaSpan(118, 118),
-             (39, 58)),
-        ]
-        for rect in rects {
-            for y in rect.y.0...rect.y.1 {
-                for z in rect.z.0...rect.z.1 {
-                    for x in rect.x.0...rect.x.1 {
-                        let m = voxel(x, y, z)
-                        if m == Mat.woodDark || m == Mat.glass
-                            || m == Mat.gold {
-                            setVoxelForDoor(x, y, z, Mat.air)
-                        }
-                    }
-                }
             }
         }
     }
@@ -1039,7 +782,7 @@ extension World {
                                          ? bounds.minZ : bounds.minX)
             && candidate.wall1 <= (axis == .x
                                    ? bounds.maxZ : bounds.maxX)
-        guard spanIn, wallIn, baseY >= 5,
+        guard spanIn, wallIn, baseY >= World.groundY + 1,
               baseY + height <= World.height - 6,
               !doorFrameOverlaps(candidate) else { return nil }
 

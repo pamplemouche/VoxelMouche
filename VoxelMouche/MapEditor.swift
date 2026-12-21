@@ -3,7 +3,7 @@ import simd
 
 // MARK: - Créateur de map : modèle, format, validation
 //
-// Une map du joueur = la grille voxel existante (704 x 128 x 544, aucun
+// Une map du joueur = la grille voxel existante (1600 x 192 x 1280, aucun
 // second monde en mémoire) + des objets de gameplay (spawn, fuite,
 // butins, caméras, panneaux d'alarme) + des réglages de mission.
 // Le tout est sauvegardé dans Documents/Maps/<id>.vmm, format « VMM1 »
@@ -33,15 +33,15 @@ struct MapBounds: Codable, Equatable {
     static let full = MapBounds(minX: 0, minZ: 0,
                                 maxX: World.width - 1, maxZ: World.depth - 1)
     /// Parcelle du terrain vide : 360 x 320 voxels = 36 x 32 m, centrée.
-    /// La grille reste 704 x 128 x 544 (renderer/DDA inchangés) ; hors
+    /// La grille reste 1600 x 192 x 1280 (renderer/DDA inchangés) ; hors
     /// parcelle c'est le vide, contenu par la haie périmétrale.
-    static let emptyPlot = MapBounds(minX: 172, minZ: 112,
-                                     maxX: 531, maxZ: 431)
+    static let emptyPlot = MapBounds(minX: 620, minZ: 480,
+                                     maxX: 979, maxZ: 799)
 
     var widthMeters: Float { Float(maxX - minX + 1) * World.voxelSize }
     var depthMeters: Float { Float(maxZ - minZ + 1) * World.voxelSize }
     var centerMeters: SIMD3<Float> {
-        SIMD3(Float(minX + maxX + 1) * 0.5 * World.voxelSize, 0.5,
+        SIMD3(Float(minX + maxX + 1) * 0.5 * World.voxelSize, World.groundMeters,
               Float(minZ + maxZ + 1) * 0.5 * World.voxelSize)
     }
 
@@ -123,8 +123,8 @@ struct DoorData: Codable {
               height >= 8, height <= 40,
               baseY >= 0, baseY + height <= World.height,
               span0 >= 0, wall0 >= 0,
-              span1 < max(World.width, World.depth),
-              wall1 < max(World.width, World.depth)
+              span1 < (axisValue == .x ? World.width : World.depth),
+              wall1 < (axisValue == .x ? World.depth : World.width)
         else { return nil }
         return Door(name: name, axis: axisValue,
                     span0: span0, span1: span1,
@@ -419,7 +419,7 @@ enum MapValidator {
             if world.isSolidAt(SIMD3(feet.x, y, feet.z)) { return true }
             y -= 0.1
         }
-        return feet.y <= 0.55
+        return feet.y <= World.groundMeters + 0.05
     }
 }
 

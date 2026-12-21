@@ -1,0 +1,832 @@
+import Foundation
+import simd
+
+// Villa Côtière — grand domaine côtier 160 x 128 m, stockage creux.
+// Coordonnées voxel absolues (0,1 m), origine nord-ouest, x vers
+// l'est, z vers le sud, mer au sud. Sol du domaine y=32, sous-sol
+// sous la villa. Bornes validées (mètres) :
+//   enceinte x[4..156] z[4..100], circuit x[12..100] z[8..38]
+//   (décalé pour ne pas toucher la guérite x[6..10] z[34..38]),
+//   hangar x[104..128] z[12..24], allée x[4..98] z[38..44],
+//   garage x[30..50] z[44..58] portes véhicules au nord vers
+//   l'allée, manoeuvre sud x[30..58] z[58..66], villa
+//   x[62..98] z[44..62], terrasse z[62..70], piscine
+//   x[64..84] z[72..80], CLUB x[88..104] z[72..80],
+//   maison d'amis x[8..22] z[84..94], jardin d'hiver
+//   x[24..36] z[84..92], plage z[100..112], ponton
+//   x[92..96] z[100..116], mer analytique au-delà de z=112.
+// Raccords : parking-allée x[12..20] z[44..46], circuit-hangar
+// x[100..104] z[24..38], ouverture du muret côtier au ponton.
+
+private func vx(_ meters: Double) -> Int { Int((meters * 10).rounded()) }
+
+extension World {
+
+    // MARK: Primitives de construction
+
+    func box(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
+             _ z0: Int, _ z1: Int, _ m: UInt8) {
+        fill(x0, x1, y0, y1, z0, z1, m)
+    }
+
+    /// Mur le long de x à z..z+1, ouvertures (x0, x1, y0, y1) percées.
+    func wallX(_ z: Int, _ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
+               _ m: UInt8, openings: [(Int, Int, Int, Int)] = []) {
+        fill(x0, x1, y0, y1, z, z + 1, m)
+        for o in openings {
+            fill(o.0, o.1, o.2, o.3, z, z + 1, Mat.air)
+        }
+    }
+    /// Mur le long de z à x..x+1, ouvertures (z0, z1, y0, y1) percées.
+    func wallZ(_ x: Int, _ z0: Int, _ z1: Int, _ y0: Int, _ y1: Int,
+               _ m: UInt8, openings: [(Int, Int, Int, Int)] = []) {
+        fill(x, x + 1, y0, y1, z0, z1, m)
+        for o in openings {
+            fill(x, x + 1, o.2, o.3, o.0, o.1, Mat.air)
+        }
+    }
+    /// Baie vitrée dans un mur le long de x / de z.
+    func glazeX(_ z: Int, _ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) {
+        fill(x0, x1, y0, y1, z, z + 1, Mat.glass)
+        var x = x0
+        while x <= x1 {
+            fill(x, x + 1, y0, y1, z, z + 1, Mat.woodDark)
+            x += 20
+        }
+    }
+    func glazeZ(_ x: Int, _ z0: Int, _ z1: Int, _ y0: Int, _ y1: Int) {
+        fill(x, x + 1, y0, y1, z0, z1, Mat.glass)
+        var z = z0
+        while z <= z1 {
+            fill(x, x + 1, y0, y1, z, z + 1, Mat.woodDark)
+            z += 20
+        }
+    }
+    /// Toit plat avec parapet et corniche.
+    func flatRoofEstate(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+                        _ y: Int, _ m: UInt8) {
+        fill(x0 - 2, x1 + 2, y, y + 1, z0 - 2, z1 + 2, m)
+        perimeterWalls(x0 - 2, x1 + 2, z0 - 2, z1 + 2, y + 2, y + 5,
+                       Mat.concrete)
+    }
+    /// Escalier droit le long de z : marches pleines, montée de
+    /// `rise` voxels sur `run` voxels, largeur en x.
+    func stairsZ(_ x0: Int, _ x1: Int, _ zStart: Int, _ run: Int,
+                 _ baseY: Int, _ rise: Int, _ m: UInt8,
+                 ascendingSouth: Bool = true) {
+        let steps = max(1, rise / 2)
+        for i in 0..<steps {
+            let z0 = zStart + run * i / steps
+            let z1 = zStart + run * (i + 1) / steps - 1
+            let top = baseY + rise * (i + 1) / steps
+            if ascendingSouth {
+                fill(x0, x1, baseY, top, z0, z1, m)
+            } else {
+                fill(x0, x1, baseY, baseY + rise - rise * i / steps,
+                     z0, z1, m)
+            }
+        }
+    }
+    /// Voiture prop destructible. `alongX` : longueur en x.
+    /// Cotes : break 47x17, van 53x21, sport 45x18 voxels.
+    func car(_ cx: Int, _ cz: Int, _ baseY: Int, alongX: Bool,
+             length: Int, width: Int, color: UInt8,
+             wheels: Bool = true, van: Bool = false) {
+        let hl = length / 2, hw = width / 2
+        let x0 = alongX ? cx - hl : cx - hw
+        let x1 = alongX ? cx + hl : cx + hw
+        let z0 = alongX ? cz - hw : cz - hl
+        let z1 = alongX ? cz + hw : cz + hl
+        let bodyTop = baseY + (van ? 20 : 8)
+        fill(x0, x1, baseY + 3, bodyTop, z0, z1, color)
+        fill(x0, x1, baseY + 2, baseY + 2, z0, z1, Mat.black)
+        if van {
+            let fx = alongX ? x1 - 8 : x1
+            let fz = alongX ? z1 : z1 - 8
+            fill(alongX ? fx : x0 + 1, alongX ? x1 : x1 - 1,
+                 baseY + 12, baseY + 18,
+                 alongX ? z0 + 1 : fz, alongX ? z1 - 1 : z1,
+                 Mat.glass)
+        } else {
+            let cx0 = alongX ? cx - hl / 2 : x0 + 1
+            let cx1 = alongX ? cx + hl / 3 : x1 - 1
+            let cz0 = alongX ? z0 + 1 : cz - hl / 2
+            let cz1 = alongX ? z1 - 1 : cz + hl / 3
+            fill(cx0, cx1, bodyTop + 1, bodyTop + 5, cz0, cz1,
+                 Mat.glass)
+            fill(cx0, cx1, bodyTop + 6, bodyTop + 6, cz0, cz1, color)
+        }
+        // Phares / feux.
+        if alongX {
+            fill(x1, x1, baseY + 5, baseY + 7, z0 + 1, z0 + 3, Mat.yellow)
+            fill(x1, x1, baseY + 5, baseY + 7, z1 - 3, z1 - 1, Mat.yellow)
+            fill(x0, x0, baseY + 5, baseY + 7, z0 + 1, z0 + 3, Mat.red)
+            fill(x0, x0, baseY + 5, baseY + 7, z1 - 3, z1 - 1, Mat.red)
+        } else {
+            fill(x0 + 1, x0 + 3, baseY + 5, baseY + 7, z1, z1, Mat.yellow)
+            fill(x1 - 3, x1 - 1, baseY + 5, baseY + 7, z1, z1, Mat.yellow)
+            fill(x0 + 1, x0 + 3, baseY + 5, baseY + 7, z0, z0, Mat.red)
+            fill(x1 - 3, x1 - 1, baseY + 5, baseY + 7, z0, z0, Mat.red)
+        }
+        if wheels {
+            let wx = alongX ? [cx - hl + 6, cx + hl - 6] : [x0, x1 - 2]
+            let wz = alongX ? [z0, z1 - 2] : [cz - hl + 6, cz + hl - 6]
+            for a in wx {
+                for b in wz {
+                    fill(a, a + 2, baseY, baseY + 5, b, b + 2, Mat.black)
+                }
+            }
+        } else {
+            // Voiture de course sans roues, sur chandelles.
+            for a in [x0 + 4, x1 - 6] {
+                for b in [z0 + 2, z1 - 4] {
+                    fill(a, a + 2, baseY, baseY + 2, b, b + 2, Mat.metal)
+                }
+            }
+        }
+    }
+    func tireStack(_ x: Int, _ z: Int, _ baseY: Int, _ count: Int) {
+        for i in 0..<count {
+            fill(x, x + 6, baseY + i * 3, baseY + i * 3 + 2,
+                 z, z + 6, Mat.black)
+            fill(x + 2, x + 4, baseY + i * 3 + 2, baseY + i * 3 + 2,
+                 z + 2, z + 4, Mat.metal)
+        }
+    }
+    func hedgeRow(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int) {
+        fill(x0, x1, World.groundY + 1, World.groundY + 9, z0, z1,
+             Mat.hedge)
+    }
+
+    // MARK: Construction complète
+
+    func buildVillaCotiereEstate(variant: Int) {
+        alarmPanels = []
+        propaneTanks = []
+        resetSparseWorld()
+        fireTimersClear()
+        rngStateReset()
+        installGroundSentinels(surface: Mat.grass)
+        buildEstateGround()
+        buildEstatePerimeter()
+        buildCircuitAndHangar()
+        buildEntranceAndGarage()
+        buildVillaMain()
+        buildPoolAndClub()
+        buildAnnexes()
+        buildBeachAndBoat()
+        buildEstateVegetation()
+        buildDoors(placeLeaves: true)
+        spawn = SIMD3(8.0, World.groundMeters, 41.0)
+        escapeCenter = SIMD3(94.0, 4.3, 114.0)
+        propaneTanks = [
+            SIMD3(94.6, 4.7, 49.4),
+            SIMD3(95.6, 4.7, 49.4),
+            SIMD3(95.1, 4.7, 50.4),
+        ]
+        loot = [
+            LootItem(pos: SIMD3(8.0, 4.4, 36.0), name: "Tableau du poste de garde", value: 1200),
+            LootItem(pos: SIMD3(116.0, 4.4, 14.0), name: "Tableau de l'atelier de course", value: 1500),
+            LootItem(pos: SIMD3(50.0, 4.3, 88.0), name: "Tableau de la tente de réception", value: 1300),
+            LootItem(pos: SIMD3(96.0, 4.4, 74.0), name: "Tableau du CLUB", value: 1600),
+            LootItem(pos: SIMD3(95.0, 4.8, 46.0), name: "Tableau du sauna", value: 1800),
+            LootItem(pos: SIMD3(91.0, 8.0, 60.0), name: "Tableau de la suite principale", value: 2500),
+            LootItem(pos: SIMD3(80.0, 4.8, 48.0), name: "Sculpture dragon du hall", value: 900),
+            LootItem(pos: SIMD3(66.0, 4.8, 46.0), name: "Tableau du bureau", value: 1100),
+            LootItem(pos: SIMD3(34.0, 4.4, 47.0), name: "Trophée de la pièce secrète", value: 700),
+            LootItem(pos: SIMD3(70.0, 1.4, 58.0), name: "Bobine du cinéma secret", value: 800),
+            LootItem(pos: SIMD3(85.5, 11.0, 45.5), name: "Cachette de l'ascenseur", value: 1000),
+            LootItem(pos: SIMD3(40.0, 4.4, 56.0), name: "Montre du garage", value: 600),
+            LootItem(pos: SIMD3(88.0, 4.8, 48.0), name: "Bouteilles de la cuisine", value: 500),
+            LootItem(pos: SIMD3(68.0, 8.0, 47.0), name: "Console de l'aile ado", value: 650),
+            LootItem(pos: SIMD3(15.0, 4.4, 90.0), name: "Bijoux de la maison d'amis", value: 750),
+            LootItem(pos: SIMD3(30.0, 4.3, 88.0), name: "Caisse du jardin d'hiver", value: 550),
+            LootItem(pos: SIMD3(110.0, 4.4, 94.0), name: "Argenterie du hangar à bateaux", value: 850),
+            LootItem(pos: SIMD3(60.0, 4.3, 90.0), name: "Coupe du kiosque", value: 400),
+            LootItem(pos: SIMD3(74.0, 3.6, 76.0), name: "Perles de la piscine", value: 450),
+            LootItem(pos: SIMD3(56.0, 4.3, 11.0), name: "Casque du circuit", value: 500),
+            LootItem(pos: SIMD3(90.0, 1.4, 58.0), name: "Lingot de la chambre forte", value: 2000),
+            LootItem(pos: SIMD3(66.0, 8.0, 58.0), name: "Tableau de la galerie", value: 1400),
+        ]
+        cameras = [
+            CameraUnit(pos: SIMD3(80.0, 6.8, 45.0), baseYaw: Float.pi, phase: 0.0),
+            CameraUnit(pos: SIMD3(40.0, 6.6, 45.0), baseYaw: Float.pi, phase: 1.3),
+            CameraUnit(pos: SIMD3(74.0, 6.4, 71.0), baseYaw: Float.pi, phase: 2.6),
+            CameraUnit(pos: SIMD3(96.0, 6.6, 73.0), baseYaw: -1.57, phase: 3.9),
+            CameraUnit(pos: SIMD3(116.0, 6.6, 13.0), baseYaw: Float.pi, phase: 5.2),
+            CameraUnit(pos: SIMD3(8.0, 6.2, 39.0), baseYaw: 1.57, phase: 0.7),
+            CameraUnit(pos: SIMD3(91.0, 10.0, 53.0), baseYaw: Float.pi, phase: 2.0),
+            CameraUnit(pos: SIMD3(15.0, 6.4, 85.0), baseYaw: Float.pi, phase: 3.3),
+            CameraUnit(pos: SIMD3(110.0, 6.4, 89.0), baseYaw: Float.pi, phase: 4.6),
+            CameraUnit(pos: SIMD3(56.0, 6.2, 9.0), baseYaw: Float.pi, phase: 5.9),
+        ]
+        _ = variant
+        markAllDirty()
+    }
+
+    private func fireTimersClear() { prepareForPlay() }
+    private func rngStateReset() { resetRNG() }
+
+    // MARK: Sol, routes, chemins (sentinelles de surface)
+
+    private func buildEstateGround() {
+        // Plage et mer voxel de bord ; au-delà, mer analytique shader.
+        setSurfaceRect(0, 1599, 1000, 1119, Mat.sand)
+        setSurfaceRect(0, 1599, 1120, 1279, Mat.water)
+        // Allée principale + raccords parking / bretelle / hangar.
+        setSurfaceRect(40, 980, 380, 439, Mat.asphalt)
+        setSurfaceRect(120, 200, 440, 459, Mat.pavement)
+        setSurfaceRect(80, 260, 460, 559, Mat.pavement)
+        setSurfaceRect(540, 600, 340, 439, Mat.asphalt)
+        setSurfaceRect(1000, 1100, 240, 379, Mat.asphalt)
+        // Aire de manoeuvre sud du garage + liaison ouest.
+        setSurfaceRect(300, 580, 580, 659, Mat.pavement)
+        setSurfaceRect(260, 299, 440, 659, Mat.pavement)
+        // Terrasse, abords piscine/CLUB, chemins piétons.
+        setSurfaceRect(620, 980, 620, 699, Mat.pavement)
+        setSurfaceRect(620, 1080, 700, 839, Mat.pavement)
+        setSurfaceRect(620, 639, 700, 839, Mat.wood)
+        setSurfaceRect(840, 879, 700, 839, Mat.wood)
+        setSurfaceRect(620, 1080, 800, 839, Mat.wood)
+        setSurfaceRect(1040, 1079, 700, 839, Mat.wood)
+        setSurfaceRect(80, 620, 820, 839, Mat.pavement)
+        setSurfaceRect(80, 360, 940, 999, Mat.pavement)
+        setSurfaceRect(880, 1160, 840, 999, Mat.pavement)
+        // Marquages allée.
+        var x = 80
+        while x < 960 {
+            setSurfaceRect(x, x + 24, 408, 411, Mat.white)
+            x += 60
+        }
+    }
+
+    private func buildEstatePerimeter() {
+        let g = World.groundY
+        // Murs/haies côté terre, portail ouvert sur l'allée.
+        fill(40, 41, g + 1, g + 22, 40, 379, Mat.hedge)
+        fill(40, 41, g + 1, g + 22, 440, 1000, Mat.hedge)
+        fill(1558, 1559, g + 1, g + 22, 40, 1000, Mat.hedge)
+        fill(40, 1559, g + 1, g + 22, 40, 41, Mat.hedge)
+        fill(40, 1559, g + 23, g + 24, 40, 41, Mat.stone)
+        // Piliers du portail + barrière levée.
+        fill(38, 43, g + 1, g + 34, 372, 379, Mat.stone)
+        fill(38, 43, g + 1, g + 34, 440, 447, Mat.stone)
+        fill(38, 43, g + 35, g + 36, 372, 379, Mat.gold)
+        fill(38, 43, g + 35, g + 36, 440, 447, Mat.gold)
+        fill(44, 46, g + 1, g + 12, 438, 440, Mat.metal)
+        fill(46, 110, g + 11, g + 12, 438, 440, Mat.red)
+        // Muret côtier z=100 m, ouverture + escalier au ponton.
+        fill(40, 919, g + 1, g + 8, 1000, 1001, Mat.stone)
+        fill(961, 1559, g + 1, g + 8, 1000, 1001, Mat.stone)
+        for i in 0..<4 {
+            fill(920, 959, g - i, g - i, 1002 + i * 4, 1005 + i * 4,
+                 Mat.pavement)
+        }
+    }
+
+    // MARK: Circuit et hangar
+
+    private func buildCircuitAndHangar() {
+        let g = World.groundY
+        // Boucle x[12..100] z[8..38], piste 6 m.
+        setSurfaceRect(120, 1000, 80, 139, Mat.asphalt)
+        setSurfaceRect(120, 1000, 320, 379, Mat.asphalt)
+        setSurfaceRect(120, 179, 140, 319, Mat.asphalt)
+        setSurfaceRect(940, 1000, 140, 319, Mat.asphalt)
+        // Vibeurs rouge/blanc et ligne de départ.
+        var x = 120
+        while x < 1000 {
+            let m: UInt8 = (x / 40) % 2 == 0 ? Mat.red : Mat.white
+            setSurfaceRect(x, min(x + 39, 1000), 136, 139, m)
+            setSurfaceRect(x, min(x + 39, 1000), 320, 323, m)
+            x += 40
+        }
+        for i in 0..<6 {
+            for j in 0..<6 where (i + j) % 2 == 0 {
+                setSurfaceRect(540 + i * 10, 549 + i * 10,
+                               320 + j * 10, 329 + j * 10, Mat.white)
+            }
+        }
+        // Chicane intérieure, pneus, voiture sur le circuit.
+        fill(520, 580, g + 1, g + 6, 300, 319, Mat.concrete)
+        tireStack(200, 150, g + 1, 3)
+        tireStack(880, 280, g + 1, 3)
+        tireStack(150, 300, g + 1, 2)
+        car(700, 350, g + 1, alongX: true, length: 45, width: 18,
+            color: Mat.red)
+        lampPost(180, 160, g + 1)
+        lampPost(920, 160, g + 1)
+
+        // Hangar/atelier stand x[104..128] z[12..24].
+        let x0 = 1040, x1 = 1279, z0 = 120, z1 = 239
+        fill(x0, x1, g + 1, g + 1, z0, z1, Mat.concrete)
+        wallX(z0, x0, x1, g + 2, g + 52, Mat.metal)
+        wallX(z1 - 1, x0, x1, g + 2, g + 52, Mat.metal,
+              openings: [(1120, 1151, g + 2, g + 33),
+                         (1200, 1208, g + 2, g + 23)])
+        wallZ(x0, z0, z1, g + 2, g + 52, Mat.metal,
+              openings: [(160, 191, g + 2, g + 33)])
+        wallZ(x1 - 1, z0, z1, g + 2, g + 52, Mat.metal)
+        glazeX(z0, 1080, 1240, g + 36, g + 48)
+        flatRoofEstate(x0, x1, z0, z1, g + 53, Mat.roof)
+        // Voiture de course sans roues, établis, pneus, posters.
+        car(1160, 180, g + 2, alongX: true, length: 47, width: 18,
+            color: Mat.blue, wheels: false)
+        table(1060, 1120, 130, 145, g + 2, g + 12, Mat.wood)
+        table(1200, 1260, 130, 145, g + 2, g + 12, Mat.wood)
+        tireStack(1240, 200, g + 2, 4)
+        tireStack(1060, 205, g + 2, 3)
+        crate(1080, g + 2, 210, 10)
+        crate(1092, g + 2, 210, 8)
+        paintingZ(1100, 1140, g + 24, g + 40, z0 + 2, Mat.red)
+        paintingZ(1180, 1220, g + 24, g + 40, z0 + 2, Mat.yellow)
+        alarmPanelZ(1212, g + 14, z1 - 3)
+    }
+
+    // MARK: Entrée, guérite, garage
+
+    private func buildEntranceAndGarage() {
+        let g = World.groundY
+        // Guérite vitrée x[6..10] z[34..38], hors circuit.
+        fill(60, 99, g + 1, g + 1, 340, 379, Mat.concrete)
+        wallX(340, 60, 99, g + 2, g + 30, Mat.wallWhite)
+        wallX(378, 60, 99, g + 2, g + 30, Mat.wallWhite)
+        wallZ(60, 340, 379, g + 2, g + 30, Mat.wallWhite)
+        wallZ(98, 340, 379, g + 2, g + 30, Mat.wallWhite,
+              openings: [(355, 363, g + 2, g + 23)])
+        glazeX(340, 66, 94, g + 12, g + 26)
+        glazeZ(98, 344, 374, g + 12, g + 26)
+        flatRoofEstate(60, 99, 340, 379, g + 31, Mat.concrete)
+        table(68, 90, 350, 360, g + 2, g + 11, Mat.woodDark)
+        paintingX(348, 368, g + 14, g + 26, 62, Mat.blue)
+        alarmPanelX(96, g + 12, 366)
+        // Parking visiteur.
+        car(140, 500, g + 1, alongX: true, length: 47, width: 17,
+            color: Mat.white)
+        car(210, 500, g + 1, alongX: true, length: 45, width: 18,
+            color: Mat.black)
+
+        // Garage 2 étages x[30..50] z[44..58]. Portes véhicules
+        // au nord (z=44) vers l'allée : 4 ouvertures de 3,2 m,
+        // avant-cour intérieure z[44..46], allée 6 m : un van
+        // 5,3 x 2,1 m entre perpendiculairement, un break
+        // 4,7 x 1,7 m largement. Manoeuvre sud pavée reliée à
+        // l'ouest, accès couvert piéton fermant l'est.
+        let x0 = 300, x1 = 499, z0 = 440, z1 = 579
+        fill(x0, x1, g + 1, g + 1, z0, z1, Mat.concrete)
+        var vehicleOpenings: [(Int, Int, Int, Int)] = []
+        for i in 0..<4 {
+            let ox = 318 + i * 46
+            vehicleOpenings.append((ox, ox + 31, g + 2, g + 29))
+        }
+        wallX(z0, x0, x1, g + 2, g + 62, Mat.brick,
+              openings: vehicleOpenings)
+        // Rideaux relevés au-dessus des ouvertures.
+        for o in vehicleOpenings {
+            fill(o.0, o.1, g + 30, g + 34, z0, z0 + 1, Mat.metal)
+        }
+        wallX(z1 - 1, x0, x1, g + 2, g + 62, Mat.brick,
+              openings: [(440, 448, g + 2, g + 23)])
+        wallZ(x0, z0, z1, g + 2, g + 62, Mat.brick)
+        wallZ(x1 - 1, z0, z1, g + 2, g + 62, Mat.brick,
+              openings: [(520, 528, g + 34, g + 55)])
+        glazeX(z1 - 1, 320, 420, g + 40, g + 56)
+        // Plancher d'étage, toit, escalier intérieur est.
+        fill(x0, x1, g + 32, g + 32, z0, z1, Mat.wood)
+        fill(460, 498, g + 32, g + 32, 500, 560, Mat.air)
+        stairsZ(462, 479, 500, 60, g + 2, 30, Mat.woodDark)
+        flatRoofEstate(x0, x1, z0, z1, g + 63, Mat.roof)
+        // 4 voitures, établis, casiers, pneus, posters, sculpture.
+        car(334, 520, g + 2, alongX: false, length: 53, width: 21,
+            color: Mat.white, van: true)
+        car(380, 520, g + 2, alongX: false, length: 47, width: 17,
+            color: Mat.blue)
+        car(426, 520, g + 2, alongX: false, length: 45, width: 18,
+            color: Mat.red)
+        car(470, 485, g + 2, alongX: false, length: 45, width: 18,
+            color: Mat.yellow)
+        table(306, 350, 560, 574, g + 2, g + 12, Mat.wood)
+        wardrobeZ(400, 450, g + 2, 562, 6, 22)
+        tireStack(306, 470, g + 2, 4)
+        paintingZ(360, 400, g + 38, g + 54, z1 - 3, Mat.red)
+        paintingZ(420, 460, g + 38, g + 54, z1 - 3, Mat.blue)
+        sphere(400, g + 44, 500, 8, Mat.gold)
+        fill(396, 404, g + 33, g + 38, 496, 504, Mat.marble)
+        // Pièce secrète derrière le chariot à outils (ouest).
+        wallZ(338, 460, 540, g + 2, g + 31, Mat.brick,
+              openings: [(500, 508, g + 2, g + 23)])
+        fill(330, 337, g + 2, g + 14, 494, 514, Mat.metal)
+        fill(330, 337, g + 15, g + 16, 494, 514, Mat.red)
+        table(306, 330, 470, 485, g + 2, g + 11, Mat.woodDark)
+        bookshelfZ(304, 334, g + 2, 462)
+        crate(310, g + 2, 520, 10)
+        sphere(320, g + 20, 530, 5, Mat.gold)
+        // Accès couvert garage -> villa + passerelle d'étage.
+        fill(500, 619, g + 1, g + 1, 500, 539, Mat.pavement)
+        fill(500, 619, g + 32, g + 32, 500, 539, Mat.wood)
+        glazeX(500, 500, 619, g + 34, g + 58)
+        glazeX(538, 500, 619, g + 34, g + 58)
+        fill(500, 619, g + 62, g + 63, 498, 541, Mat.roof)
+        for px in stride(from: 510, to: 620, by: 36) {
+            fill(px, px + 2, g + 2, g + 31, 502, 504, Mat.metal)
+            fill(px, px + 2, g + 2, g + 31, 534, 536, Mat.metal)
+        }
+    }
+
+    // MARK: Villa principale
+
+    private func buildVillaMain() {
+        let g = World.groundY
+        let x0 = 620, x1 = 979, z0 = 440, z1 = 619
+        let floorY = g + 8          // dalle RDC, pieds y=41
+        let upperY = floorY + 31    // dalle étage, pieds y=72
+        // Sous-sol excavé : dalle y4-5, intérieur y6..39.
+        fill(x0, x1, 4, 5, z0, z1, Mat.concrete)
+        fill(x0, x1, 6, floorY - 1, z0, z1, Mat.air)
+        wallX(z0, x0, x1, 6, floorY - 1, Mat.stone)
+        wallX(z1 - 1, x0, x1, 6, floorY - 1, Mat.stone)
+        wallZ(x0, z0, z1, 6, floorY - 1, Mat.stone)
+        wallZ(x1 - 1, z0, z1, 6, floorY - 1, Mat.stone)
+        wallZ(760, z0, z1, 6, floorY - 1, Mat.brick,
+              openings: [(500, 508, 6, 27)])
+        wallZ(840, z0, z1, 6, floorY - 1, Mat.brick,
+              openings: [(500, 508, 6, 27)])
+        wallX(520, x0, x1, 6, floorY - 1, Mat.brick,
+              openings: [(790, 798, 6, 27)])
+        // Cave, local technique, cinéma secret, chambre forte.
+        for i in 0..<5 { crate(640 + i * 16, 6, 460, 10) }
+        wardrobeZ(640, 740, 6, 500, 6, 24)
+        fill(880, 960, 6, 22, 460, 480, Mat.metal)
+        fill(880, 960, 23, 24, 460, 480, Mat.red)
+        fill(640, 700, 6, 16, 580, 610, Mat.fabric)
+        fill(730, 750, 10, 30, 600, 604, Mat.white)
+        fill(726, 754, 8, 32, 604, 606, Mat.black)
+        for i in 0..<4 {
+            fill(650 + i * 22, 664 + i * 22, 6, 12, 540, 552, Mat.fabric)
+        }
+        fill(900, 940, 6, 20, 560, 600, Mat.metal)
+        fill(914, 926, 10, 16, 578, 582, Mat.gold)
+        sphere(920, 26, 580, 6, Mat.gold)
+        // Escalier sous-sol depuis le hall + passage secret bureau.
+        fill(762, 780, floorY, floorY, 460, 540, Mat.air)
+        stairsZ(762, 780, 460, 80, 6, floorY - 6, Mat.stone,
+                ascendingSouth: false)
+        fill(730, 748, floorY, floorY, 500, 560, Mat.air)
+        stairsZ(730, 748, 500, 60, 6, floorY - 6, Mat.woodDark,
+                ascendingSouth: false)
+
+        // Dalle RDC surélevée + marches d'entrée nord.
+        fill(x0, x1, floorY, floorY, z0, z1, Mat.marble)
+        fill(762, 780, floorY, floorY, 460, 540, Mat.air)
+        fill(730, 748, floorY, floorY, 500, 560, Mat.air)
+        for i in 0..<4 {
+            fill(780, 820, g + 1 + i * 2, g + 2 + i * 2,
+                 428 - i * 4, 431 - i * 4, Mat.pavement)
+        }
+        // Murs RDC : hall nord, baies sud vers terrasse/piscine/mer.
+        wallX(z0, x0, x1, floorY + 1, upperY - 1, Mat.wallWhite,
+              openings: [(795, 806, floorY + 1, floorY + 24)])
+        glazeX(z0, 640, 740, floorY + 8, floorY + 24)
+        glazeX(z0, 860, 960, floorY + 8, floorY + 24)
+        wallX(z1 - 1, x0, x1, floorY + 1, upperY - 1, Mat.wallWhite,
+              openings: [(690, 701, floorY + 1, floorY + 22),
+                         (900, 911, floorY + 1, floorY + 22)])
+        glazeX(z1 - 1, 630, 680, floorY + 4, floorY + 26)
+        glazeX(z1 - 1, 720, 880, floorY + 4, floorY + 26)
+        glazeX(z1 - 1, 920, 970, floorY + 4, floorY + 26)
+        wallZ(x0, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite,
+              openings: [(510, 518, floorY + 25, upperY - 1)])
+        wallZ(x1 - 1, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite,
+              openings: [(485, 493, floorY + 1, floorY + 22)])
+        // Cloisons RDC.
+        wallZ(760, z0, z1, floorY + 1, upperY - 1, Mat.plaster,
+              openings: [(485, 493, floorY + 1, floorY + 22),
+                         (545, 553, floorY + 1, floorY + 22)])
+        wallZ(840, z0, z1, floorY + 1, upperY - 1, Mat.plaster,
+              openings: [(545, 553, floorY + 1, floorY + 22)])
+        wallX(520, x0, 759, floorY + 1, upperY - 1, Mat.plaster,
+              openings: [(690, 710, floorY + 1, upperY - 1)])
+        wallX(520, 842, x1, floorY + 1, upperY - 1, Mat.plaster,
+              openings: [(885, 893, floorY + 1, floorY + 22)])
+        // Sauna + débarras propane (nord-est).
+        wallZ(920, z0, 519, floorY + 1, upperY - 1, Mat.wood,
+              openings: [(460, 468, floorY + 1, floorY + 22),
+                         (490, 498, floorY + 1, floorY + 22)])
+        wallX(480, 922, x1, floorY + 1, upperY - 1, Mat.wood)
+        fill(930, 970, floorY + 1, floorY + 6, 450, 470, Mat.wood)
+        fill(930, 970, floorY + 12, floorY + 17, 450, 470, Mat.wood)
+        for px in [946, 956, 951] {
+            let pz = px == 951 ? 504 : 494
+            fill(px - 3, px + 3, floorY + 1, floorY + 12,
+                 pz - 3, pz + 3, Mat.red)
+            fill(px - 1, px + 1, floorY + 13, floorY + 15,
+                 pz - 1, pz + 1, Mat.metal)
+        }
+        // Hall : dragon, globe, escalier principal, mezzanine.
+        fill(792, 808, floorY + 1, floorY + 8, 470, 486, Mat.marble)
+        sphere(800, floorY + 18, 478, 7, Mat.emerald)
+        fill(796, 804, floorY + 9, floorY + 13, 474, 482, Mat.gold)
+        sphere(790, floorY + 14, 500, 6, Mat.blue)
+        fill(788, 792, floorY + 1, floorY + 9, 498, 502, Mat.woodDark)
+        stairsZ(820, 838, 460, 80, floorY + 1, 30, Mat.woodDark)
+        fill(622, 700, floorY + 24, floorY + 24, 500, 540, Mat.wood)
+        stairsZ(680, 698, 500, 40, floorY + 1, 23, Mat.woodDark)
+        chandelier(800, 480, upperY - 1)
+        paintingX(460, 500, floorY + 10, floorY + 24, 762, Mat.red)
+        alarmPanelX(762, floorY + 10, 530)
+        // Bureau/exposition + bibliothèque du passage secret.
+        table(660, 720, 470, 495, floorY + 1, floorY + 11, Mat.woodDark)
+        bookshelfX(500, 560, floorY + 1, 749)
+        paintingZ(640, 690, floorY + 10, floorY + 24, z0 + 2, Mat.gold)
+        paintingZ(700, 740, floorY + 10, floorY + 24, z0 + 2, Mat.blue)
+        plant(640, 500, floorY + 1)
+        // Grand salon sud-ouest.
+        sofaX(650, 730, 560, 585, floorY + 1, true, Mat.fabric)
+        table(670, 710, 590, 605, floorY + 1, floorY + 8, Mat.wood)
+        fill(640, 750, floorY + 1, floorY + 1, 545, 615, Mat.carpet)
+        bookshelfZ(640, 730, floorY + 1, 522)
+        chandelier(700, 580, upperY - 1)
+        // Cuisine + salle à manger communicantes, sortie terrasse.
+        table(850, 920, 460, 480, floorY + 1, floorY + 11, Mat.marble)
+        wardrobeZ(850, 915, floorY + 1, 442, 6, 24)
+        table(860, 950, 555, 585, floorY + 1, floorY + 11, Mat.woodDark)
+        for i in 0..<4 {
+            chair(868 + i * 22, 540, floorY + 1, 1, Mat.wood)
+            chair(868 + i * 22, 592, floorY + 1, 0, Mat.wood)
+        }
+        fill(850, 880, floorY + 1, floorY + 18, 590, 615, Mat.metal)
+        paintingX(540, 580, floorY + 10, floorY + 24, 976, Mat.yellow)
+        // Ascenseur décoratif + cachette au-dessus.
+        wallZ(842, z0, 480, floorY + 1, upperY + 40, Mat.metal,
+              openings: [(455, 463, floorY + 1, floorY + 22),
+                         (455, 463, upperY + 1, upperY + 22)])
+        wallX(478, 842, 880, floorY + 1, upperY + 40, Mat.metal)
+        fill(846, 876, upperY + 30, upperY + 30, 444, 476, Mat.wood)
+        crate(852, upperY + 31, 452, 10)
+
+        // Étage : palier central, chambres, bains, galerie, suite.
+        fill(x0, x1, upperY, upperY, z0, z1, Mat.wood)
+        fill(820, 838, upperY, upperY, 460, 540, Mat.air)
+        wallX(z0, x0, x1, upperY + 1, upperY + 30, Mat.wallWhite)
+        glazeX(z0, 640, 740, upperY + 8, upperY + 24)
+        glazeX(z0, 860, 960, upperY + 8, upperY + 24)
+        wallX(z1 - 1, x0, x1, upperY + 1, upperY + 30, Mat.wallWhite,
+              openings: [(900, 911, upperY + 1, upperY + 22)])
+        glazeX(z1 - 1, 630, 880, upperY + 4, upperY + 26)
+        glazeX(z1 - 1, 920, 970, upperY + 4, upperY + 26)
+        wallZ(x0, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite)
+        wallZ(x1 - 1, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite)
+        wallZ(760, z0, z1, upperY + 1, upperY + 30, Mat.plaster,
+              openings: [(470, 478, upperY + 1, upperY + 22),
+                         (550, 558, upperY + 1, upperY + 22)])
+        wallZ(840, z0, z1, upperY + 1, upperY + 30, Mat.plaster,
+              openings: [(470, 478, upperY + 1, upperY + 22),
+                         (550, 558, upperY + 1, upperY + 22)])
+        wallX(520, x0, 759, upperY + 1, upperY + 30, Mat.plaster,
+              openings: [(690, 698, upperY + 1, upperY + 22)])
+        wallX(520, 842, x1, upperY + 1, upperY + 30, Mat.plaster,
+              openings: [(900, 908, upperY + 1, upperY + 22)])
+        // Aile ado en désordre (nord-ouest), galerie/coffre sud-ouest.
+        bed(640, 450, upperY + 1, Mat.blue)
+        table(700, 740, 460, 485, upperY + 1, upperY + 11, Mat.wood)
+        crate(730, upperY + 1, 495, 9)
+        crate(645, upperY + 1, 500, 8)
+        fill(650, 720, upperY + 1, upperY + 1, 490, 515, Mat.carpet)
+        paintingZ(640, 690, upperY + 10, upperY + 24, 526, Mat.red)
+        paintingZ(700, 750, upperY + 10, upperY + 24, 526, Mat.yellow)
+        fill(900, 940, upperY + 1, upperY + 16, 560, 600, Mat.metal)
+        // Chambres nord-est + bains collés, suite sud-est + balcon.
+        bed(860, 450, upperY + 1, Mat.fabric)
+        wardrobeZ(930, 970, upperY + 1, 442, 6, 24)
+        fill(850, 880, upperY + 1, upperY + 8, 490, 515, Mat.white)
+        fill(885, 915, upperY + 1, upperY + 8, 490, 515, Mat.poolTile)
+        bed(880, 560, upperY + 1, Mat.red)
+        sofaX(850, 920, 530, 550, upperY + 1, true, Mat.fabric)
+        wardrobeZ(850, 930, upperY + 1, 522, 6, 24)
+        paintingZ(880, 930, upperY + 10, upperY + 24, z1 - 3, Mat.gold)
+        fill(850, 970, upperY, upperY, 620, 645, Mat.wood)
+        perimeterWalls(850, 970, 620, 645, upperY + 1, upperY + 9,
+                       Mat.metal)
+        flatRoofEstate(x0, x1, z0, z1, upperY + 31, Mat.roof)
+    }
+
+    // MARK: Piscine, CLUB
+
+    private func buildPoolAndClub() {
+        let g = World.groundY
+        // Piscine x[64..84] z[72..80], petit bassin terrasse,
+        // piscine vide à l'est. Circulations ouest/centre/sud/est
+        // pavées dans buildEstateGround.
+        func basin(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
+                   water: Bool) {
+            fill(x0, x1, 24, 31, z0, z1, Mat.air)
+            fill(x0, x1, 23, 23, z0, z1, Mat.poolTile)
+            perimeterWalls(x0, x1, z0, z1, 24, 32, Mat.poolTile)
+            if water {
+                fill(x0 + 2, x1 - 2, 29, 31, z0 + 2, z1 - 2, Mat.water)
+            }
+            for i in 0..<4 {
+                fill(x0 + 2, x0 + 22, 24 + i * 2, 25 + i * 2,
+                     z0 + 2 + i * 5, z0 + 6 + i * 5, Mat.poolTile)
+            }
+        }
+        basin(640, 839, 720, 799, water: true)
+        basin(1080, 1199, 720, 799, water: false)
+        basin(860, 919, 640, 679, water: true)
+        // Transats, parasols, douche extérieure.
+        for i in 0..<4 {
+            fill(650 + i * 45, 668 + i * 45, g + 1, g + 4, 700, 715,
+                 Mat.white)
+            fill(658 + i * 45, 660 + i * 45, g + 1, g + 24, 706, 708,
+                 Mat.woodDark)
+            fill(646 + i * 45, 672 + i * 45, g + 25, g + 26, 696, 718,
+                 i % 2 == 0 ? Mat.red : Mat.white)
+        }
+        // CLUB / pool house x[88..104] z[72..80].
+        let x0 = 880, x1 = 1039, z0 = 720, z1 = 799
+        fill(x0, x1, g + 1, g + 1, z0, z1, Mat.woodDark)
+        wallX(z0, x0, x1, g + 2, g + 40, Mat.wallWhite,
+              openings: [(950, 961, g + 2, g + 23)])
+        glazeX(z0, 890, 940, g + 8, g + 32)
+        glazeX(z0, 970, 1030, g + 8, g + 32)
+        wallX(z1 - 1, x0, x1, g + 2, g + 40, Mat.wallWhite)
+        glazeX(z1 - 1, 890, 1030, g + 6, g + 34)
+        wallZ(x0, z0, z1, g + 2, g + 40, Mat.wallWhite,
+              openings: [(755, 763, g + 2, g + 23)])
+        wallZ(x1 - 1, z0, z1, g + 2, g + 40, Mat.wallWhite)
+        flatRoofEstate(x0, x1, z0, z1, g + 41, Mat.roof)
+        // Bar, piste, banquettes, scène.
+        table(900, 1000, 730, 745, g + 2, g + 14, Mat.woodDark)
+        fill(920, 1000, g + 2, g + 2, 755, 790, Mat.carpet)
+        sofaX(890, 950, 780, 795, g + 2, false, Mat.fabric)
+        fill(1000, 1030, g + 2, g + 8, 750, 795, Mat.wood)
+        sphere(960, g + 34, 760, 6, Mat.gold)
+        paintingZ(920, 970, g + 16, g + 32, z0 + 2, Mat.red)
+        alarmPanelZ(1010, g + 12, z1 - 3)
+    }
+
+    // MARK: Annexes
+
+    private func buildAnnexes() {
+        let g = World.groundY
+        // Maison d'amis x[8..22] z[84..94] + garage sud.
+        fill(80, 219, g + 1, g + 1, 840, 939, Mat.wood)
+        wallX(840, 80, 219, g + 2, g + 38, Mat.plaster,
+              openings: [(140, 148, g + 2, g + 23)])
+        glazeX(840, 90, 130, g + 10, g + 28)
+        glazeX(840, 160, 210, g + 10, g + 28)
+        wallX(938, 80, 219, g + 2, g + 38, Mat.plaster)
+        wallZ(80, 840, 939, g + 2, g + 38, Mat.plaster)
+        wallZ(218, 840, 939, g + 2, g + 38, Mat.plaster)
+        flatRoofEstate(80, 219, 840, 939, g + 39, Mat.roof)
+        bed(95, 860, g + 2, Mat.fabric)
+        table(160, 205, 870, 895, g + 2, g + 12, Mat.wood)
+        sofaX(90, 150, 910, 930, g + 2, false, Mat.fabric)
+        fill(80, 139, g + 1, g + 1, 940, 999, Mat.concrete)
+        wallX(998, 80, 139, g + 2, g + 34, Mat.brick,
+              openings: [(94, 125, g + 2, g + 27)])
+        wallZ(80, 940, 999, g + 2, g + 34, Mat.brick)
+        wallZ(138, 940, 999, g + 2, g + 34, Mat.brick)
+        flatRoofEstate(80, 139, 940, 999, g + 35, Mat.roof)
+        car(110, 970, g + 2, alongX: false, length: 47, width: 17,
+            color: Mat.emerald)
+        // Jardin d'hiver x[24..36] z[84..92], voiture exposée.
+        fill(240, 359, g + 1, g + 1, 840, 919, Mat.pavement)
+        wallX(840, 240, 359, g + 2, g + 42, Mat.glass,
+              openings: [(290, 298, g + 2, g + 23)])
+        wallX(918, 240, 359, g + 2, g + 42, Mat.glass)
+        wallZ(240, 840, 919, g + 2, g + 42, Mat.glass)
+        wallZ(358, 840, 919, g + 2, g + 42, Mat.glass)
+        fill(238, 361, g + 43, g + 44, 838, 921, Mat.glass)
+        car(300, 880, g + 2, alongX: true, length: 45, width: 18,
+            color: Mat.emerald)
+        plant(250, 850, g + 2)
+        plant(340, 900, g + 2)
+        // Tente de réception, kiosque.
+        for px in [440, 555] {
+            for pz in [840, 915] {
+                fill(px, px + 2, g + 1, g + 34, pz, pz + 2, Mat.white)
+            }
+        }
+        fill(435, 562, g + 35, g + 37, 835, 922, Mat.white)
+        table(470, 530, 865, 890, g + 1, g + 11, Mat.white)
+        paintingZ(480, 520, g + 14, g + 28, 838, Mat.yellow)
+        fill(580, 619, g + 1, g + 1, 880, 919, Mat.wood)
+        for px in [582, 614] {
+            for pz in [882, 914] {
+                fill(px, px + 2, g + 2, g + 30, pz, pz + 2, Mat.woodDark)
+            }
+        }
+        fill(576, 623, g + 31, g + 34, 876, 923, Mat.roof)
+        sphere(600, g + 16, 900, 5, Mat.gold)
+        // Hangar à bateaux x[104..116] z[88..100].
+        fill(1040, 1159, g + 1, g + 1, 880, 999, Mat.concrete)
+        wallX(880, 1040, 1159, g + 2, g + 46, Mat.wood,
+              openings: [(1090, 1098, g + 2, g + 23)])
+        wallX(998, 1040, 1159, g + 2, g + 46, Mat.wood,
+              openings: [(1070, 1130, g + 2, g + 34)])
+        wallZ(1040, 880, 999, g + 2, g + 46, Mat.wood)
+        wallZ(1158, 880, 999, g + 2, g + 46, Mat.wood)
+        flatRoofEstate(1040, 1159, 880, 999, g + 47, Mat.roof)
+        car(1100, 940, g + 2, alongX: false, length: 53, width: 21,
+            color: Mat.white, van: true)
+        crate(1060, g + 2, 900, 10)
+        tireStack(1130, 900, g + 2, 3)
+    }
+
+    // MARK: Plage, ponton, bateau de fuite
+
+    private func buildBeachAndBoat() {
+        let g = World.groundY
+        // Ponton bois x[92..96] z[100..116], pieux dans l'eau.
+        fill(920, 959, g + 2, g + 3, 1000, 1159, Mat.wood)
+        for pz in stride(from: 1010, to: 1160, by: 36) {
+            fill(922, 925, 20, g + 1, pz, pz + 3, Mat.woodDark)
+            fill(954, 957, 20, g + 1, pz, pz + 3, Mat.woodDark)
+        }
+        fill(920, 922, g + 4, g + 12, 1000, 1159, Mat.woodDark)
+        fill(957, 959, g + 4, g + 12, 1000, 1159, Mat.woodDark)
+        // Bateau de fuite amarré au bout du ponton.
+        fill(900, 979, g + 1, g + 6, 1120, 1199, Mat.white)
+        fill(906, 973, g + 7, g + 8, 1126, 1193, Mat.wood)
+        fill(920, 960, g + 9, g + 24, 1140, 1175, Mat.white)
+        glazeX(1140, 926, 954, g + 14, g + 22)
+        fill(936, 944, g + 25, g + 44, 1152, 1160, Mat.metal)
+        fill(900, 979, g + 5, g + 6, 1120, 1124, Mat.red)
+        // Rochers de bord de côte, parasols de plage.
+        sphere(180, g + 2, 1040, 12, Mat.stone)
+        sphere(1320, g + 2, 1060, 14, Mat.stone)
+        sphere(1400, g + 2, 1020, 9, Mat.stone)
+        for px in [300, 520, 1240] {
+            fill(px, px + 2, g + 1, g + 22, 1040, 1042, Mat.woodDark)
+            fill(px - 14, px + 16, g + 23, g + 24, 1028, 1054, Mat.white)
+        }
+    }
+
+    private func buildEstateVegetation() {
+        let g = World.groundY
+        for (tx, tz) in [(200, 700), (420, 760), (1180, 620),
+                         (1320, 760), (240, 300), (1240, 340),
+                         (420, 120), (760, 120), (1380, 180),
+                         (180, 620), (1240, 520), (1420, 620)] {
+            tree(tx, tz)
+        }
+        hedgeRow(620, 980, 700, 703)
+        hedgeRow(80, 260, 570, 573)
+        hedgeRow(1040, 1280, 260, 263)
+        for (lx, lz) in [(120, 370), (420, 370), (720, 370),
+                         (120, 450), (620, 690), (1060, 690),
+                         (300, 830), (900, 830)] {
+            lampPost(lx, lz, g + 1)
+        }
+        plant(630, 630, g + 1)
+        plant(950, 630, g + 1)
+        plant(890, 730, g + 2)
+    }
+}
+
+// MARK: Définitions des portes (ouvertures percées ci-dessus)
+
+func villaCotiereDoorDefinitions() -> [Door] {
+    func d(_ name: String, _ axis: DoorAxis, _ span0: Int,
+           _ wall0: Int, _ baseY: Int, _ style: DoorStyle,
+           height: Int = 22, width: Int = 9) -> Door {
+        Door(name: name, axis: axis, span0: span0,
+             span1: span0 + width - 1, wall0: wall0, wall1: wall0 + 1,
+             baseY: baseY, height: height, hingeAtStart: true,
+             swingSign: 1, style: style)
+    }
+    let g = World.groundY
+    return [
+        d("Poste de garde", .z, 355, 98, g + 2, .glass),
+        d("Garage pieton sud", .x, 440, 578, g + 2, .darkWood),
+        d("Garage secret", .z, 500, 338, g + 2, .wood),
+        d("Garage passerelle", .z, 520, 498, g + 34, .glass),
+        d("Hall entree nord", .x, 795, 440, g + 9, .darkWood,
+          height: 24, width: 12),
+        d("Hall bureau", .z, 485, 760, g + 9, .wood),
+        d("Hall salon", .z, 545, 760, g + 9, .glass),
+        d("Hall salle a manger", .z, 545, 840, g + 9, .glass),
+        d("Cuisine salle a manger", .x, 885, 520, g + 9, .wood),
+        d("Residence service est", .z, 485, 978, g + 9, .wood),
+        d("Salon terrasse", .x, 690, 618, g + 9, .glass, width: 12),
+        d("Salle a manger terrasse", .x, 900, 618, g + 9, .glass,
+          width: 12),
+        d("Sauna", .z, 460, 920, g + 9, .sauna),
+        d("Debarras propane", .z, 490, 920, g + 9, .wood),
+        d("Palier aile ado", .z, 470, 760, g + 40, .wood),
+        d("Palier galerie", .z, 550, 760, g + 40, .wood),
+        d("Palier chambre", .z, 470, 840, g + 40, .wood),
+        d("Palier suite", .z, 550, 840, g + 40, .darkWood),
+        d("Suite balcon", .x, 900, 618, g + 40, .glass, width: 12),
+        d("Sous-sol cave", .z, 500, 760, 6, .wood),
+        d("Sous-sol chambre forte", .z, 500, 840, 6, .darkWood),
+        d("Sous-sol cinema", .x, 790, 520, 6, .darkWood),
+        d("CLUB nord", .x, 950, 720, g + 2, .glass, width: 12),
+        d("CLUB ouest", .z, 755, 880, g + 2, .glass),
+        d("Maison amis", .x, 140, 840, g + 2, .wood),
+        d("Jardin hiver", .x, 290, 840, g + 2, .glass),
+        d("Hangar atelier", .x, 1200, 238, g + 2, .wood),
+        d("Hangar bateaux", .x, 1090, 880, g + 2, .wood),
+    ]
+}

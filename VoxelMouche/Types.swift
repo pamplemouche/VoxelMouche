@@ -220,6 +220,8 @@ struct Particle {
     /// Gonflement (m/s) : un nuage de poussière/fumée s'élargit en
     /// vieillissant pendant que son alpha retombe.
     var growth: Float = 0
+    /// Fumée : budget séparé plafonné (overdraw transparent).
+    var isSmoke: Bool = false
 }
 
 /// Boîte rendue par le pipeline instancié (butin, caméras, charges,

@@ -272,12 +272,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
     private var devLabel: UILabel!
     private var devWorstFrame: Float = 0
+    private var lastBrickCapRefusals = 0
     private var devFrameWindow: [Float] = []
     private var devLabelTimer = 0
     private var devButtons: [UIButton] = []
 
     // Joueur
-    private var playerPos = SIMD3<Float>(22.2, 0.5, 29.9)   // pieds, mètres
+    private var playerPos = SIMD3<Float>(8.0, World.groundMeters, 41.0)   // pieds, mètres
     private var playerVel = SIMD3<Float>(0, 0, 0)
     private var yaw: Float = 0
     private var pitch: Float = 0
@@ -1356,7 +1357,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         hud(hotbarStack)
         NSLayoutConstraint.activate([
             hotbarStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -4),
+            hotbarStack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
             hotbarStack.heightAnchor.constraint(equalToConstant: 54 * hudScale)
         ])
     }
@@ -1846,6 +1847,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func updateDevLabel(dt: Float) {
+        if world.brickCapRefusals > lastBrickCapRefusals {
+            lastBrickCapRefusals = world.brickCapRefusals
+            toast("Limite de briques atteinte : destruction bloquée proprement")
+        }
         guard devFPSEnabled, let devLabel = devLabel else { return }
         devLabel.isHidden = false
         let fps = dt > 0 ? 1 / dt : 0
@@ -1863,13 +1868,19 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             + " drawable %.0fx%.0f  particules %d/%d\n"
             + " gravats %d  charges %d  roquettes %d\n"
             + " pos %.1f, %.1f, %.1f  lumière %.2f\n"
-            + " mémoire monde ~104 Mo (grille fixe)",
+            + " briques %d/%d sentinelles %d refus %d\n"
+            + " mémoire monde %.1f Mo (creux)",
             fps, fpsAvg, dt * 1000, devWorstFrame * 1000, gpuMs,
             tier, forced, viewDist, renderScale,
             drawable.width, drawable.height,
             particles.count, particleCap,
             rubbleChunks.count, charges.count, rockets.count,
-            playerPos.x, playerPos.y, playerPos.z, daylight))
+            playerPos.x, playerPos.y, playerPos.z, daylight,
+            world.allocatedBrickCount, World.maxAllocatedBricks,
+            world.sentinelBrickCount, world.brickCapRefusals,
+            Float(world.worldMemoryBytes(
+                atlasCapacityBricks: renderer?.atlasCapacityBricks ?? 0))
+                / 1_048_576))
     }
 
     @objc private func resumeTapped() {
@@ -1924,6 +1935,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             return
         }
         if world.decodeSave(data) {
+            if world.loadedLegacySave {
+                let o = world.legacyOffsetVoxels
+                world.loot = []; world.cameras = []
+                world.propaneTanks = []
+                world.setSpawn(SIMD3(Float(o.0 + 80) * World.voxelSize,
+                                     World.groundMeters,
+                                     Float(o.2 + 80) * World.voxelSize))
+                world.setEscapeCenter(world.spawn)
+                playerPos = world.spawn
+            }
             charges.removeAll(); rockets.removeAll(); particles.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
             sound.play("success", volume: 0.6)
             toast("Emplacement \(sender.tag) chargé")
@@ -2218,7 +2239,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         case .menu, .missions, .help, .mapList:
             menuOrbit += dt * 0.07
             elapsed += dt
-            updateMotes(dt: dt, center: SIMD3(24, 1.2, 17))
+            updateMotes(dt: dt, center: playerPos)
             updateParticles(dt: dt)
             updateRubble(dt: dt)
             sound.updateAmbience(dt: dt, daylight: daylight, interior: 0,
@@ -2512,7 +2533,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             playerPos.x = clampf(playerPos.x, 0.4, Float(World.width) * World.voxelSize - 0.4)
             playerPos.z = clampf(playerPos.z, 0.4, Float(World.depth) * World.voxelSize - 0.4)
         }
-        if playerPos.y < 0.5 { playerPos.y = 0.5; playerVel.y = 0; onGround = true }
+        if playerPos.y < 0.6 { playerPos.y = 0.6; playerVel.y = 0; onGround = true }
 
         let hSpeed = sqrt(playerVel.x * playerVel.x + playerVel.z * playerVel.z)
         if onGround && hSpeed > 0.5 {
@@ -2872,7 +2893,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 vel: hit.normal * 0.25 + SIMD3(0, 0.55, 0),
                 life: life, maxLife: life, size: 0.09,
                 color: SIMD4(grey, grey, grey * 1.05, 0.22),
-                gravity: -0.5, drag: 0.7, growth: 0.22))
+                gravity: -0.5, drag: 0.7, growth: 0.22, isSmoke: true))
         }
         // Destruction à cadence fixe (20 Hz) plutôt qu'à chaque frame :
         // même sensation, coût CPU borné sur A13/A15.
@@ -2954,7 +2975,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                            Float.random(in: -1...1)),
                 life: Float.random(in: 1.4...2.6), maxLife: 2.6,
                 size: Float.random(in: 0.3...0.55),
-                color: SIMD4(0.25, 0.25, 0.27, 0.55), gravity: -1.2))
+                color: SIMD4(0.25, 0.25, 0.27, 0.55), gravity: -1.2, isSmoke: true))
         }
         // Colonne de fumée qui monte et gonfle, braises projetées,
         // anneau de poussière qui court au sol : l'explosion laisse
@@ -2973,7 +2994,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 life: life, maxLife: life,
                 size: Float.random(in: 0.4...0.7),
                 color: SIMD4(smokeGrey, smokeGrey, smokeGrey * 1.05, 0.24),
-                gravity: -0.5, drag: 0.8, growth: 0.45))
+                gravity: -0.5, drag: 0.8, growth: 0.45, isSmoke: true))
         }
         for _ in 0..<(Int(24 * scale) + 8) {
             let v = SIMD3<Float>(Float.random(in: -1...1),
@@ -3164,7 +3185,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             guard particles.count < particleCap else { continue }
             // Fumée : monte, gonfle, dérive au vent, vie longue.
             // Émission dimensionnée par le palier qualité.
-            if Float.random(in: 0...1) < 0.012 + 0.05 * scale {
+            if smokeAliveCount < 1200
+                && Float.random(in: 0...1) < 0.012 + 0.05 * scale {
                 let life = Float.random(in: 2.4...4.2)
                 particles.append(Particle(
                     pos: pos + SIMD3(Float.random(in: -0.12...0.12), 0.18,
@@ -3176,7 +3198,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     size: Float.random(in: 0.22...0.38),
                     color: SIMD4(smokeGrey, smokeGrey * 1.02,
                                  smokeGrey * 1.08, 0.20),
-                    gravity: -0.55, drag: 0.55, growth: 0.30))
+                    gravity: -0.55, drag: 0.55, growth: 0.30, isSmoke: true))
             }
             // Braises : points orange qui montent puis retombent.
             if Float.random(in: 0...1) < 0.07 * scale {
@@ -3223,6 +3245,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// renderer (4096/6144/8192) : la matière suit la même
     /// adaptation que la distance de vue.
     private var particleCap: Int { renderer?.particleCap ?? 6144 }
+    /// Budget fumée séparé : 1 200 vivantes maximum, toutes
+    /// sources confondues (feu, explosions, chalumeau).
+    private var smokeAliveCount: Int {
+        particles.reduce(0) { $0 + ($1.isSmoke ? 1 : 0) }
+    }
     private var particleEmissionScale: Float {
         Float(particleCap) / 8192
     }
@@ -3297,6 +3324,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func trimParticles() {
         if particles.count > particleCap {
             particles.removeFirst(particles.count - particleCap)
+        }
+        var smoke = smokeAliveCount
+        if smoke > 1200 {
+            particles.removeAll { particle in
+                if particle.isSmoke && smoke > 1200 {
+                    smoke -= 1
+                    return true
+                }
+                return false
+            }
         }
     }
 
@@ -3377,7 +3414,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let hittingGround = chunk.vel.y <= 0
                 && Mat.isSolid(world.materialAt(feet))
             let timedOut = chunk.age > 7
-            let outOfWorld = chunk.pos.y < 0.45
+            let outOfWorld = chunk.pos.y < 0.55
                 || chunk.pos.x < 0.2
                 || chunk.pos.x > Float(World.width) * World.voxelSize - 0.2
                 || chunk.pos.z < 0.2
@@ -3513,7 +3550,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         hintTimer = max(0, hintTimer - dt)
         let dx = playerPos.x - world.escapeCenter.x
         let dz = playerPos.z - world.escapeCenter.z
-        if dx * dx + dz * dz < 2.3 * 2.3 {
+        if dx * dx + dz * dz < 2.3 * 2.3
+            && abs(playerPos.y - world.escapeCenter.y) < 2.5 {
             if alarmTriggered && lootTaken >= def.requiredLoot {
                 victory()
             } else if hintTimer <= 0 {
@@ -3612,7 +3650,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             // Orbite menu : domaine, ou emprise de la map joueur si
             // on revient de l'édition vers la liste.
             let bounds = currentMapMeta?.bounds
-            let center = bounds?.centerMeters ?? SIMD3<Float>(24, 2.4, 17)
+            let center = bounds?.centerMeters ?? SIMD3<Float>(80, 5.4, 64)
             let radius: Float = bounds == nil ? 34
                 : max(bounds!.widthMeters, bounds!.depthMeters) * 0.75
             cameraPos = SIMD3(center.x + sin(menuOrbit) * radius,
@@ -4124,17 +4162,23 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             // de serrage. Tête massive : corps acier, faces
             // d'impact claires en retrait, plaque de dessus, bande
             // orange et boulons sur la face caméra.
+            // Manche droit : longues pièces alignées sur un seul
+            // axe pommeau -> tête (pitch commun), anneaux de grip
+            // perpendiculaires, silhouette droite sans crénelage.
+            let handlePitch: Float = 0.633
             return [
-                part(0, -0.20, -0.04, 0.10, 0.04, 0.10, accent),
-                part(0, -0.165, 0.0, 0.065, 0.09, 0.11, grip),
-                part(0, -0.12, 0.08, 0.065, 0.09, 0.11, grip),
-                part(0, -0.142, 0.04, 0.075, 0.025, 0.12, accent),
-                part(0, -0.075, 0.16, 0.06, 0.09, 0.11, grip),
-                part(0, -0.052, 0.20, 0.07, 0.025, 0.12, accent),
-                part(0, -0.03, 0.23, 0.055, 0.09, 0.11, darkSteel),
-                part(0, 0.015, 0.29, 0.055, 0.09, 0.11, darkSteel),
-                part(0, 0.045, 0.33, 0.085, 0.05, 0.06, accent),
-                part(0, 0.06, 0.36, 0.09, 0.08, 0.12, darkSteel),
+                part(0, -0.20, -0.04, 0.10, 0.04, 0.10, accent,
+                     extraPitch: handlePitch),
+                part(0, -0.105, 0.085, 0.065, 0.07, 0.30, grip,
+                     extraPitch: handlePitch),
+                part(0, -0.142, 0.04, 0.075, 0.08, 0.025, accent,
+                     extraPitch: handlePitch),
+                part(0, -0.052, 0.20, 0.075, 0.08, 0.025, accent,
+                     extraPitch: handlePitch),
+                part(0, 0.035, 0.30, 0.055, 0.07, 0.24, darkSteel,
+                     extraPitch: handlePitch),
+                part(0, 0.085, 0.365, 0.085, 0.06, 0.06, accent,
+                     extraPitch: handlePitch),
                 part(0, 0.13, 0.41, 0.26, 0.18, 0.18, steel),
                 part(-0.125, 0.13, 0.41, 0.03, 0.16, 0.16, darkSteel),
                 part(0.125, 0.13, 0.41, 0.03, 0.16, 0.16, darkSteel),
@@ -4505,8 +4549,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             name: uniqueMapName(base: "Ma map"),
             createdAt: now, modifiedAt: now, source: source,
             bounds: source == "vide" ? .emptyPlot : .full,
-            spawn: Vec3Data(SIMD3(0, 0.5, 0)), spawnYaw: 0,
-            escape: Vec3Data(SIMD3(0, 0.5, 0)),
+            spawn: Vec3Data(SIMD3(0, World.groundMeters, 0)), spawnYaw: 0,
+            escape: Vec3Data(SIMD3(0, World.groundMeters, 0)),
             requiredLoot: source == "vide" ? 1 : 3,
             timeLimit: 90, daylight: 1,
             loot: [], cameras: [], panels: [])
@@ -4675,9 +4719,45 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func decodeMapData(_ data: Data) -> Bool {
         guard let decoded = MapStore.decode(data) else { return false }
         guard world.decodeSave(decoded.gridData) else { return false }
-        currentMapMeta = decoded.meta
-        applyMetaToWorld(decoded.meta)
-        daylight = decoded.meta.daylight
+        var meta = decoded.meta
+        if world.loadedLegacySave {
+            let o = world.legacyOffsetVoxels
+            let om = SIMD3<Float>(Float(o.0), Float(o.1), Float(o.2))
+                * World.voxelSize
+            meta.bounds = MapBounds(minX: meta.bounds.minX + o.0,
+                                    minZ: meta.bounds.minZ + o.2,
+                                    maxX: meta.bounds.maxX + o.0,
+                                    maxZ: meta.bounds.maxZ + o.2)
+            meta.spawn = Vec3Data(meta.spawn.simd + om)
+            meta.escape = Vec3Data(meta.escape.simd + om)
+            meta.loot = meta.loot.map {
+                LootData(pos: Vec3Data($0.pos.simd + om),
+                         name: $0.name, value: $0.value)
+            }
+            meta.cameras = meta.cameras.map {
+                CameraData(pos: Vec3Data($0.pos.simd + om),
+                           baseYaw: $0.baseYaw, phase: $0.phase)
+            }
+            meta.panels = meta.panels.map {
+                PanelData(pos: Vec3Data($0.pos.simd + om), yaw: $0.yaw)
+            }
+            meta.doors = (meta.doors ?? []).map { door in
+                var door = door
+                if door.axis == DoorAxis.x.rawValue {
+                    door.span0 += o.0; door.span1 += o.0
+                    door.wall0 += o.2; door.wall1 += o.2
+                } else {
+                    door.span0 += o.2; door.span1 += o.2
+                    door.wall0 += o.0; door.wall1 += o.0
+                }
+                door.baseY += o.1
+                return door
+            }
+            meta.source = "vide"
+        }
+        currentMapMeta = meta
+        applyMetaToWorld(meta)
+        daylight = meta.daylight
         editorDirty = false
         return true
     }
@@ -5390,7 +5470,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     Float(bounds.minZ) * World.voxelSize - 6,
                     Float(bounds.maxZ + 1) * World.voxelSize + 6)
             }
-            editorCamPos.y = clampf(editorCamPos.y, 0.6, 12.4)
+            editorCamPos.y = clampf(editorCamPos.y, 0.6, 18.6)
             if editorActionHeld && editorTool != .objects {
                 editorBrushCooldown -= dt
                 if editorBrushCooldown <= 0 {
@@ -5757,7 +5837,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 baseY = max(baseY ?? candidate, candidate)
             }
         }
-        let resolvedBaseY = baseY ?? max(5, hit.voxel.1 - 10)
+        let resolvedBaseY = baseY ?? max(World.groundY + 1, hit.voxel.1 - 10)
         let snapshot = currentObjectSnapshot()
         let name = "Porte placée \(customCount + 1)"
         guard let result = world.addEditorDoor(
@@ -6154,7 +6234,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             var gx = b.minX
             while gx <= b.maxX {
                 boxes.append(BoxInstance(
-                    center: SIMD3(Float(gx) * World.voxelSize, 0.53,
+                    center: SIMD3(Float(gx) * World.voxelSize, World.groundMeters + 0.03,
                                   b.centerMeters.z),
                     size: SIMD3(0.05, 0.06, b.depthMeters),
                     yaw: 0, pitch: 0, color: lineColor, emissive: 0.1))
@@ -6163,7 +6243,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             var gz = b.minZ
             while gz <= b.maxZ {
                 boxes.append(BoxInstance(
-                    center: SIMD3(b.centerMeters.x, 0.53,
+                    center: SIMD3(b.centerMeters.x, World.groundMeters + 0.03,
                                   Float(gz) * World.voxelSize),
                     size: SIMD3(b.widthMeters, 0.06, 0.05),
                     yaw: 0, pitch: 0, color: lineColor, emissive: 0.1))
