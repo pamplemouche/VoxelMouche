@@ -53,7 +53,7 @@ final class World {
     /// remplace la surface dans le rectangle local x/z si non nul.
     /// C'est ce qui rend sol, routes, pelouse et plage gratuits en
     /// RAM jusqu'à la première destruction/écriture dans la brique.
-    struct BrickRecipe: Equatable {
+    struct BrickRecipe: Equatable, Hashable {
         var kind: UInt8 = 0
         var fillMat: UInt8 = Mat.air
         var surfaceMat: UInt8 = Mat.air
@@ -219,6 +219,33 @@ final class World {
     func voxelAtIndex(_ i: Int) -> UInt8 {
         let c = coords(ofIndex: i)
         return voxel(c.0, c.1, c.2)
+    }
+
+    /// Coordonnées voxel d'un point en mètres (plancher, cohérent
+    /// avec les coordonnées négatives hors domaine).
+    func voxelCoord(_ p: SIMD3<Float>) -> (Int, Int, Int) {
+        (Int(floor(p.x / World.voxelSize)),
+         Int(floor(p.y / World.voxelSize)),
+         Int(floor(p.z / World.voxelSize)))
+    }
+
+    /// Matériau au point en mètres, via le stockage creux
+    /// (brique vide = air, sentinelle = recette, allouée = atlas).
+    func materialAt(_ p: SIMD3<Float>) -> UInt8 {
+        let c = voxelCoord(p)
+        return voxel(c.0, c.1, c.2)
+    }
+
+    /// Vrai si le point en mètres est dans un voxel solide.
+    func isSolidAt(_ p: SIMD3<Float>) -> Bool {
+        Mat.isSolid(materialAt(p))
+    }
+
+    /// Accès voxel par coordonnées, lecture creuse et écriture
+    /// via setVoxel (matérialisation sentinelle incluse).
+    subscript(x: Int, y: Int, z: Int) -> UInt8 {
+        get { voxel(x, y, z) }
+        set { setVoxel(x, y, z, newValue) }
     }
 
     /// Contenu complet d'une brique allouée (upload atlas).

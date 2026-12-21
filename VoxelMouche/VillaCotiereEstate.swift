@@ -177,8 +177,8 @@ extension World {
         buildBeachAndBoat()
         buildEstateVegetation()
         buildDoors(placeLeaves: true)
-        spawn = SIMD3(8.0, World.groundMeters, 41.0)
-        escapeCenter = SIMD3(94.0, 4.3, 114.0)
+        setSpawn(SIMD3(8.0, World.groundMeters, 41.0))
+        setEscapeCenter(SIMD3(94.0, 4.3, 114.0))
         propaneTanks = [
             SIMD3(94.6, 4.7, 49.4),
             SIMD3(95.6, 4.7, 49.4),
