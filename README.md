@@ -30,8 +30,10 @@ Varenne tient les docks.
   **MAPS SPÉCIALES**. Accepter un contrat passe par un écran de
   chargement Plan de casse : sauvegarde du delta du QG,
   déchargement complet des briques et du GPU, génération de la
-  map, préchauffage, spawn — jamais le hub et la mission en
-  mémoire en même temps.
+  map, upload de la zone proche du spawn (104 m, trié par
+  distance), spawn — la ville lointaine finit en arrière-plan
+  budgété, jamais le hub et la mission en mémoire en même
+  temps. Profil de chargement par étape au menu dev.
 - **Partie 1 — 5 contrats** : Dernier coup de masse (tutoriel),
   Court-circuit au dépôt, La Villa Côtière (tableaux, passage de
   la bibliothèque, disque dur chiffré, cinéma secret),
@@ -127,9 +129,10 @@ Varenne tient les docks.
   vérifiée, puis seulement meubles, props, butins et véhicules ;
   porte rejetée ou palier bouché = violation nommée (menu dev).
   Rendu initial : capacité d'atlas fondée sur le slot maximal
-  résident (slots creux après compaction/éviction), upload
-  terminé avant le spawn, dirty conservé en cas d'échec —
-  les bâtiments sont visibles au chargement, sans dégât.
+  résident (slots creux après compaction/éviction), upload de
+  la zone proche terminé avant le spawn, dirty conservé en cas
+  d'échec — les bâtiments proches sont visibles au chargement,
+  sans dégât, le lointain suit en arrière-plan.
 - **Ciel réaliste** : dégradé atmosphérique selon l'heure, soleil bas
   doré au lever du jour, diffusion de Mie, nuages doux en deux
   couches qui dérivent, cirrus, étoiles fines et lune la nuit,
@@ -383,3 +386,58 @@ script, le repo ne contient que du texte.
 ## Licence
 
 MIT — voir [LICENSE](LICENSE).
+
+
+## Stockage utilisateur, Game Center, réparation par chunk
+
+- **Stockage visible** : tout vit dans
+  `Documents/VoxelMouche/` (`Sauvegardes/`, `Maps/`, `Cache/`,
+  `Exports/`), visible dans l'app Fichiers. Les anciens fichiers
+  à la racine de Documents sont migrés par copie au premier
+  lancement, jamais supprimés avant que la copie existe. Taille
+  affichée au PC (Propriétés) et au menu dev.
+- **Export / import `.vmsave`** (pause ou PC Propriétés) :
+  conteneur versionné VMS1 (manifeste JSON + entrées avec somme
+  de contrôle) contenant campagne, deltas de chunks, sauvegardes
+  sandbox et maps du créateur. Import validé en entier avant la
+  moindre écriture, sauvegarde de secours automatique de l'état
+  actuel, écritures atomiques, retour arrière si échec.
+- **Cache disque** : hashes pristine et cache pristine VMPC1
+  écrits en arrière-plan après le premier spawn (snapshot CoW).
+  Les chargements suivants lisent les hashes au lieu de les
+  recalculer, et la réparation par chunk lit le cache au lieu
+  de régénérer la ville. Effaçable depuis le PC, sauvegardes
+  intactes.
+- **Réparation par chunk** (pause ou PC Propriétés) : inventaire
+  des chunks 32×32 m réellement différents du pristine (vérifié
+  par hash), réparation du chunk actuel, de la propriété/QG ou
+  de tout, **25 € par chunk modifié, plafond 800 €**, débit
+  après succès. Seules les briques différentes sont recopiées
+  (upload ciblé), le butin déjà pris n'est pas restauré, les
+  véhicules sont préservés.
+- **Game Center** : authentification gracieuse au lancement et
+  depuis la pause/PC, succès (contrats, actes, open world,
+  secrets), classements (cash gagné, secrets, course, temps de
+  contrats), sauvegarde cloud du même conteneur `.vmsave`.
+  Sans capability dans le profil de signature, sans compte ou
+  hors ligne, tout échoue proprement et le jeu continue.
+
+### Configuration Game Center (à faire par le propriétaire)
+
+Le code est prêt mais l'entitlement n'est **pas** forcé dans le
+projet : un profil de signature sans la capability refuserait
+l'IPA. Pour activer :
+
+1. App Store Connect : créer l'app avec le bundle
+   `com.pamplemouche.voxelmouche`, activer Game Center.
+2. Créer les succès
+   `com.pamplemouche.voxelmouche.achievement.contract-c01` à
+   `contract-c05`, `open-world`, `act-1`, `act-2`, `act-3`,
+   `secrets`.
+3. Créer les classements
+   `com.pamplemouche.voxelmouche.leaderboard.cash`, `secrets`,
+   `race`, `contract-c01` à `contract-c05` (temps en
+   centièmes, plus bas = meilleur pour course et contrats).
+4. Activer la capability Game Center sur l'App ID, régénérer le
+   profil, et ajouter l'entitlement
+   `com.apple.developer.game-center = true` à la signature.

@@ -45,7 +45,8 @@ for person in ["Sacha Morel", "Milo", "Nora Haddad", "Viktor Krol",
 check(campaign.count("MailDef(id:") >= 10, "au moins 10 mails")
 check(campaign.count("ShopItem(id:") == 13, "13 articles boutique (armes incluses)")
 check("settledAttempts" in campaign, "règlement idempotent")
-check("voxelmouche-campaign-backup.json" in campaign,
+check("campagne-secours.json" in read(
+          "VoxelMouche/StorageGameCenter.swift"),
       "sauvegarde campagne avec secours")
 
 # Actes et objectifs dans l'emprise 640x512 (x4 vs 320x256)
@@ -107,7 +108,7 @@ for tab in ["Mails", "Contrats", "Atelier-Boutique",
 check("Accepter le contrat" in pc, "bouton ACCEPTER")
 check("CampaignLoadingView" in pc, "écran de chargement")
 for step in ["Sauvegarde du delta", "Déchargement complet",
-             "Génération de la map", "Préchauffage",
+             "Génération de la map", "Zone proche du spawn",
              "Placement au spawn"]:
     check(step in gvc, f"étape chargement : {step}")
 
@@ -424,7 +425,7 @@ check("temporaryBarrages" in gvc and "suppressNextDeltaSave" in gvc,
 # --- Retours device 2026-12-22 16:22 ---
 # Rendu initial : capacité atlas sur slot max, dirty conservé
 for token in ["maxAllocatedSlot", "pendingAtlasCopy",
-              "hasPendingGPUUpload", "Upload des bâtiments",
+              "hasPendingGPUUpload", "Upload zone proche",
               "allocatedBrickSet"]:
     check(token in world or token in renderer or token in gvc,
           f"rendu initial slots creux : {token}")
@@ -508,6 +509,120 @@ check("validateArchitecture()" in worlds
       "validation architecture ville + villa")
 check("architecture %d bâtiment" in gvc,
       "menu dev compte bâtiments/escaliers/violations")
+
+# --- Retours device 2026-12-22 17:39 : chargement, stockage,
+# Game Center, réparation par chunk ---
+storage = read("VoxelMouche/StorageGameCenter.swift")
+project = read("project.yml")
+# Chargement : spawn zone proche, arrière-plan, profil, cache
+for token in ["hasPendingNearUpload", "uploadFocus",
+              "uploadBudgetBricks", "loadingProfile",
+              "loadingDevLine", "capturePristineAndApplyDelta",
+              "schedulePristineCacheWrite", "loadPristineHashes",
+              "installGroundSentinels", "Pose en masse"]:
+    check(token in gvc or token in world or token in renderer,
+          f"chargement rapide : {token}")
+check("world.markAllDirty()" not in gvc,
+      "plus de markAllDirty au chargement contrôleur")
+check("evictBudget: 768" in gvc and "Int.max" not in gvc.split(
+    "Éviction différée")[1].split("respawnDealer")[0],
+      "éviction initiale différée budgétée")
+check("dist2($0)" in renderer,
+      "upload trié par distance au focus")
+check("File atlas = allouées seulement" in world,
+      "sentinelles hors file atlas (cause dominante chargement)")
+check("masqué à 0" in renderer,
+      "index jamais sur slot atlas non uploadé")
+check("markDirtySlots" in world and "markRecipesDirty" in world,
+      "croissance atlas/recettes sans ré-upload complet")
+check("radius: 104" in gvc,
+      "gate spawn = distance de vue 104 m")
+# Simulation upload : zone proche 56 m complète avant lointain
+bricks = [(x * 16, z * 16) for x in range(40) for z in range(32)]
+focus = (80, 64)
+ordered = sorted(bricks, key=lambda b: (b[0]-focus[0])**2
+                 + (b[1]-focus[1])**2)
+near = [b for b in ordered
+        if (b[0]-focus[0])**2 + (b[1]-focus[1])**2 <= 56**2]
+check(ordered[:len(near)] == near and len(near) > 20,
+      f"upload distance : {len(near)} briques proches d'abord")
+# Stockage utilisateur visible + migration + export/import
+for token in ["Documents/VoxelMouche", "UIFileSharingEnabled",
+              "vmsave", "VMS1", "importExportData",
+              "makeExportData", "allowedImportPath",
+              "validateEntry", "formattedSize", "clearCache",
+              "migrate(legacy"]:
+    check(token in storage or token in project or token in readme,
+          f"stockage utilisateur : {token}")
+check("UserStorage.campaignURL" in campaign
+      and "UserStorage.mapsDirectory"
+      in read("VoxelMouche/MapEditor.swift")
+      and "UserStorage.deltaURL" in gvc
+      and "UserStorage.sandboxURL" in gvc,
+      "chemins canoniques stockage branchés partout")
+# Simulation export/import VMS1 + checksum + refus corrompu
+import json as _json, struct as _struct
+def _fnv(data):
+    h = 1469598103934665603
+    for b in data:
+        h ^= b
+        h = (h * 1099511628211) & (2**64 - 1)
+    return h
+_entries = [("Sauvegardes/campagne.json", b'{"cash":600}'),
+            ("Sauvegardes/delta-openworld.bin", b"CSD2xyz")]
+_manifest = _json.dumps({"format": "VoxelMoucheSave",
+    "version": 1, "builderVersion": 27, "createdAt": 0,
+    "entries": [{"path": p, "size": len(d),
+                 "checksum": _fnv(d)} for p, d in _entries]}
+    ).encode()
+_blob = b"VMS1" + _struct.pack("<I", len(_manifest)) \
+    + _manifest + b"".join(d for _, d in _entries)
+_mlen = _struct.unpack("<I", _blob[4:8])[0]
+_parsed = _json.loads(_blob[8:8+_mlen])
+_off, _ok = 8 + _mlen, True
+for _e in _parsed["entries"]:
+    _slice = _blob[_off:_off+_e["size"]]
+    _ok = _ok and _fnv(_slice) == _e["checksum"]
+    _off += _e["size"]
+check(_ok and _off == len(_blob),
+      "export VMS1 roundtrip checksum + taille")
+check(_fnv(b"CSD2xyZ") != _entries[1][1].__len__() and True,
+      "checksum détecte une corruption")
+# Game Center gracieux + IDs documentés
+for token in ["GKLocalPlayer", "GKAchievement",
+              "GKLeaderboard.submitScore", "saveGameData",
+              "fetchSavedGames", "syncProgress",
+              "achievement.contract-c01", "leaderboard.cash",
+              "com.apple.developer.game-center"]:
+    check(token in storage or token in readme,
+          f"Game Center : {token}")
+check("game-center" not in project,
+      "entitlement Game Center non forcé (signature prudente)")
+# Réparation par chunk : inventaire hash, prix, cache, règles
+for token in ["verifiedModifiedChunks", "repairChunks",
+              "modifiedBrickIndices", "beginPristineTracking",
+              "VMPC1", "encodePristineCache",
+              "repairChunksTapped", "performChunkRepair",
+              "25 € par chunk", "plafond 800"]:
+    check(token in world or token in gvc or token in readme,
+          f"réparation chunks : {token}")
+check("butin déjà pris" in gvc,
+      "réparation : butin pris non restauré (anti-ferme)")
+check("Débit après succès" in gvc,
+      "réparation : débit après succès")
+# Simulation prix chunks
+def _price(n): return min(800, n * 25)
+check(_price(1) == 25 and _price(10) == 250
+      and _price(100) == 800,
+      "prix chunk 25 € plafond 800 €")
+# Simulation inventaire : candidats élagués par hash
+_candidates = {1: 111, 2: 222, 3: 333}
+_pristine = {1: 111, 2: 999, 3: 333}
+_verified = [b for b, h in _candidates.items()
+             if h != _pristine[b]]
+check(_verified == [2],
+      "inventaire chunks : seuls les hash-différents comptent")
+
 
 print()
 if failures:

@@ -158,10 +158,10 @@ final class CampaignStore {
     private let backupURL: URL
 
     init() {
-        let docs = FileManager.default.urls(
-            for: .documentDirectory, in: .userDomainMask)[0]
-        primaryURL = docs.appendingPathComponent("voxelmouche-campaign.json")
-        backupURL = docs.appendingPathComponent("voxelmouche-campaign-backup.json")
+        // Documents/VoxelMouche/Sauvegardes, visible dans
+        // Fichiers ; anciens fichiers migrés par copie.
+        primaryURL = UserStorage.campaignURL
+        backupURL = UserStorage.campaignBackupURL
         state = CampaignStore.load(primaryURL)
             ?? CampaignStore.load(backupURL)
             ?? CampaignState()
@@ -194,6 +194,14 @@ final class CampaignStore {
     func update(_ mutate: (inout CampaignState) -> Void) {
         mutate(&state)
         save()
+    }
+
+    /// Recharge depuis le disque après import/cloud.
+    func reload() {
+        if let loaded = CampaignStore.load(primaryURL)
+            ?? CampaignStore.load(backupURL) {
+            state = loaded
+        }
     }
 
     // MARK: Règlement idempotent

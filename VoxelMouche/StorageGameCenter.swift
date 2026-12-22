@@ -1,0 +1,510 @@
+import Foundation
+import GameKit
+import UIKit
+
+// MARK: - Stockage utilisateur visible (Documents/VoxelMouche)
+//
+// Sauvegardes, deltas de chunks, maps du créateur et caches vivent
+// dans Documents/VoxelMouche, visible dans Fichiers (partage de
+// documents activé dans l'Info.plist). Les anciens fichiers à la
+// racine de Documents sont migrés par copie, jamais supprimés
+// avant que la copie canonique existe.
+
+enum UserStorage {
+    static let builderVersion = 27
+
+    static var documents: URL {
+        FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    static var root: URL {
+        documents.appendingPathComponent("VoxelMouche",
+                                         isDirectory: true)
+    }
+    static var saves: URL {
+        root.appendingPathComponent("Sauvegardes", isDirectory: true)
+    }
+    static var cache: URL {
+        root.appendingPathComponent("Cache", isDirectory: true)
+    }
+    static var exports: URL {
+        root.appendingPathComponent("Exports", isDirectory: true)
+    }
+    static var maps: URL {
+        root.appendingPathComponent("Maps", isDirectory: true)
+    }
+
+    static func ensureDirectories() {
+        for dir in [root, saves, cache, exports, maps] {
+            try? FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true)
+        }
+    }
+
+    /// Copie migratoire : si le fichier canonique n'existe pas et
+    /// que l'ancien existe, on copie. L'ancien reste en place
+    /// (filet de sécurité), le nouveau devient la référence.
+    @discardableResult
+    static func migrate(legacy: URL, to canonical: URL) -> URL {
+        ensureDirectories()
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: canonical.path),
+           fm.fileExists(atPath: legacy.path) {
+            try? fm.copyItem(at: legacy, to: canonical)
+        }
+        return canonical
+    }
+
+    static var campaignURL: URL {
+        migrate(
+            legacy: documents.appendingPathComponent(
+                "voxelmouche-campaign.json"),
+            to: saves.appendingPathComponent("campagne.json"))
+    }
+    static var campaignBackupURL: URL {
+        migrate(
+            legacy: documents.appendingPathComponent(
+                "voxelmouche-campaign-backup.json"),
+            to: saves.appendingPathComponent(
+                "campagne-secours.json"))
+    }
+    static func deltaURL(kind: String) -> URL {
+        let safe = kind.filter {
+            $0.isLetter || $0.isNumber || $0 == "-"
+        }
+        return migrate(
+            legacy: documents.appendingPathComponent(
+                "voxelmouche-\(safe)-delta.bin"),
+            to: saves.appendingPathComponent(
+                "delta-\(safe).bin"))
+    }
+    static func sandboxURL(slot: Int) -> URL {
+        migrate(
+            legacy: documents.appendingPathComponent(
+                "voxelmouche-sandbox-\(slot).bin"),
+            to: saves.appendingPathComponent(
+                "sandbox-\(slot).bin"))
+    }
+    static var mapsDirectory: URL {
+        ensureDirectories()
+        let legacy = documents.appendingPathComponent(
+            "Maps", isDirectory: true)
+        let fm = FileManager.default
+        if let names = try? fm.contentsOfDirectory(
+            atPath: legacy.path) {
+            for name in names where name.hasSuffix(".vmm") {
+                _ = migrate(
+                    legacy: legacy.appendingPathComponent(name),
+                    to: maps.appendingPathComponent(name))
+            }
+        }
+        return maps
+    }
+
+    static func pristineCacheURL(kind: String,
+                                 trophies: [String]) -> URL {
+        ensureDirectories()
+        let key = "\(kind)-v\(builderVersion)-"
+            + trophies.sorted().joined(separator: "_")
+        let safe = key.filter {
+            $0.isLetter || $0.isNumber || $0 == "-"
+                || $0 == "_"
+        }
+        return cache.appendingPathComponent(
+            "pristine-\(safe).bin")
+    }
+    static func pristineHashesURL(kind: String,
+                                   trophies: [String]) -> URL {
+        ensureDirectories()
+        let key = "\(kind)-v\(builderVersion)-"
+            + trophies.sorted().joined(separator: "_")
+        let safe = key.filter {
+            $0.isLetter || $0.isNumber || $0 == "-"
+                || $0 == "_"
+        }
+        return cache.appendingPathComponent(
+            "hashes-\(safe).bin")
+    }
+
+    static func directoryBytes(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let walker = fm.enumerator(
+            at: url, includingPropertiesForKeys: [.fileSizeKey])
+        else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in walker {
+            let size = (try? file.resourceValues(
+                forKeys: [.fileSizeKey]).fileSize) ?? 0
+            total += Int64(size)
+        }
+        return total
+    }
+    static var totalBytes: Int64 {
+        ensureDirectories()
+        return directoryBytes(root)
+    }
+    static var formattedSize: String {
+        ByteCountFormatter.string(
+            fromByteCount: totalBytes, countStyle: .file)
+    }
+
+    static func clearCache() {
+        ensureDirectories()
+        if let names = try? FileManager.default
+            .contentsOfDirectory(atPath: cache.path) {
+            for name in names {
+                try? FileManager.default.removeItem(
+                    at: cache.appendingPathComponent(name))
+            }
+        }
+    }
+
+    // MARK: Export / import .vmsave (VMS1)
+    //
+    // Conteneur versionné : en-tête JSON (manifeste) puis entrées
+    // nom/longueur/données, somme FNV-1a par entrée. Import :
+    // validation complète avant la moindre écriture, sauvegarde
+    // de secours de l'état actuel, écritures atomiques, retour
+    // arrière en mémoire si une écriture échoue.
+
+    struct ExportEntry: Codable {
+        var path: String
+        var size: Int
+        var checksum: String // hex, JSON-safe
+    }
+    struct ExportManifest: Codable {
+        var format: String
+        var version: Int
+        var builderVersion: Int
+        var createdAt: Double
+        var entries: [ExportEntry]
+    }
+
+    static func checksum(_ data: Data) -> UInt64 {
+        var hash: UInt64 = 1469598103934665603
+        for byte in data {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return hash
+    }
+
+    private static func exportableFiles() -> [(String, URL)] {
+        ensureDirectories()
+        _ = campaignURL; _ = campaignBackupURL
+        _ = mapsDirectory
+        var out: [(String, URL)] = []
+        let fm = FileManager.default
+        for (prefix, dir) in [("Sauvegardes", saves),
+                              ("Maps", maps)] {
+            guard let names = try? fm.contentsOfDirectory(
+                atPath: dir.path) else { continue }
+            for name in names.sorted()
+            where !name.hasPrefix(".") {
+                out.append(("\(prefix)/\(name)",
+                            dir.appendingPathComponent(name)))
+            }
+        }
+        return out
+    }
+
+    static func makeExportData() -> Data? {
+        var payload: [(String, Data)] = []
+        for (path, url) in exportableFiles() {
+            guard let data = try? Data(contentsOf: url),
+                  data.count <= 64 * 1024 * 1024 else { continue }
+            payload.append((path, data))
+        }
+        let manifest = ExportManifest(
+            format: "VoxelMoucheSave", version: 1,
+            builderVersion: builderVersion,
+            createdAt: Date().timeIntervalSince1970,
+            entries: payload.map {
+                ExportEntry(path: $0.0, size: $0.1.count,
+                            checksum: String(checksum($0.1), radix: 16))
+            })
+        guard let manifestData = try? JSONEncoder()
+            .encode(manifest) else { return nil }
+        var out = Data([0x56, 0x4D, 0x53, 0x31]) // VMS1
+        var length = UInt32(manifestData.count).littleEndian
+        withUnsafeBytes(of: &length) { out.append(contentsOf: $0) }
+        out.append(manifestData)
+        for (_, data) in payload { out.append(data) }
+        return out
+    }
+
+    static func writeExportFile() -> URL? {
+        ensureDirectories()
+        guard let data = makeExportData() else { return nil }
+        let stamp = Int(Date().timeIntervalSince1970)
+        let url = exports.appendingPathComponent(
+            "voxelmouche-\(stamp).vmsave")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch { return nil }
+    }
+
+    enum ImportError: Error {
+        case invalid(String)
+    }
+
+    private static func allowedImportPath(_ path: String) -> Bool {
+        guard !path.contains(".."), !path.hasPrefix("/") else {
+            return false
+        }
+        if path.hasPrefix("Sauvegardes/") {
+            let name = String(path.dropFirst("Sauvegardes/".count))
+            return !name.contains("/")
+                && (name.hasSuffix(".json")
+                    || name.hasSuffix(".bin"))
+        }
+        if path.hasPrefix("Maps/") {
+            let name = String(path.dropFirst("Maps/".count))
+            return !name.contains("/") && name.hasSuffix(".vmm")
+        }
+        return false
+    }
+
+    private static func validateEntry(path: String,
+                                      data: Data) -> Bool {
+        if path == "Sauvegardes/campagne.json"
+            || path == "Sauvegardes/campagne-secours.json" {
+            return (try? JSONDecoder().decode(
+                CampaignState.self, from: data)) != nil
+        }
+        if path.hasPrefix("Sauvegardes/delta-") {
+            return data.count >= 4
+                && Array(data.prefix(3)) == [0x43, 0x53, 0x44]
+        }
+        if path.hasPrefix("Sauvegardes/sandbox-") {
+            return data.count >= 4
+                && Array(data.prefix(3)) == [0x56, 0x4D, 0x57]
+        }
+        if path.hasPrefix("Maps/") {
+            return data.count >= 4
+                && Array(data.prefix(3)) == [0x56, 0x4D, 0x4D]
+        }
+        return true
+    }
+
+    /// Import validé puis appliqué. Retourne le nombre de
+    /// fichiers restaurés, ou lève sans rien avoir touché.
+    @discardableResult
+    static func importExportData(_ data: Data) throws -> Int {
+        ensureDirectories()
+        guard data.count >= 8,
+              Array(data.prefix(4)) == [0x56, 0x4D, 0x53, 0x31]
+        else { throw ImportError.invalid("format inconnu") }
+        let manifestLength = data.withUnsafeBytes {
+            Int(UInt32(littleEndian:
+                $0.loadUnaligned(fromByteOffset: 4,
+                                 as: UInt32.self)))
+        }
+        guard manifestLength > 0, manifestLength < 1_000_000,
+              8 + manifestLength <= data.count,
+              let manifest = try? JSONDecoder().decode(
+                ExportManifest.self,
+                from: data.subdata(in: 8..<(8 + manifestLength))),
+              manifest.format == "VoxelMoucheSave",
+              manifest.version == 1,
+              manifest.entries.count <= 512
+        else { throw ImportError.invalid("manifeste illisible") }
+        var offset = 8 + manifestLength
+        var staged: [(String, Data)] = []
+        for entry in manifest.entries {
+            guard allowedImportPath(entry.path),
+                  entry.size >= 0,
+                  entry.size <= 64 * 1024 * 1024,
+                  offset + entry.size <= data.count
+            else {
+                throw ImportError.invalid(
+                    "entrée refusée : \(entry.path)")
+            }
+            let slice = data.subdata(
+                in: offset..<(offset + entry.size))
+            guard String(checksum(slice), radix: 16) == entry.checksum,
+                  validateEntry(path: entry.path, data: slice)
+            else {
+                throw ImportError.invalid(
+                    "entrée corrompue : \(entry.path)")
+            }
+            staged.append((entry.path, slice))
+            offset += entry.size
+        }
+        guard offset == data.count else {
+            throw ImportError.invalid("taille incohérente")
+        }
+        // Secours de l'état actuel avant écrasement.
+        _ = writeExportFile()
+        var previous: [(URL, Data?)] = []
+        do {
+            for (path, slice) in staged {
+                let target = root.appendingPathComponent(path)
+                try FileManager.default.createDirectory(
+                    at: target.deletingLastPathComponent(),
+                    withIntermediateDirectories: true)
+                previous.append((target,
+                                 try? Data(contentsOf: target)))
+                try slice.write(to: target, options: .atomic)
+            }
+        } catch {
+            for (target, old) in previous.reversed() {
+                if let old = old {
+                    try? old.write(to: target, options: .atomic)
+                } else {
+                    try? FileManager.default.removeItem(at: target)
+                }
+            }
+            throw ImportError.invalid("écriture impossible")
+        }
+        return staged.count
+    }
+}
+
+// MARK: - Game Center (gracieux sans capability)
+//
+// Aucun blocage : sans entitlement Game Center dans le profil de
+// signature, sans compte, ou hors ligne, l'authentification
+// échoue proprement et le jeu continue. Identifiants à créer
+// dans App Store Connect (voir README) :
+//   succès : com.pamplemouche.voxelmouche.achievement.*
+//   classements : com.pamplemouche.voxelmouche.leaderboard.*
+
+final class GameCenterService {
+    static let shared = GameCenterService()
+    private(set) var isAuthenticated = false
+    private(set) var statusText = "Game Center : non connecté"
+    private var authInFlight = false
+
+    static func achievementID(_ suffix: String) -> String {
+        "com.pamplemouche.voxelmouche.achievement.\(suffix)"
+    }
+    static func leaderboardID(_ suffix: String) -> String {
+        "com.pamplemouche.voxelmouche.leaderboard.\(suffix)"
+    }
+
+    func authenticate(presenting viewController: UIViewController,
+                      completion: @escaping (Bool) -> Void) {
+        if GKLocalPlayer.local.isAuthenticated {
+            isAuthenticated = true
+            statusText = "Game Center : "
+                + GKLocalPlayer.local.displayName
+            completion(true)
+            return
+        }
+        guard !authInFlight else { completion(false); return }
+        authInFlight = true
+        GKLocalPlayer.local.authenticateHandler = {
+            [weak self] authVC, error in
+            guard let self = self else { return }
+            self.authInFlight = false
+            if let authVC = authVC {
+                viewController.present(authVC, animated: true)
+                completion(false)
+                return
+            }
+            self.isAuthenticated =
+                GKLocalPlayer.local.isAuthenticated
+            if self.isAuthenticated {
+                self.statusText = "Game Center : "
+                    + GKLocalPlayer.local.displayName
+            } else {
+                self.statusText = "Game Center : indisponible"
+                    + (error == nil
+                       ? " (capability ou compte absent)"
+                       : "")
+            }
+            completion(self.isAuthenticated)
+        }
+    }
+
+    func reportAchievement(_ suffix: String,
+                           percent: Double = 100) {
+        guard GKLocalPlayer.local.isAuthenticated else { return }
+        let achievement = GKAchievement(
+            identifier: GameCenterService.achievementID(suffix))
+        achievement.percentComplete = min(100, max(0, percent))
+        achievement.showsCompletionBanner = true
+        GKAchievement.report([achievement]) { _ in }
+    }
+
+    func submitScore(_ score: Int, leaderboard suffix: String) {
+        guard GKLocalPlayer.local.isAuthenticated,
+              score > 0 else { return }
+        GKLeaderboard.submitScore(
+            score, context: 0, player: GKLocalPlayer.local,
+            leaderboardIDs: [
+                GameCenterService.leaderboardID(suffix)
+            ]) { _ in }
+    }
+
+    /// Sauvegarde cloud Game Center : même conteneur VMS1 que
+    /// l'export fichier. Échec silencieux si indisponible.
+    func saveToCloud(completion: @escaping (Bool) -> Void) {
+        guard GKLocalPlayer.local.isAuthenticated,
+              let data = UserStorage.makeExportData() else {
+            completion(false)
+            return
+        }
+        GKLocalPlayer.local.saveGameData(
+            data, withName: "voxelmouche-campagne") { error in
+            completion(error == nil)
+        }
+    }
+
+    func loadFromCloud(completion: @escaping (Bool) -> Void) {
+        guard GKLocalPlayer.local.isAuthenticated else {
+            completion(false)
+            return
+        }
+        GKLocalPlayer.local.fetchSavedGames { games, error in
+            guard error == nil,
+                  let game = games?.first(where: {
+                      $0.name == "voxelmouche-campagne"
+                  }) else {
+                completion(false)
+                return
+            }
+            game.loadData { data, loadError in
+                guard loadError == nil, let data = data,
+                      (try? UserStorage.importExportData(data))
+                        != nil else {
+                    completion(false)
+                    return
+                }
+                completion(true)
+            }
+        }
+    }
+
+    /// Synchronise succès et classements depuis l'état campagne.
+    func syncProgress(state: CampaignState) {
+        guard GKLocalPlayer.local.isAuthenticated else { return }
+        for contract in CampaignCatalog.contracts
+        where state.state(of: contract) == .completed {
+            reportAchievement("contract-\(contract.id)")
+        }
+        if state.hasFlag("open-world") {
+            reportAchievement("open-world")
+        }
+        if state.actIndex >= 1 { reportAchievement("act-1") }
+        if state.actIndex >= 2 { reportAchievement("act-2") }
+        if state.actIndex >= 3 || state.hasFlag("epilogue") {
+            reportAchievement("act-3")
+        }
+        reportAchievement(
+            "secrets",
+            percent: Double(state.secrets.count) / 22 * 100)
+        submitScore(state.totalEarned, leaderboard: "cash")
+        submitScore(state.secrets.count, leaderboard: "secrets")
+        if state.raceBest > 0 {
+            submitScore(Int(state.raceBest * 100),
+                        leaderboard: "race")
+        }
+        for (id, time) in state.bestTimes {
+            submitScore(Int(time * 100),
+                        leaderboard: "contract-\(id)")
+        }
+    }
+}

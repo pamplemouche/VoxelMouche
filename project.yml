@@ -38,6 +38,22 @@ targets:
         UIRequiresFullScreen: true
         UIStatusBarHidden: true
         ITSAppUsesNonExemptEncryption: false
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Sauvegarde VoxelMouche
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.pamplemouche.voxelmouche.save
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.pamplemouche.voxelmouche.save
+            UTTypeDescription: Sauvegarde VoxelMouche
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - vmsave
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pamplemouche.voxelmouche

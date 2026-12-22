@@ -179,9 +179,9 @@ enum MapStore {
     static let maxDoors = 32
 
     static var directory: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory,
-                                            in: .userDomainMask)[0]
-        return docs.appendingPathComponent("Maps", isDirectory: true)
+        // Documents/VoxelMouche/Maps, visible dans Fichiers ;
+        // anciennes maps migrées par copie.
+        UserStorage.mapsDirectory
     }
 
     static func fileURL(id: String) -> URL {

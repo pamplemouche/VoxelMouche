@@ -396,12 +396,43 @@ final class CampaignPCView: UIView {
                selected: false) { [weak self] in
             self?.onMapAction?("reset")
         }
+        addRow("Réparer les chunks abîmés\n25 € par chunk modifié, plafond 800 €",
+               selected: false) { [weak self] in
+            self?.onMapAction?("chunks")
+        }
+        addRow("Exporter la sauvegarde\nFichier .vmsave partageable",
+               selected: false) { [weak self] in
+            self?.onMapAction?("export")
+        }
+        addRow("Importer une sauvegarde\nValidation complète avant écriture",
+               selected: false) { [weak self] in
+            self?.onMapAction?("import")
+        }
+        addRow("Game Center\nSuccès, classements, cloud",
+               selected: false) { [weak self] in
+            self?.onMapAction?("gamecenter")
+        }
+        addRow("Sauvegarde cloud Game Center\nEnvoyer campagne + deltas",
+               selected: false) { [weak self] in
+            self?.onMapAction?("cloud-save")
+        }
+        addRow("Restaurer le cloud Game Center\nRemplace la sauvegarde locale",
+               selected: false) { [weak self] in
+            self?.onMapAction?("cloud-load")
+        }
+        addRow("Effacer le cache\nPristine/hashes, sauvegardes intactes",
+               selected: false) { [weak self] in
+            self?.onMapAction?("clear-cache")
+        }
         setDetail("Propriétés — acheter déplace le QG et le PC\n\n"
             + "Cash : \(s.cash) €\n"
             + "QG actuel : \(CampaignCatalog.properties.first { $0.id == s.activeHQ }?.title ?? "Hangar Côtier")\n\n"
             + CampaignCatalog.properties.map {
                 "— \($0.title) (\($0.price) €) : \($0.detail)"
             }.joined(separator: "\n")
+            + "\n\nStockage : Documents/VoxelMouche ("
+            + "\(UserStorage.formattedSize)), visible dans "
+            + "Fichiers. \(GameCenterService.shared.statusText)."
             + "\n\nL'ancien QG reste visitable, mais spawn, garage, "
             + "réparations, trophées, mails et contrats suivent le PC "
             + "dans la nouvelle propriété.")
