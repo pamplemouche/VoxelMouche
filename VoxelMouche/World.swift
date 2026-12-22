@@ -2585,13 +2585,8 @@ final class World {
         pristineTrackingEnabled = false
         for chunk in chunks {
             for by in 0..<World.brickHeight {
-                for bz in (chunk.z * World.chunkBrickSpan)
-                    ..<min(World.brickDepth,
-                           (chunk.z + 1) * World.chunkBrickSpan) {
-                    for bx in (chunk.x * World.chunkBrickSpan)
-                        ..<min(World.brickWidth,
-                               (chunk.x + 1)
-                                   * World.chunkBrickSpan) {
+                for bz in (chunk.z * World.chunkBrickSpan)..<min(World.brickDepth, (chunk.z + 1) * World.chunkBrickSpan) {
+                    for bx in (chunk.x * World.chunkBrickSpan)..<min(World.brickWidth, (chunk.x + 1) * World.chunkBrickSpan) {
                         let bi = brickIndex(bx: bx, by: by, bz: bz)
                         let wasModified =
                             modifiedBrickIndices.contains(bi)
