@@ -3,7 +3,7 @@ import simd
 
 // MARK: - Créateur de map : modèle, format, validation
 //
-// Une map du joueur = la grille voxel existante (1600 x 192 x 1280, aucun
+// Une map du joueur = la grille voxel existante (3200 x 192 x 2560, aucun
 // second monde en mémoire) + des objets de gameplay (spawn, fuite,
 // butins, caméras, panneaux d'alarme) + des réglages de mission.
 // Le tout est sauvegardé dans Documents/Maps/<id>.vmm, format « VMM1 »
@@ -33,7 +33,7 @@ struct MapBounds: Codable, Equatable {
     static let full = MapBounds(minX: 0, minZ: 0,
                                 maxX: World.width - 1, maxZ: World.depth - 1)
     /// Parcelle du terrain vide : 360 x 320 voxels = 36 x 32 m, centrée.
-    /// La grille reste 1600 x 192 x 1280 (renderer/DDA inchangés) ; hors
+    /// La grille reste 3200 x 192 x 2560 (renderer/DDA inchangés) ; hors
     /// parcelle c'est le vide, contenu par la haie périmétrale.
     static let emptyPlot = MapBounds(minX: 620, minZ: 480,
                                      maxX: 979, maxZ: 799)

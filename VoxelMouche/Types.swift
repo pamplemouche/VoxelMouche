@@ -275,3 +275,30 @@ func forwardVector(yaw: Float, pitch: Float) -> SIMD3<Float> {
 func clampf(_ v: Float, _ lo: Float, _ hi: Float) -> Float {
     return min(max(v, lo), hi)
 }
+
+/// Humain voxel dynamique (civil, police à pied, personnage nommé).
+/// Corps rendu en boîtes instanciées animées, santé propre, sang en
+/// particules voxel rouges à l'impact, chute en débris à la mort.
+enum PersonRole: String {
+    case civilian, police, milo, nora, krol, varenne, delorme
+}
+
+struct PersonState {
+    var name: String
+    var role: PersonRole
+    var pos: SIMD3<Float>          // pieds, mètres
+    var yaw: Float = 0
+    var health: Float = 100
+    var speed: Float = 1.4
+    var phase: Float = 0           // phase de marche
+    var wanderTarget: SIMD3<Float>
+    var wanderTimer: Float = 0
+    var panicTimer: Float = 0
+    var deadTimer: Float = -1      // >=0 : au sol, débris puis retrait
+    var shirt: SIMD4<Float>
+    var pants: SIMD4<Float>
+    var skin: SIMD4<Float> = SIMD4(0.85, 0.62, 0.45, 1)
+    var hair: SIMD4<Float> = SIMD4(0.16, 0.12, 0.08, 1)
+    var shootTimer: Float = 0
+    var alive: Bool { health > 0 }
+}

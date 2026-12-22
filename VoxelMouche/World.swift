@@ -2,20 +2,22 @@ import Foundation
 import simd
 
 /// Monde voxel creux de VoxelMouche : emprise logique
-/// 1600 x 192 x 1280 voxels de 0,1 m (160 x 19,2 x 128 m), mais
+/// 3200 x 192 x 2560 voxels de 0,1 m (320 x 19,2 x 256 m, x4
+/// surface vs 160x128), mais
 /// aucun buffer dense proportionnel à ce volume. Le sol du domaine
 /// est à y=32 (3,2 m), le sous-sol occupe les briques inférieures.
 ///
-/// Stockage : index de briques 16^3 (100 x 12 x 80 = 96 000 entrées).
+/// Stockage : index de briques 16^3 (200 x 12 x 160 = 384 000 entrées,
+/// ~1,9 Mo d'index CPU + 768 Kio GPU, sentinelles gratuites).
 /// Chaque entrée est vide, sentinelle (recette uniforme ou sol en
 /// strates, zéro voxel stocké) ou allouée dans un atlas de briques.
 /// Plafond dur : 6 000 briques allouées, soit 24,6 Mo CPU au plafond
 /// et autant côté atlas GPU. Le vide, le ciel, la mer analytique et
 /// le sous-sol uniforme ne coûtent que leur entrée d'index.
 final class World {
-    static let width = 1600   // x, voxels de 0,1 m => 160 m
+    static let width = 3200   // x, voxels de 0,1 m => 320 m
     static let height = 192   // y => 19,2 m, sous-sol inclus
-    static let depth = 1280   // z => 128 m
+    static let depth = 2560   // z => 256 m
     static let voxelSize: Float = 0.1
     /// Première couche de surface du domaine (pieds à 3,3 m).
     static let groundY = 32
@@ -30,9 +32,9 @@ final class World {
     static let previousDepth = 544
 
     static let brickSize = 16
-    static let brickWidth = width / brickSize        // 100
+    static let brickWidth = width / brickSize        // 200
     static let brickHeight = height / brickSize      // 12
-    static let brickDepth = depth / brickSize        // 80
+    static let brickDepth = depth / brickSize        // 160
     static let brickCount = brickWidth * brickHeight * brickDepth
     static let brickVoxelCount = brickSize * brickSize * brickSize
     static let maxAllocatedBricks = 6000
@@ -1881,7 +1883,10 @@ final class World {
     /// disque (voir le pipeline chargement du contrôleur).
     func encodeDelta(pristineHashes: [UInt64]) -> Data {
         finalizeDoorAnimations()
-        var bytes: [UInt8] = [0x43, 0x53, 0x44, 0x31] // CSD1
+        var bytes: [UInt8] = [0x43, 0x53, 0x44, 0x32] // CSD2 + dimensions
+        appendUInt16LE(&bytes, UInt16(World.width))
+        appendUInt16LE(&bytes, UInt16(World.height))
+        appendUInt16LE(&bytes, UInt16(World.depth))
         var changed: [Int] = []
         if pristineHashes.count == World.brickCount {
             let now = brickHashes()
@@ -1942,13 +1947,15 @@ final class World {
         return Data(bytes)
     }
 
-    /// Applique un delta CSD1 sur le monde pristine fraîchement
+    /// Applique un delta CSD2 (ou CSD1 ancien 160x128 migré
+    /// nord-ouest, mêmes coordonnées) sur le monde pristine
     /// construit. Validation complète avant mutation des briques.
     @discardableResult
     func applyDelta(_ data: Data) -> Bool {
         let bytes = [UInt8](data)
         guard bytes.count >= 8, bytes[0] == 0x43, bytes[1] == 0x53,
-              bytes[2] == 0x44, bytes[3] == 0x31 else { return false }
+              bytes[2] == 0x44,
+              bytes[3] == 0x31 || bytes[3] == 0x32 else { return false }
         func u16(_ at: Int) -> Int {
             Int(bytes[at]) | (Int(bytes[at + 1]) << 8)
         }
@@ -1957,13 +1964,34 @@ final class World {
                 | (Int(bytes[at + 2]) << 16) | (Int(bytes[at + 3]) << 24)
         }
         var pos = 4
+        var oldBrickWidth = World.brickWidth
+        var oldBrickDepth = World.brickDepth
+        if bytes[3] == 0x32 {
+            guard bytes.count >= 14 else { return false }
+            oldBrickWidth = u16(4) / World.brickSize
+            oldBrickDepth = u16(8) / World.brickSize
+            guard oldBrickWidth > 0, oldBrickDepth > 0,
+                  oldBrickWidth <= World.brickWidth,
+                  oldBrickDepth <= World.brickDepth else { return false }
+            pos = 10
+        } else {
+            // CSD1 : ancienne emprise 1600x1280.
+            oldBrickWidth = 100
+            oldBrickDepth = 80
+        }
+        let oldBrickCount = oldBrickWidth * World.brickHeight
+            * oldBrickDepth
         let count = u32(pos); pos += 4
-        guard count <= World.brickCount else { return false }
+        guard count <= oldBrickCount else { return false }
         var entries: [(Int, BrickRecipe?, [UInt8]?)] = []
         for _ in 0..<count {
             guard pos + 5 <= bytes.count else { return false }
-            let bi = u32(pos); let kind = bytes[pos + 4]; pos += 5
-            guard bi < World.brickCount else { return false }
+            let oldBI = u32(pos); let kind = bytes[pos + 4]; pos += 5
+            guard oldBI < oldBrickCount else { return false }
+            let obx = oldBI % oldBrickWidth
+            let otmp = oldBI / oldBrickWidth
+            let bi = brickIndex(bx: obx, by: otmp / oldBrickDepth,
+                                bz: otmp % oldBrickDepth)
             if kind == 0 {
                 entries.append((bi, nil, nil))
             } else if kind == 1 {
@@ -2137,8 +2165,13 @@ final class World {
         }
         let w = u16(4), h = u16(6), d = u16(8)
         if bytes[3] == 0x32 { // VMW2
-            guard w == World.width, h == World.height,
-                  d == World.depth, bytes.count >= 12 else { return false }
+            guard h == World.height, bytes.count >= 12,
+                  (w == World.width && d == World.depth)
+                    || (w == 1600 && d == 1280) else { return false }
+            let oldBrickWidth = w / World.brickSize
+            let oldBrickDepth = d / World.brickSize
+            let oldBrickCount = oldBrickWidth * World.brickHeight
+                * oldBrickDepth
             let recipeCount = u16(10)
             var pos = 12
             guard pos + recipeCount * 9 + 4 <= bytes.count else {
@@ -2171,16 +2204,21 @@ final class World {
             }
             guard pos + 4 <= bytes.count else { return false }
             let entryCount = u32(pos); pos += 4
-            guard entryCount <= World.brickCount else { return false }
+            guard entryCount <= oldBrickCount else { return false }
             var parsed: [(Int, BrickRecipe?, [UInt8]?)] = []
             var seen = Set<Int>()
             var allocated = 0
             for _ in 0..<entryCount {
                 guard pos + 5 <= bytes.count else { return false }
-                let bi = u32(pos); let kind = bytes[pos + 4]; pos += 5
-                guard bi < World.brickCount, !seen.contains(bi)
+                let oldBI = u32(pos); let kind = bytes[pos + 4]; pos += 5
+                guard oldBI < oldBrickCount, !seen.contains(oldBI)
                 else { return false }
-                seen.insert(bi)
+                seen.insert(oldBI)
+                let obx = oldBI % oldBrickWidth
+                let otmp = oldBI / oldBrickWidth
+                let bi = brickIndex(bx: obx,
+                                    by: otmp / oldBrickDepth,
+                                    bz: otmp % oldBrickDepth)
                 if kind == 1 {
                     guard pos + 2 <= bytes.count else { return false }
                     let rid = u16(pos); pos += 2

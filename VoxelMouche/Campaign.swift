@@ -70,11 +70,29 @@ struct ShopItem: Identifiable {
     var repeatable: Bool = true
 }
 
+struct PropertyDef: Identifiable {
+    var id: String
+    var title: String
+    var detail: String
+    var price: Int
+}
+
+extension CampaignState {
+    func ownsProperty(_ id: String) -> Bool {
+        id == "hangar" || hasFlag("property-\(id)")
+    }
+    var activeHQ: String {
+        for p in CampaignCatalog.properties
+        where hasFlag("hq-\(p.id)") { return p.id }
+        return "hangar"
+    }
+}
+
 struct CampaignState: Codable {
     var version: Int = 1
     var cash: Int = 600
     /// Munitions et consommables : "charge", "rocket".
-    var inventory: [String: Int] = ["charge": 2, "rocket": 0]
+    var inventory: [String: Int] = ["charge": 2, "rocket": 0, "bullet": 24]
     /// Améliorations permanentes achetées à l'atelier.
     var upgrades: [String] = []
     var contractStates: [String: String] = [:]
@@ -205,6 +223,8 @@ final class CampaignStore {
                 s.inventory["charge", default: 0] += 4
             case "rocket-pack":
                 s.inventory["rocket", default: 0] += 3
+            case "bullet-pack":
+                s.inventory["bullet", default: 0] += 48
             default:
                 if !s.upgrades.contains(item.id) {
                     s.upgrades.append(item.id)
@@ -324,7 +344,7 @@ enum CampaignCatalog {
                 requiresFlag: "done-c04"),
         MailDef(id: "m-open-world", sender: "Nora Haddad",
                 subject: "Cap-Saphir est ouverte",
-                body: "Villa reprise à Krol, docks de l'Anse, zone des ateliers, centre-ville et front de mer. Quatre quartiers, trois actes : affaiblir Krol, tenir tête à Varenne, puis tout raser et tout rebâtir. Milo répare, je brouille, tu casses — ou tu construis.",
+                body: "Villa reprise à Krol, docks de l'Anse, zone des ateliers, centre-ville et front de mer. Quatre quartiers, trois actes : affaiblir Krol, tenir tête à Varenne, puis tout raser et tout rebâtir. Milo répare, je brouille, tu casses, point. La construction reste au sandbox.",
                 requiresFlag: "open-world"),
         MailDef(id: "m-milo-repair", sender: "Milo « Le Carrossier »",
                 subject: "Équipe de réparation",
@@ -358,6 +378,21 @@ enum CampaignCatalog {
         ShopItem(id: "engine", title: "Moteur Milo stage 1",
                  detail: "Tes véhicules accélèrent plus fort.",
                  price: 1300, repeatable: false),
+        ShopItem(id: "knife", title: "Couteau de démolition",
+                 detail: "Lame courte, silencieux, dégâts de mêlée.",
+                 price: 350, repeatable: false),
+        ShopItem(id: "pistol", title: "Pistolet 9 mm",
+                 detail: "Équilibré, chargeur 12, rechargement rapide.",
+                 price: 700, repeatable: false),
+        ShopItem(id: "revolver", title: "Revolver lourd",
+                 detail: "6 coups très puissants, cadence lente.",
+                 price: 1100, repeatable: false),
+        ShopItem(id: "auto-pistol", title: "Pistolet mitrailleur",
+                 detail: "Rafale rapide, chargeur 24, recul marqué.",
+                 price: 1600, repeatable: false),
+        ShopItem(id: "bullet-pack", title: "Cartouches ×48",
+                 detail: "Munitions communes aux pistolets.",
+                 price: 180),
         ShopItem(id: "repair-vehicle", title: "Réparer le véhicule du QG",
                  detail: "Carrosserie, roues et moteur remis à neuf par Milo.",
                  price: 350),
@@ -378,7 +413,7 @@ enum CampaignCatalog {
                               kind: .checkpoint, target: SIMD3(56, 3.3, 12), radius: 8),
             CampaignObjective(id: "a1-sauna", title: "Saboter les bonbonnes du sauna",
                               kind: .destroy, target: SIMD3(94, 4.1, 49), radius: 4),
-            CampaignObjective(id: "a1-rampe", title: "Construire une rampe et franchir le ravin côtier",
+            CampaignObjective(id: "a1-rampe", title: "Franchir le ravin côtier par la rampe de chantier",
                               kind: .reach, target: SIMD3(94, 3.3, 108), radius: 5)
         ]),
         ("Acte II — Terrain glissant", [
@@ -409,6 +444,36 @@ enum CampaignCatalog {
                               kind: .destroy, target: SIMD3(140, 3.3, 116), radius: 7,
                               voxel: (1345, 50, 1137))
         ])
+    ]
+
+    /// Propriétés achetables : acheter déplace le QG et le PC.
+    /// Possession et QG actif vivent dans les drapeaux existants
+    /// (property-<id>, hq-<id>) : aucune migration de sauvegarde.
+    static let properties: [PropertyDef] = [
+        PropertyDef(id: "hangar", title: "Hangar Côtier",
+                    detail: "Ton QG de départ : hangar, garage, ponton.",
+                    price: 0),
+        PropertyDef(id: "villa", title: "Villa Côtière",
+                    detail: "Le domaine de Krol devient ton QG : hall, garage 4 voitures, piscine, circuit.",
+                    price: 12000),
+        PropertyDef(id: "maison-amis", title: "Maison d'amis de la Villa",
+                    detail: "Petite maison sud-ouest du domaine, garage et jardin.",
+                    price: 4500),
+        PropertyDef(id: "loft-docks", title: "Loft des Docks de l'Anse",
+                    detail: "Loft au-dessus des entrepôts, vue péniche de Nora.",
+                    price: 6000),
+        PropertyDef(id: "atelier-est", title: "Atelier de l'Est",
+                    detail: "Grand atelier zone des ateliers, cour et piste drift à côté.",
+                    price: 7500),
+        PropertyDef(id: "penthouse-centre", title: "Penthouse du Centre-Ville",
+                    detail: "Dernier étage face au front de mer, garage souterrain.",
+                    price: 15000),
+        PropertyDef(id: "ferme-campagne", title: "Ferme de la plaine",
+                    detail: "Ferme isolée dans la campagne de l'est, grange et champs.",
+                    price: 5000),
+        PropertyDef(id: "villa-sud", title: "Villa du Sud",
+                    detail: "Villa neuve face à la plage du sud, ponton privé.",
+                    price: 18000)
     ]
 
     static let epilogueObjectives: [CampaignObjective] = [

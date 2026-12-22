@@ -22,13 +22,17 @@ enum GameMode: Equatable {
 }
 
 enum ToolKind: Int {
-    case sledge, torch, charge, rocket
+    case sledge, torch, knife, pistol, revolver, autoPistol, charge, rocket
     case matConcrete, matWood, matBrick, matGlass
 
     var name: String {
         switch self {
         case .sledge: return "Masse"
         case .torch: return "Chalumeau"
+        case .knife: return "Couteau"
+        case .pistol: return "Pistolet 9 mm"
+        case .revolver: return "Revolver lourd"
+        case .autoPistol: return "Pistolet mitrailleur"
         case .charge: return "Explosif"
         case .rocket: return "Lance-roquettes"
         case .matConcrete: return "Béton"
@@ -46,6 +50,10 @@ enum ToolKind: Int {
         switch self {
         case .sledge: return "Masse"
         case .torch: return "Chalumeau"
+        case .knife: return "Couteau"
+        case .pistol: return "Pistolet"
+        case .revolver: return "Revolver"
+        case .autoPistol: return "Pistolet\nmitrailleur"
         case .charge: return "Explosif"
         case .rocket: return "Lance-\nroquettes"
         case .matConcrete: return "Béton"
@@ -59,9 +67,46 @@ enum ToolKind: Int {
         switch self {
         case .sledge: return "Casser"
         case .torch: return "Couper"
+        case .knife: return "Trancher"
+        case .pistol, .revolver, .autoPistol: return "Tirer"
         case .charge: return "Poser"
         case .rocket: return "Tirer"
         case .matConcrete, .matWood, .matBrick, .matGlass: return "Construire"
+        }
+    }
+
+    var isPistol: Bool {
+        self == .pistol || self == .revolver || self == .autoPistol
+    }
+    var magazineSize: Int {
+        switch self {
+        case .pistol: return 12
+        case .revolver: return 6
+        case .autoPistol: return 24
+        default: return 0
+        }
+    }
+    var shotCooldown: Float {
+        switch self {
+        case .pistol: return 0.28
+        case .revolver: return 0.75
+        case .autoPistol: return 0.09
+        default: return 0.3
+        }
+    }
+    var shotDamage: Float {
+        switch self {
+        case .pistol: return 34
+        case .revolver: return 85
+        case .autoPistol: return 22
+        default: return 0
+        }
+    }
+    var reloadTime: Float {
+        switch self {
+        case .revolver: return 1.6
+        case .autoPistol: return 1.2
+        default: return 0.9
         }
     }
 
@@ -318,6 +363,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var selectedSlot = 0
     private var chargeAmmo = 0
     private var rocketAmmo = 0
+    private var bulletAmmo = 0
+    private var magazine: [ToolKind: Int] = [:]
+    private var reloadTimer: Float = 0
+    private var people: [PersonState] = []
+    private var peopleSpawnTimer: Float = 0
     private var actionHeld = false
     /// Porte visée à portée d'interaction (rafraîchie avec le
     /// viseur) : le bouton d'action devient OUVRIR/FERMER.
@@ -435,6 +485,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var nextMissionButton: UIButton!
     private var pauseSandboxStack: UIStackView!
     private var pauseEditorButton: UIButton!
+    private var pauseHQButton: UIButton!
+    private var endStayButton: UIButton!
     private var endEditorButton: UIButton!
 
     // Créateur de map
@@ -997,7 +1049,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         restart.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
         let menu = makeButton("03 / Menu principal", size: 15, align: .left)
         menu.addTarget(self, action: #selector(backToMenu), for: .touchUpInside)
-        pauseEditorButton = makeButton("04 / Retour à l'édition", size: 15,
+        pauseHQButton = makeButton("04 / Retour au QG", size: 15, align: .left)
+        pauseHQButton.addTarget(self, action: #selector(returnToHQ), for: .touchUpInside)
+        pauseHQButton.isHidden = true
+        pauseEditorButton = makeButton("05 / Retour à l'édition", size: 15,
                                        align: .left)
         pauseEditorButton.addTarget(self, action: #selector(returnToEditorTapped),
                                     for: .touchUpInside)
@@ -1005,6 +1060,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         commands.addArrangedSubview(resume)
         commands.addArrangedSubview(restart)
         commands.addArrangedSubview(menu)
+        commands.addArrangedSubview(pauseHQButton)
         commands.addArrangedSubview(pauseEditorButton)
         columns.addArrangedSubview(commands)
 
@@ -1078,6 +1134,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         nextMissionButton = makeButton("Mission suivante →", size: 18,
                                        primary: true, align: .left)
         nextMissionButton.addTarget(self, action: #selector(nextMissionTapped), for: .touchUpInside)
+        endStayButton = makeButton("Rester sur place — libre", size: 16,
+                                   primary: true, align: .left)
+        endStayButton.addTarget(self, action: #selector(stayHereTapped),
+                                for: .touchUpInside)
+        endStayButton.isHidden = true
         let retry = makeButton("Rejouer", size: 16, align: .left)
         retry.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
         let menu = makeButton("Menu principal", size: 16, align: .left)
@@ -1087,6 +1148,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         endEditorButton.addTarget(self, action: #selector(returnToEditorTapped),
                                   for: .touchUpInside)
         endEditorButton.isHidden = true
+        stack.addArrangedSubview(endStayButton)
         stack.addArrangedSubview(nextMissionButton)
         stack.addArrangedSubview(retry)
         stack.addArrangedSubview(endEditorButton)
@@ -1484,6 +1546,16 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     && currentContract?.id != "c01"
             case .rocket:
                 return !campaign.state.hasFlag("tool-rocket")
+            case .knife:
+                return !campaign.state.hasUpgrade("knife")
+            case .pistol:
+                return !campaign.state.hasUpgrade("pistol")
+            case .revolver:
+                return !campaign.state.hasUpgrade("revolver")
+            case .autoPistol:
+                return !campaign.state.hasUpgrade("auto-pistol")
+            case .matConcrete, .matWood, .matBrick, .matGlass:
+                return true   // pas de build en mode histoire
             default: return false
             }
         }
@@ -1506,7 +1578,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let b = UIButton(type: .custom)
             b.tag = i
             b.layer.cornerRadius = 0
-            b.widthAnchor.constraint(equalToConstant: 50 * hudScale).isActive = true
+            b.widthAnchor.constraint(equalToConstant: (slots.count > 8 ? 42 : 50) * hudScale).isActive = true
             b.accessibilityLabel = kind.name
             b.addTarget(self, action: #selector(slotTapped(_:)), for: .touchUpInside)
             b.addTarget(self, action: #selector(slotPressed(_:)), for: .touchDown)
@@ -1613,7 +1685,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 let badge = hotbarBadges[i]
                 let showAmmo = isMission || isCampaign
                 let ammo: Int? = (showAmmo && kind == .charge) ? chargeAmmo
-                               : (showAmmo && kind == .rocket) ? rocketAmmo : nil
+                               : (showAmmo && kind == .rocket) ? rocketAmmo
+                               : (showAmmo && kind.isPistol)
+                                   ? (magazine[kind] ?? kind.magazineSize)
+                                   : nil
                 if let ammo = ammo {
                     badge.text = "\(max(0, ammo))"
                     badge.isHidden = locked
@@ -1735,6 +1810,27 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 line([(24, 42), (18, 55)], fg, width: 5)
                 fillRect(24, 12, 13, 6, fg)
                 fillRect(34, 9, 4, 4, accent)
+            case .knife:
+                fillPoly([(18, 46), (44, 12), (52, 8), (50, 20), (28, 48)], steel)
+                line([(18, 46), (44, 12), (52, 8)], fg, width: 3)
+                line([(14, 52), (24, 42)], accent, width: 7)
+                fillRect(8, 50, 10, 6, ink)
+            case .pistol, .revolver, .autoPistol:
+                let barrel: CGFloat = kind == .revolver ? 34 : 28
+                fillRect(10, 18, barrel, 11, steel)
+                strokeRect(10, 18, barrel, 11, fg)
+                fillRect(10 + barrel - 5, 15, 5, 5, accent)
+                if kind == .revolver {
+                    fillRect(24, 24, 13, 13, darkSteel)
+                    strokeRect(24, 24, 13, 13, fg)
+                }
+                if kind == .autoPistol {
+                    fillRect(16, 12, 22, 6, darkSteel)
+                    line([(20, 12), (20, 18)], accent, width: 3)
+                    line([(28, 12), (28, 18)], accent, width: 3)
+                }
+                fillPoly([(16, 29), (28, 29), (24, 52), (12, 52)], ink)
+                line([(28, 29), (36, 36), (28, 40)], accent, width: 3)
             case .matConcrete, .matWood, .matBrick, .matGlass:
                 // Cube en fil de fer de plan : face avant hachurée,
                 // face arrière décalée, arêtes de liaison.
@@ -1856,6 +1952,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if s == .paused {
             pauseSandboxStack.isHidden = isStory || isCustom || isCampaign
             pauseEditorButton.isHidden = !isCustom
+            pauseHQButton.isHidden = !isCampaign || isHub
         }
         if s == .ended {
             endEditorButton.isHidden = !isCustom
@@ -1886,8 +1983,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     @objc private func menuStory() {
         sound.start(); sound.startAmbience(); sound.play("click", volume: 0.7)
-        startCampaign(mode: .hub, title: "Hangar Côtier",
-                      objective: "Le PC de Milo t'attend")
+        startCampaign(mode: .hub, title: activeProperty().title,
+                      objective: "Le PC du QG t'attend")
     }
 
     @objc private func menuCreator() {
@@ -1907,22 +2004,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     @objc private func backToMenu() {
         sound.play("click", volume: 0.7)
-        if isCampaign && screen == .paused {
-            // Abandon depuis la pause : règlement échec puis retour
-            // QG par le pipeline, jamais coupure brutale.
-            if currentContract != nil {
-                settleContract(success: false, reason: "abandon")
-            }
-            startCampaign(mode: .hub, title: "Hangar Côtier",
-                          objective: "Retour au QG")
-            return
+        // Menu principal = vrai menu, toujours. Le retour QG est
+        // le bouton séparé de la pause. Abandon contrat réglé ici.
+        if isCampaign && currentContract != nil {
+            settleContract(success: false, reason: "abandon")
         }
         sound.stopMusic()
         // Depuis l'édition : sauver avant de quitter. Depuis un test
         // de map joueur : ne JAMAIS sauver le monde détruit du test
         // par-dessus la map (l'instantané pré-test fait foi).
         if screen == .editor { saveCurrentMap(showToast: false) }
-        if isCampaign { saveCampaignDelta() }
+        if isCampaign { syncAmmoToInventory(); saveCampaignDelta() }
         currentContract = nil
         contractObjectives = []
         objectiveOverride = nil
@@ -1938,9 +2030,29 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         world.buildVilla(variant: 0)
         daylight = 0.78 // lever du soleil, heure par défaut de la Villa Côtière
         interiorFactor = 0; interiorTarget = 0; fireLevel = 0
-        particles.removeAll(); charges.removeAll(); rockets.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
+        particles.removeAll(); charges.removeAll(); rockets.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll(); people.removeAll()
         exitVehicleState()
         showScreen(.menu)
+    }
+
+    @objc private func returnToHQ() {
+        sound.play("click", volume: 0.7)
+        if currentContract != nil {
+            settleContract(success: false, reason: "abandon")
+        }
+        let hq = activeProperty()
+        startCampaign(mode: .hub, title: hq.title,
+                      objective: "Retour au QG — le PC t'attend")
+    }
+
+    /// Après la fuite : on reste sur place en libre, aucun
+    /// téléport forcé au hangar. Le contrat est déjà réglé.
+    @objc private func stayHereTapped() {
+        sound.play("click", volume: 0.7)
+        alarmTriggered = false
+        objectiveOverride = "Libre sur place · Pause = QG ou menu"
+        showScreen(.playing)
+        toast("Tu restes sur place")
     }
 
     @objc private func missionTapped(_ sender: UIButton) {
@@ -2074,7 +2186,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 startCampaign(mode: .openWorld, title: "Cap-Saphir",
                               objective: "Acte I — Permis de casser")
             } else {
-                startCampaign(mode: .hub, title: "Hangar Côtier",
+                startCampaign(mode: .hub, title: activeProperty().title,
                               objective: "Retour au QG")
             }
         } else if case .story(let m) = mode, m < missions.count {
@@ -2145,9 +2257,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if isLocked(kind) {
             sound.play("click", volume: 0.35)
             lightHaptic.impactOccurred(intensity: 0.5)
-            toast(kind == .charge
-                  ? "Verrouillé — finir la mission 1"
-                  : "Verrouillé — finir la mission 2")
+            toast(isCampaign
+                  ? "Verrouillé — à acheter au PC du QG"
+                  : kind == .charge
+                      ? "Verrouillé — finir la mission 1"
+                      : "Verrouillé — finir la mission 2")
             refreshHotbarSelection()
             return
         }
@@ -2162,6 +2276,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             case .torch: sound.play("torch", volume: 0.35)
             case .charge: sound.play("arm", volume: 0.5)
             case .rocket: sound.play("equip", volume: 0.65)
+            case .knife: sound.play("swing", volume: 0.4)
+            case .pistol, .revolver, .autoPistol:
+                sound.play("equip", volume: 0.7)
             case .matConcrete, .matWood, .matBrick, .matGlass:
                 sound.play("place", volume: 0.5)
             }
@@ -2242,19 +2359,22 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             timeLeft = def.timeLimit
             // Tous les outils visibles ; charge/roquette portent un
             // cadenas tant que leur mission de déblocage n'est pas faite.
-            slots = [.sledge, .torch, .charge, .rocket]
+            slots = [.sledge, .torch, .knife, .pistol, .charge, .rocket]
             chargeAmmo = 8
             rocketAmmo = 6
+            bulletAmmo = 48
         case .sandbox:
             mission = nil
             daylight = 0.78 // lever du soleil
             world.buildVilla(variant: 0)
             for i in world.cameras.indices { world.cameras[i].alive = false }
             timeLeft = 0
-            slots = [.sledge, .torch, .charge, .rocket,
+            slots = [.sledge, .torch, .knife, .pistol, .revolver,
+                     .autoPistol, .charge, .rocket,
                      .matConcrete, .matWood, .matBrick, .matGlass]
             chargeAmmo = -1   // illimité
             rocketAmmo = -1
+            bulletAmmo = -1
         case .customMission, .customSandbox:
             // Recharger l'instantané pré-test : chaque test (et chaque
             // recommencer) repart de la map intacte, objets compris.
@@ -2276,16 +2396,19 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     rewardText: "")
                 mission = def
                 timeLeft = def.timeLimit
-                slots = [.sledge, .torch, .charge, .rocket]
+                slots = [.sledge, .torch, .knife, .pistol, .charge, .rocket]
                 chargeAmmo = 8
                 rocketAmmo = 6
+                bulletAmmo = 48
             } else {
                 mission = nil
                 timeLeft = 0
-                slots = [.sledge, .torch, .charge, .rocket,
+                slots = [.sledge, .torch, .knife, .pistol, .revolver,
+                         .autoPistol, .charge, .rocket,
                          .matConcrete, .matWood, .matBrick, .matGlass]
                 chargeAmmo = -1
                 rocketAmmo = -1
+                bulletAmmo = -1
             }
         case .hub, .contract, .openWorld, .transition:
             prepareCampaignWorld(newMode)
@@ -2296,6 +2419,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         yaw = isCustom ? (currentMapMeta?.spawnYaw ?? 0) : pendingSpawnYaw
         pitch = 0
         selectedSlot = 0
+        spawnPeopleForMode()
         rebuildHotbar()
         updateObjectiveLabel()
         moneyLabel.text = isCampaign ? planText("  \(campaign.state.cash) €  ") : ""
@@ -2511,6 +2635,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             updateRockets(dt: dt)
             updateFireAndCollapse(dt: dt)
             updateCameras(dt: dt)
+            updatePeople(dt: dt)
             updateLootAndEscape(dt: dt)
             if isCampaign { updateCampaign(dt: dt) }
             updateInterior(dt: dt)
@@ -2650,6 +2775,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                          || Mat.hardness(hit.material) <= limit)
                     ? accent : PlanPalette.alert
             }
+        case .knife:
+            if personNearRay(origin: eyePos, dir: dir, maxDist: 2.4) != nil
+                || world.raycast(origin: eyePos, direction: dir,
+                                 maxDistance: 2.4) != nil {
+                color = accent
+            }
+        case .pistol, .revolver, .autoPistol:
+            color = (magazine[currentKind] ?? currentKind.magazineSize) == 0
+                && bulletAmmo == 0 ? PlanPalette.alert : accent
         case .rocket:
             color = rocketAmmo == 0 ? PlanPalette.alert : accent
         case .matConcrete, .matWood, .matBrick, .matGlass:
@@ -2935,6 +3069,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             swingDuration = 0.32
             swingTimer = swingDuration
             sound.play("swing", volume: 0.55)
+            if let hit = personNearRay(origin: eyePos, dir: dir,
+                                       maxDist: 3.2) {
+                damagePerson(at: hit.index, amount: 45,
+                             point: hit.point, dir: dir, silent: false)
+                showHitmarker()
+                impactHaptic.impactOccurred(intensity: 0.9)
+                return
+            }
             // Panneau d'alarme à portée de masse ?
             if let panelIndex = panelNearRay(origin: eyePos, dir: dir,
                                              maxDist: 3.6) {
@@ -3008,6 +3150,28 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             }
             // Dans le vide : seul le souffle du geste (swing), pas
             // de bruit de pas parasite.
+
+        case .knife:
+            actionCooldown = 0.38
+            swingDuration = 0.26
+            swingTimer = swingDuration
+            sound.play("knife", volume: 0.7)
+            if let hit = personNearRay(origin: eyePos, dir: dir,
+                                       maxDist: 2.4) {
+                damagePerson(at: hit.index, amount: 55,
+                             point: hit.point, dir: dir, silent: true)
+                showHitmarker()
+                impactHaptic.impactOccurred(intensity: 0.8)
+            } else if let hit = world.raycast(
+                origin: eyePos, direction: dir, maxDistance: 2.4) {
+                spawnImpactBurst(at: hit.point, normal: hit.normal,
+                                 material: hit.material, count: 5,
+                                 speed: 0.6)
+                sound.play("clang", volume: 0.45)
+            }
+
+        case .pistol, .revolver, .autoPistol:
+            firePistol(kind: currentKind, dir: dir)
 
         case .torch:
             break   // géré en continu dans torchTick
@@ -3328,6 +3492,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if dist < blastMeters + 1.6 {
             let dmg = (1 - dist / (blastMeters + 2.2)) * 58
             if dmg > 2 { damage(dmg, reason: "Souffle d'explosion") }
+        }
+        for i in people.indices where people[i].alive {
+            let pd = simd_length(people[i].pos + SIMD3(0, 0.9, 0) - pos)
+            if pd < blastMeters + 2.0 {
+                damagePerson(at: i,
+                             amount: max(10, 90 * (1 - pd / (blastMeters + 2.4))),
+                             point: people[i].pos + SIMD3(0, 1.0, 0),
+                             dir: simd_normalize(
+                                people[i].pos + SIMD3(0.01, 0.5, 0) - pos),
+                             silent: false)
+            }
         }
         for i in world.cameras.indices where world.cameras[i].alive {
             if simd_length(world.cameras[i].pos - pos) < blastMeters + 0.6 {
@@ -3927,9 +4102,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             """)
             nextMissionButton.setTitle(
                 planText(currentContract?.id == "c05"
-                         ? "Fuir vers Cap-Saphir →" : "Retour au QG →"),
+                         ? "Fuir vers Cap-Saphir →"
+                         : "Retour au QG — \(activeProperty().title) →"),
                 for: .normal)
             nextMissionButton.isHidden = false
+            endStayButton.isHidden = false
             actionHeld = false
             gasHeld = false; brakeHeld = false; handbrakeHeld = false
             showScreen(.ended)
@@ -3942,6 +4119,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         Bonus temps .... +\(timeBonus) €
         Total .......... \(total) €\(unlockLine)
         """)
+        endStayButton.isHidden = true
         if case .story(let m) = mode {
             nextMissionButton.isHidden = m >= missions.count
         } else {
@@ -3962,11 +4140,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             endBodyLabel.text = planText("""
             \(reason)
             Butin perdu .... \(lootTaken) objets — \(money) €
-            Le contrat redevient disponible au PC du hangar.
+            Le contrat redevient disponible au PC du QG.
             """)
-            nextMissionButton.setTitle(planText("Retour au QG →"),
-                                       for: .normal)
+            nextMissionButton.setTitle(
+                planText("Retour au QG — \(activeProperty().title) →"),
+                for: .normal)
             nextMissionButton.isHidden = false
+            endStayButton.isHidden = false
             actionHeld = false
             showScreen(.ended)
             return
@@ -3979,6 +4159,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         Butin récupéré . \(lootTaken)/\(required) objets — \(money) €
         Note : préparer trous et explosifs avant le premier vol.
         """)
+        endStayButton.isHidden = true
         nextMissionButton.isHidden = true
         actionHeld = false
         showScreen(.ended)
@@ -4165,6 +4346,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         // Véhicules dynamiques (modèles voxel fusionnés).
         boxes.append(contentsOf: world.vehicleBoxes(drivingIndex: drivingIndex))
+        boxes.append(contentsOf: peopleBoxes())
 
         // Battants de porte en plein pivotement (voxels retirés
         // pendant l'animation, reposés à l'arrivée).
@@ -4532,6 +4714,22 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 lift -= k * 0.03
                 push += k * 0.09
             }
+        case .knife:
+            if swinging {
+                let k = sin(swingT * Float.pi)
+                groupRoll -= k * 0.85
+                groupYaw -= k * 0.45
+                push += k * 0.10
+                lift -= k * 0.04
+            }
+        case .pistol, .revolver, .autoPistol:
+            groupPitch += recoilPhase
+                * (currentKind == .revolver ? 0.20 : 0.10)
+            lift += recoilPhase * 0.015
+            if reloadTimer > 0 {
+                groupPitch -= 0.45
+                lift -= 0.05
+            }
         case .rocket:
             groupPitch += recoilPhase * 0.11
             groupRoll += recoilPhase * 0.04
@@ -4764,6 +4962,53 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 part(0, -0.06, 0.09, 0.02, 0.05, 0.02, accent),
                 part(0, -0.085, 0.07, 0.015, 0.015, 0.07, darkSteel)
             ]
+        case .knife:
+            return [
+                part(0, -0.16, 0.02, 0.07, 0.16, 0.09, grip,
+                     extraPitch: 0.35),
+                part(0, -0.055, 0.075, 0.11, 0.025, 0.11, accent),
+                part(0, 0.02, 0.16, 0.018, 0.09, 0.24, steelLight,
+                     extraPitch: 0.18),
+                part(0, 0.075, 0.30, 0.016, 0.055, 0.14, paper,
+                     extraPitch: 0.32),
+                part(0, 0.115, 0.39, 0.014, 0.025, 0.08, paper,
+                     extraPitch: 0.55),
+                part(0, -0.22, -0.015, 0.09, 0.035, 0.09, darkSteel)
+            ]
+        case .pistol, .revolver, .autoPistol:
+            let longBarrel: Float = currentKind == .revolver ? 0.34 : 0.27
+            var parts = [
+                part(0, 0.02, 0.16, 0.075, 0.10, longBarrel, steel),
+                part(0, 0.085, 0.16, 0.045, 0.035, longBarrel, darkSteel),
+                part(0, 0.02, 0.16 + longBarrel / 2, 0.085, 0.11, 0.035,
+                     ink),
+                part(0, 0.115, 0.16 + longBarrel / 2 - 0.02,
+                     0.02, 0.035, 0.02, accent),
+                part(0, -0.10, 0.03, 0.07, 0.20, 0.10, grip,
+                     extraPitch: 0.22),
+                part(0, -0.205, 0.005, 0.09, 0.035, 0.12, darkSteel),
+                part(0, -0.045, 0.10, 0.018, 0.07, 0.018, accent),
+                part(0, -0.02, 0.015, 0.08, 0.06, 0.08, darkSteel)
+            ]
+            if currentKind == .revolver {
+                parts.append(part(0, -0.01, 0.13, 0.11, 0.11, 0.11,
+                                  darkSteel))
+                parts.append(part(0, -0.01, 0.13, 0.12, 0.05, 0.12,
+                                  accent))
+            }
+            if currentKind == .autoPistol {
+                parts.append(part(0, 0.10, 0.14, 0.05, 0.05, 0.24,
+                                  darkSteel))
+                parts.append(part(0, -0.16, 0.10, 0.06, 0.14, 0.07,
+                                  grip, extraPitch: 0.15))
+            }
+            if recoilPhase > 0.25 {
+                parts.append(part(0, 0.03, 0.16 + longBarrel / 2 + 0.07,
+                                  0.10, 0.10, 0.10,
+                                  SIMD4(1, 0.62, 0.15, 0.9),
+                                  emissive: 1.8))
+            }
+            return parts
         case .matConcrete, .matWood, .matBrick, .matGlass:
             // Cube matériau tenu en main : âme teintée, cadre
             // d'arêtes encre comme un cube de plan, motif propre
@@ -7212,6 +7457,9 @@ extension GameViewController {
         pcView.onBuy = { [weak self] item in
             self?.buyCampaignItem(item)
         }
+        pcView.onBuyProperty = { [weak self] property in
+            self?.buyProperty(property)
+        }
         pcView.onOpenSpecialMaps = { [weak self] in
             guard let self = self else { return }
             self.saveCampaignDelta()
@@ -7269,7 +7517,7 @@ extension GameViewController {
 
     func loadingTitleFor(_ mode: GameMode) -> String {
         switch mode {
-        case .hub: return "Hangar Côtier"
+        case .hub: return activeProperty().title
         case .contract(let id):
             return CampaignCatalog.contract(id)?.title ?? "Contrat"
         case .openWorld: return "Cap-Saphir"
@@ -7285,8 +7533,8 @@ extension GameViewController {
                 state: campaign.state)
                 .filter { !campaign.state.readMails.contains($0.id) }.count
             return unread > 0
-                ? "Hangar Côtier — \(unread) mail(s) sur le PC"
-                : "Hangar Côtier — approche le PC"
+                ? "\(activeProperty().title) — \(unread) mail(s) sur le PC"
+                : "\(activeProperty().title) — approche le PC"
         case .contract:
             return currentContract?.briefing ?? "Contrat accepté"
         case .openWorld:
@@ -7379,10 +7627,12 @@ extension GameViewController {
     // MARK: Préparation des modes campagne
 
     func prepareCampaignWorld(_ newMode: GameMode) {
-        slots = [.sledge, .torch, .charge, .rocket,
-                 .matConcrete, .matWood, .matBrick, .matGlass]
+        // Histoire : aucun matériau de construction dans la hotbar.
+        slots = [.sledge, .torch, .knife, .pistol, .revolver,
+                 .autoPistol, .charge, .rocket]
         chargeAmmo = campaign.state.inventory["charge"] ?? 0
         rocketAmmo = campaign.state.inventory["rocket"] ?? 0
+        bulletAmmo = campaign.state.inventory["bullet"] ?? 24
         if campaign.state.hasUpgrade("armor") { health = 150 }
         alertLevel = 0; alertHeat = 0; policeSpawnTimer = 0
         pendingSpawnYaw = 0
@@ -7392,13 +7642,20 @@ extension GameViewController {
             mission = nil
             contractObjectives = []
             daylight = 0.78
-            world.buildHangarCotier(trophies: campaign.state.trophies)
+            let hq = activeProperty()
+            if hq.id == "hangar" {
+                world.buildHangarCotier(trophies: campaign.state.trophies)
+                pristineKind = "hub"
+            } else {
+                world.buildPropertyHQ(id: hq.id,
+                                      trophies: campaign.state.trophies)
+                pristineKind = "hub-\(hq.id)"
+            }
             pristineHashes = world.brickHashes()
-            pristineKind = "hub"
-            if let delta = loadDelta(kind: "hub") {
+            if let delta = loadDelta(kind: pristineKind) {
                 _ = world.applyDelta(delta)
             }
-            objectiveOverride = "Hangar Côtier · Utiliser le PC"
+            objectiveOverride = "\(hq.title) · QG · Utiliser le PC"
             pendingSpawnYaw = -1.57
         case .contract(let id):
             guard let contract = CampaignCatalog.contract(id) else {
@@ -7608,7 +7865,8 @@ extension GameViewController {
     }
 
     func saveCampaignDelta() {
-        guard pristineKind == "hub" || pristineKind == "openworld",
+        guard pristineKind == "hub" || pristineKind == "openworld"
+                || pristineKind.hasPrefix("hub-"),
               !pristineHashes.isEmpty else { return }
         let kind = pristineKind
         let data = world.encodeDelta(pristineHashes: pristineHashes)
@@ -7625,6 +7883,7 @@ extension GameViewController {
         campaign.update { state in
             state.inventory["charge"] = max(0, chargeAmmo)
             state.inventory["rocket"] = max(0, rocketAmmo)
+            state.inventory["bullet"] = max(0, bulletAmmo)
         }
     }
 
@@ -7666,6 +7925,7 @@ extension GameViewController {
         if campaign.buy(item) {
             chargeAmmo = campaign.state.inventory["charge"] ?? chargeAmmo
             rocketAmmo = campaign.state.inventory["rocket"] ?? rocketAmmo
+            bulletAmmo = campaign.state.inventory["bullet"] ?? bulletAmmo
             rebuildHotbar()
             sound.play("success", volume: 0.7)
             toast("\(item.title) — installé")
@@ -7700,7 +7960,9 @@ extension GameViewController {
     // MARK: Interaction PC / objectifs
 
     @objc func interactPromptTapped() {
-        if isHub, let pc = world.campaignMarkers["pc"],
+        if (isHub || (mode == .openWorld
+                      && campaign.state.activeHQ == "villa")),
+           let pc = world.campaignMarkers["pc"],
            simd_length(playerPos - pc) < 4.2 {
             actionHeld = false
             gasHeld = false; brakeHeld = false; handbrakeHeld = false
@@ -7709,11 +7971,29 @@ extension GameViewController {
             view.bringSubviewToFront(pcView)
             return
         }
+        if mode == .openWorld,
+           let property = nearbyPropertySign() {
+            buyProperty(property)
+            return
+        }
         if let objective = currentObjective(),
            objective.kind == .interact,
            simd_length(playerPos - objective.target) < objective.radius + 1 {
             completeCurrentObjective()
         }
+    }
+
+    func nearbyPropertySign() -> PropertyDef? {
+        for property in CampaignCatalog.properties
+        where property.id != "hangar"
+            && campaign.state.activeHQ != property.id {
+            if let marker = world.campaignMarkers[
+                "property-\(property.id)"],
+               simd_length(playerPos - marker) < 4.5 {
+                return property
+            }
+        }
+        return nil
     }
 
     func refreshCampaignHUD() {
@@ -7731,9 +8011,16 @@ extension GameViewController {
         }
         var prompt: String? = nil
         if screen == .playing && drivingIndex == nil && isCampaign {
-            if isHub, let pc = world.campaignMarkers["pc"],
+            if (isHub || (mode == .openWorld
+                          && campaign.state.activeHQ == "villa")),
+               let pc = world.campaignMarkers["pc"],
                simd_length(playerPos - pc) < 4.2 {
                 prompt = "Utiliser PC"
+            } else if mode == .openWorld,
+                      let property = nearbyPropertySign() {
+                prompt = campaign.state.ownsProperty(property.id)
+                    ? "Déplacer le QG + PC : \(property.title)"
+                    : "Acheter \(property.title) — \(property.price) € · QG + PC ici"
             } else if let objective = currentObjective(),
                       objective.kind == .interact,
                       simd_length(playerPos - objective.target)
@@ -8100,13 +8387,32 @@ extension GameViewController {
                 color: SIMD4(1, 0.353, 0, 0.20),
                 emissive: 0.35))
         }
-        if let pc = world.campaignMarkers["pc"], isHub {
+        if let pc = world.campaignMarkers["pc"], isHub || mode == .openWorld {
             let blink: Float = sin(elapsed * 3) > 0 ? 1.1 : 0.5
             boxes.append(BoxInstance(
                 center: pc + SIMD3(0, 0.35, 0),
                 size: SIMD3(0.7, 0.5, 0.06),
                 yaw: 0, pitch: 0,
                 color: SIMD4(0.25, 0.55, 1, 1), emissive: blink))
+        }
+        // Panneaux propriétés à vendre / QG déplaçable.
+        for property in CampaignCatalog.properties
+        where property.id != "hangar" {
+            guard let marker = world.campaignMarkers[
+                "property-\(property.id)"] else { continue }
+            let active = campaign.state.activeHQ == property.id
+            let owned = campaign.state.ownsProperty(property.id)
+            boxes.append(BoxInstance(
+                center: marker + SIMD3(0, 0.8, 0),
+                size: SIMD3(1.5, 1.0, 0.10), yaw: 0, pitch: 0,
+                color: active ? SIMD4(0.15, 0.75, 0.35, 1)
+                    : owned ? SIMD4(0.25, 0.55, 1, 1)
+                    : SIMD4(1, 0.353, 0, 1),
+                emissive: 0.55))
+            boxes.append(BoxInstance(
+                center: marker + SIMD3(0, 0.15, 0),
+                size: SIMD3(0.12, 0.7, 0.12), yaw: 0, pitch: 0,
+                color: SIMD4(0.16, 0.16, 0.18, 1), emissive: 0))
         }
         if alertLevel >= 1 {
             boxes.append(BoxInstance(
@@ -8132,6 +8438,596 @@ extension GameViewController {
                     center: landmark.center, size: landmark.size,
                     yaw: 0, pitch: 0, color: landmark.color,
                     emissive: mode == .transition ? 0.22 : 0.05))
+            }
+        }
+        return boxes
+    }
+}
+
+
+// MARK: - Humains voxel, sang voxel, couteau et pistolets
+
+extension GameViewController {
+    func activeProperty() -> PropertyDef {
+        CampaignCatalog.properties.first {
+            $0.id == campaign.state.activeHQ
+        } ?? CampaignCatalog.properties[0]
+    }
+
+    func buyProperty(_ property: PropertyDef) {
+        let owned = campaign.state.ownsProperty(property.id)
+        guard campaign.state.activeHQ != property.id else { return }
+        guard owned || campaign.state.cash >= property.price else {
+            toast("Cash insuffisant pour \(property.title)")
+            sound.play("empty", volume: 0.7)
+            return
+        }
+        campaign.update { state in
+            if !owned {
+                state.cash -= property.price
+                state.totalSpent += property.price
+                state.setFlag("property-\(property.id)")
+            }
+            state.flags.removeAll { $0.hasPrefix("hq-") }
+            state.setFlag("hq-\(property.id)")
+        }
+        sound.play("success", volume: 0.9)
+        toast("\(property.title) : nouveau QG, PC déplacé")
+        // Le QG et le PC déménagent : rechargement propre du hub
+        // dans la propriété active, delta de l'ancien QG sauvé.
+        startCampaign(mode: .hub, title: property.title,
+                      objective: "Nouveau QG — le PC est ici")
+    }
+
+    // MARK: Personnes
+
+    func personNearRay(origin: SIMD3<Float>, dir: SIMD3<Float>,
+                       maxDist: Float)
+        -> (index: Int, distance: Float, point: SIMD3<Float>,
+            head: Bool)? {
+        var best: (Int, Float, SIMD3<Float>, Bool)? = nil
+        for (i, person) in people.enumerated() where person.alive {
+            for (offset, radius, head) in
+                [(Float(1.58), Float(0.24), true),
+                 (Float(1.05), Float(0.38), false),
+                 (Float(0.45), Float(0.34), false)] {
+                let center = person.pos + SIMD3(0, offset, 0)
+                let to = center - origin
+                let along = simd_dot(to, dir)
+                guard along > 0, along < maxDist else { continue }
+                let closest = origin + dir * along
+                if simd_length(center - closest) < radius,
+                   best == nil || along < best!.1 {
+                    best = (i, along, closest, head)
+                }
+            }
+        }
+        // Jamais à travers un mur : le voxel le plus proche gagne.
+        if let b = best,
+           let wall = world.raycast(origin: origin, direction: dir,
+                                    maxDistance: maxDist),
+           wall.distance < b.1 - 0.05 {
+            return nil
+        }
+        return best
+    }
+
+    func spawnBloodBurst(at point: SIMD3<Float>, dir: SIMD3<Float>,
+                         count: Int) {
+        let reds: [SIMD4<Float>] = [
+            SIMD4(0.62, 0.04, 0.04, 1), SIMD4(0.82, 0.08, 0.06, 1),
+            SIMD4(0.45, 0.02, 0.03, 1)]
+        for _ in 0..<count {
+            let life = Float.random(in: 0.45...1.0)
+            particles.append(Particle(
+                pos: point,
+                vel: dir * Float.random(in: 0.6...2.4)
+                    + SIMD3(Float.random(in: -1.2...1.2),
+                            Float.random(in: 0.4...2.2),
+                            Float.random(in: -1.2...1.2)),
+                life: life, maxLife: life,
+                size: Float.random(in: 0.035...0.075),
+                color: reds.randomElement() ?? reds[0],
+                gravity: 11, drag: 0.4))
+        }
+        trimParticles()
+    }
+
+    func damagePerson(at index: Int, amount: Float,
+                      point: SIMD3<Float>, dir: SIMD3<Float>,
+                      silent: Bool) {
+        guard people.indices.contains(index), people[index].alive
+        else { return }
+        people[index].health -= amount
+        people[index].panicTimer = 6
+        spawnBloodBurst(at: point, dir: dir,
+                        count: amount > 60 ? 26 : 16)
+        sound.play("hurt", volume: 0.75)
+        if isCampaign {
+            if people[index].role == .police
+                || people[index].role == .delorme {
+                raiseAlert(minimum: 3, reason: "Police attaquée")
+            } else if !silent {
+                raiseAlert(minimum: 2, reason: "Coups de feu")
+            } else if people.contains(where: {
+                $0.alive && $0.role == .police
+                    && simd_length($0.pos - playerPos) < 18
+            }) {
+                raiseAlert(minimum: 2, reason: "Témoin policier")
+            }
+        } else if isMission && !silent {
+            triggerAlarm(reason: "Coups de feu !")
+        }
+        if people[index].health <= 0 {
+            people[index].health = 0
+            people[index].deadTimer = 0
+            spawnBloodBurst(at: people[index].pos + SIMD3(0, 1, 0),
+                            dir: dir, count: 34)
+            // Chute en débris voxel aux couleurs du corps.
+            for colorMat in [Mat.red, Mat.fabric, Mat.wood] {
+                addRubbleChunks([RubbleChunk(
+                    pos: people[index].pos + SIMD3(0, 0.7, 0),
+                    vel: dir * 1.2 + SIMD3(0, 1.4, 0),
+                    material: colorMat, size: 0.2, voxelCount: 2,
+                    yaw: people[index].yaw, pitch: 0,
+                    spinYaw: 2, spinPitch: 3)])
+            }
+            toast("\(people[index].name) est au sol")
+            if isCampaign {
+                raiseAlert(minimum: people[index].role == .police ? 4 : 3,
+                           reason: "Homme à terre")
+            }
+        }
+    }
+
+    func firePistol(kind: ToolKind, dir: SIMD3<Float>) {
+        if reloadTimer > 0 { return }
+        var mag = magazine[kind] ?? kind.magazineSize
+        if mag <= 0 {
+            if bulletAmmo == 0 {
+                toast("Plus de cartouches — boutique du PC")
+                sound.play("empty", volume: 0.7)
+                actionCooldown = 0.4
+                return
+            }
+            reloadTimer = kind.reloadTime
+            sound.play("reload", volume: 0.8)
+            toast("Rechargement…")
+            actionCooldown = kind.reloadTime
+            return
+        }
+        mag -= 1
+        magazine[kind] = mag
+        actionCooldown = kind.shotCooldown
+        swingTimer = 0
+        recoilTimer = 0.28
+        sound.play(kind == .revolver ? "gunshot-heavy" : "gunshot",
+                   volume: 0.95)
+        shake = min(0.5, shake + (kind == .revolver ? 0.16 : 0.07))
+        impactHaptic.impactOccurred(intensity: 0.7)
+        // Dispersion propre à chaque pistolet.
+        let spread: Float = kind == .autoPistol ? 0.035
+            : kind == .revolver ? 0.006 : 0.014
+        var shotDir = dir + SIMD3(
+            Float.random(in: -spread...spread),
+            Float.random(in: -spread...spread),
+            Float.random(in: -spread...spread))
+        shotDir = simd_normalize(shotDir)
+        let range: Float = 90
+        let wall = world.raycast(origin: eyePos, direction: shotDir,
+                                 maxDistance: range)
+        let vehicle = world.raycastVehicles(
+            origin: eyePos, direction: shotDir, maxDistance: range)
+        let person = personNearRay(origin: eyePos, dir: shotDir,
+                                   maxDist: range)
+        // Flash de bouche + traceur voxel.
+        let muzzle = eyePos + shotDir * 0.7
+        for _ in 0..<7 {
+            particles.append(Particle(
+                pos: muzzle,
+                vel: shotDir * Float.random(in: 2...5),
+                life: 0.12, maxLife: 0.12,
+                size: Float.random(in: 0.08...0.16),
+                color: SIMD4(1, 0.62, 0.15, 0.95), gravity: -1))
+        }
+        explosionFlash = (pos: muzzle, timer: 0.07)
+        let hitDist = min(person?.distance ?? range,
+                          min(wall?.distance ?? range,
+                              vehicle?.distance ?? range))
+        var tracer = muzzle
+        let steps = max(1, Int(hitDist / 1.6))
+        for _ in 0..<steps {
+            tracer += shotDir * 1.6
+            particles.append(Particle(
+                pos: tracer, vel: shotDir * 6,
+                life: 0.10, maxLife: 0.10, size: 0.035,
+                color: SIMD4(1, 0.80, 0.30, 0.9), gravity: 0))
+        }
+        if let person = person,
+           person.distance <= (wall?.distance ?? range),
+           person.distance <= (vehicle?.distance ?? range) {
+            let falloff = clampf(1 - person.distance / 140, 0.45, 1)
+            damagePerson(
+                at: person.index,
+                amount: kind.shotDamage * falloff
+                    * (person.head ? 2.2 : 1),
+                point: person.point, dir: shotDir, silent: false)
+            showHitmarker()
+        } else if let vehicle = vehicle,
+                  vehicle.distance <= (wall?.distance ?? range) {
+            _ = world.damageVehicleSphere(
+                index: vehicle.index, center: vehicle.point,
+                radius: kind == .revolver ? 0.30 : 0.18,
+                ignite: false)
+            spawnImpactBurst(at: vehicle.point, normal: shotDir * -1,
+                             material: vehicle.material, count: 10,
+                             speed: 1)
+            showHitmarker()
+        } else if let wall = wall {
+            // Impact voxel : petit éclat, verre et bois cèdent.
+            if Mat.hardness(wall.material) <= 2 {
+                let center = SIMD3<Float>(
+                    Float(wall.voxel.0) + 0.5,
+                    Float(wall.voxel.1) + 0.5,
+                    Float(wall.voxel.2) + 0.5)
+                let result = world.destroySphere(
+                    centerVoxel: center, radius: 1.1,
+                    maxHardness: 2, power: 1.2, igniteRim: false)
+                particles.append(contentsOf: result.particles)
+                addRubbleChunks(result.chunks)
+                scheduleCollapse()
+            }
+            spawnImpactBurst(at: wall.point, normal: wall.normal,
+                             material: wall.material, count: 9,
+                             speed: 0.9)
+        }
+        if isCampaign {
+            raiseAlert(minimum: 2, reason: "Coups de feu")
+        } else if isMission {
+            triggerAlarm(reason: "Coups de feu !")
+        }
+        if mag == 0 && bulletAmmo != 0 {
+            reloadTimer = kind.reloadTime
+            sound.play("reload", volume: 0.7)
+        }
+        refreshHotbarSelection()
+        trimParticles()
+    }
+
+    func updateReload(dt: Float) {
+        guard reloadTimer > 0 else { return }
+        reloadTimer -= dt
+        if reloadTimer <= 0 {
+            let kind = currentKind
+            if kind.isPistol {
+                let need = kind.magazineSize - (magazine[kind] ?? 0)
+                let take = bulletAmmo < 0 ? need
+                    : min(need, bulletAmmo)
+                magazine[kind] = (magazine[kind] ?? 0) + take
+                if bulletAmmo > 0 { bulletAmmo -= take }
+                refreshHotbarSelection()
+            }
+        }
+    }
+
+    // MARK: Population
+
+    func makePerson(name: String, role: PersonRole,
+                    x: Float, z: Float,
+                    shirt: SIMD4<Float>, pants: SIMD4<Float>,
+                    health: Float = 100) -> PersonState {
+        let ground = world.groundHeightAt(
+            x: x, z: z, fromY: World.groundMeters + 6)
+            ?? World.groundMeters
+        return PersonState(
+            name: name, role: role,
+            pos: SIMD3(x, ground, z),
+            yaw: Float.random(in: 0...6.28),
+            health: health,
+            speed: role == .police ? 2.2 : 1.35,
+            phase: Float.random(in: 0...6.28),
+            wanderTarget: SIMD3(x, ground, z),
+            shirt: shirt, pants: pants)
+    }
+
+    func spawnPeopleForMode() {
+        people.removeAll()
+        let civilianShirts: [SIMD4<Float>] = [
+            SIMD4(0.75, 0.30, 0.22, 1), SIMD4(0.25, 0.45, 0.75, 1),
+            SIMD4(0.30, 0.62, 0.35, 1), SIMD4(0.85, 0.70, 0.25, 1),
+            SIMD4(0.55, 0.35, 0.65, 1), SIMD4(0.90, 0.88, 0.85, 1)]
+        let pants = SIMD4<Float>(0.18, 0.20, 0.28, 1)
+        func civilians(_ spots: [(Float, Float)]) {
+            for (i, spot) in spots.enumerated() {
+                people.append(makePerson(
+                    name: "Civil \(i + 1)", role: .civilian,
+                    x: spot.0, z: spot.1,
+                    shirt: civilianShirts[i % civilianShirts.count],
+                    pants: pants))
+            }
+        }
+        switch mode {
+        case .hub:
+            people.append(makePerson(
+                name: "Milo « Le Carrossier »", role: .milo,
+                x: 40, z: 36, shirt: SIMD4(0.95, 0.45, 0.10, 1),
+                pants: pants))
+            civilians([(52, 66), (30, 70)])
+        case .contract(let id):
+            switch id {
+            case "c03":
+                people.append(makePerson(
+                    name: "Viktor Krol", role: .krol, x: 82, z: 52,
+                    shirt: SIMD4(0.10, 0.10, 0.14, 1),
+                    pants: SIMD4(0.08, 0.08, 0.10, 1), health: 160))
+                civilians([(70, 66), (92, 66), (80, 40)])
+            case "c05":
+                for i in 0..<4 {
+                    people.append(makePerson(
+                        name: "Policier \(i + 1)", role: .police,
+                        x: 34 + Float(i * 9), z: 78,
+                        shirt: SIMD4(0.12, 0.25, 0.65, 1),
+                        pants: SIMD4(0.08, 0.10, 0.25, 1),
+                        health: 130))
+                }
+                people.append(makePerson(
+                    name: "Milo « Le Carrossier »", role: .milo,
+                    x: 44, z: 44, shirt: SIMD4(0.95, 0.45, 0.10, 1),
+                    pants: pants))
+            case "c02", "c04":
+                civilians([(58, 72), (82, 72)])
+                people.append(makePerson(
+                    name: "Garde du dépôt", role: .police,
+                    x: 69, z: 70, shirt: SIMD4(0.12, 0.25, 0.65, 1),
+                    pants: SIMD4(0.08, 0.10, 0.25, 1), health: 120))
+            default:
+                civilians([(66, 70), (84, 66)])
+            }
+        case .openWorld:
+            people.append(makePerson(
+                name: "Milo « Le Carrossier »", role: .milo,
+                x: 80, z: 50, shirt: SIMD4(0.95, 0.45, 0.10, 1),
+                pants: pants))
+            people.append(makePerson(
+                name: "Nora Haddad", role: .nora, x: 24, z: 100,
+                shirt: SIMD4(0.10, 0.55, 0.55, 1), pants: pants))
+            people.append(makePerson(
+                name: "Viktor Krol", role: .krol, x: 86, z: 54,
+                shirt: SIMD4(0.10, 0.10, 0.14, 1),
+                pants: SIMD4(0.08, 0.08, 0.10, 1), health: 160))
+            people.append(makePerson(
+                name: "Élise Varenne", role: .varenne, x: 138, z: 88,
+                shirt: SIMD4(0.65, 0.08, 0.18, 1),
+                pants: SIMD4(0.10, 0.10, 0.12, 1), health: 160))
+            people.append(makePerson(
+                name: "Commissaire Marc Delorme", role: .delorme,
+                x: 149, z: 92, shirt: SIMD4(0.08, 0.16, 0.45, 1),
+                pants: SIMD4(0.06, 0.08, 0.20, 1), health: 200))
+            civilians([(70, 66), (96, 84), (30, 90), (52, 96),
+                       (118, 58), (136, 70), (112, 108), (128, 96),
+                       (180, 120), (220, 160), (260, 90), (200, 210)])
+        case .story, .sandbox, .customMission, .customSandbox:
+            civilians([(70, 66), (92, 66), (80, 40), (30, 52)])
+        case .transition:
+            civilians([(60, 66), (100, 66)])
+        }
+    }
+
+    func updatePeople(dt: Float) {
+        updateReload(dt: dt)
+        // Police à pied : renforts avec l'alerte, plafond partagé.
+        peopleSpawnTimer -= dt
+        if isCampaign && alertLevel >= 2 && peopleSpawnTimer <= 0 {
+            peopleSpawnTimer = 7
+            let footPolice = people.filter {
+                $0.alive && $0.role == .police
+            }.count
+            if footPolice < alertLevel && people.count < 24 {
+                let angle = Float.random(in: 0...6.283)
+                let px = clampf(playerPos.x + cos(angle) * 26,
+                                2, Float(World.width) * 0.1 - 2)
+                let pz = clampf(playerPos.z + sin(angle) * 26,
+                                2, Float(World.depth) * 0.1 - 2)
+                people.append(makePerson(
+                    name: "Policier", role: .police, x: px, z: pz,
+                    shirt: SIMD4(0.12, 0.25, 0.65, 1),
+                    pants: SIMD4(0.08, 0.10, 0.25, 1), health: 130))
+            }
+        }
+        for i in people.indices {
+            if !people[i].alive {
+                if people[i].deadTimer >= 0 {
+                    people[i].deadTimer += dt
+                }
+                continue
+            }
+            people[i].panicTimer = max(0, people[i].panicTimer - dt)
+            people[i].shootTimer -= dt
+            let toPlayer = playerPos - people[i].pos
+            let distPlayer = simd_length(
+                SIMD3(toPlayer.x, 0, toPlayer.z))
+            var target = people[i].wanderTarget
+            var speed = people[i].speed
+            if people[i].role == .police
+                || people[i].role == .delorme {
+                if isCampaign && alertLevel >= 2 {
+                    target = playerPos
+                    speed = 3.4
+                    // Tir policier : LOS courte, cadence lente.
+                    if distPlayer < 26 && distPlayer > 4
+                        && people[i].shootTimer <= 0
+                        && world.lineOfSight(
+                            from: people[i].pos + SIMD3(0, 1.5, 0),
+                            to: eyePos) {
+                        people[i].shootTimer =
+                            Float.random(in: 1.1...1.9)
+                        sound.play("gunshot",
+                                   volume: clampf(1 - distPlayer / 34,
+                                                  0.15, 0.9))
+                        spawnBloodBurst(
+                            at: people[i].pos + SIMD3(0, 1.45, 0),
+                            dir: simd_normalize(toPlayer), count: 2)
+                        if Float.random(in: 0...1)
+                            < clampf(0.62 - distPlayer * 0.014,
+                                     0.12, 0.55) {
+                            damage(9, reason: "Tir de police")
+                            spawnBloodBurst(at: eyePos,
+                                            dir: toPlayer * -1,
+                                            count: 6)
+                        }
+                    }
+                    if distPlayer < 3.2 {
+                        target = people[i].pos
+                        speed = 0
+                    }
+                }
+            } else if people[i].panicTimer > 0
+                        || (alarmTriggered && distPlayer < 16) {
+                // Fuite à l'opposé du joueur / du danger.
+                target = people[i].pos
+                    - simd_normalize(SIMD3(toPlayer.x, 0, toPlayer.z)
+                                     + SIMD3(0.001, 0, 0)) * 14
+                speed = 3.8
+            } else {
+                people[i].wanderTimer -= dt
+                if people[i].wanderTimer <= 0
+                    || simd_length(target - people[i].pos) < 1.2 {
+                    people[i].wanderTimer =
+                        Float.random(in: 3...8)
+                    people[i].wanderTarget = SIMD3(
+                        clampf(people[i].pos.x
+                               + Float.random(in: -16...16),
+                               2, Float(World.width) * 0.1 - 2),
+                        people[i].pos.y,
+                        clampf(people[i].pos.z
+                               + Float.random(in: -16...16),
+                               2, Float(World.depth) * 0.1 - 2))
+                    target = people[i].wanderTarget
+                }
+            }
+            let delta = SIMD3(target.x - people[i].pos.x, 0,
+                              target.z - people[i].pos.z)
+            let dist = simd_length(delta)
+            if dist > 0.35 && speed > 0 {
+                let dir = delta / dist
+                people[i].yaw = atan2(dir.x, -dir.z)
+                let step = min(dist, speed * dt)
+                let next = people[i].pos + dir * step
+                let ground = world.groundHeightAt(
+                    x: next.x, z: next.z,
+                    fromY: people[i].pos.y + 2.2)
+                if let ground = ground,
+                   abs(ground - people[i].pos.y) < 1.1,
+                   !world.isSolidAt(next + SIMD3(0, 0.9, 0)),
+                   !world.isSolidAt(next + SIMD3(0, 1.6, 0)) {
+                    people[i].pos = SIMD3(next.x, ground, next.z)
+                    people[i].phase += dt * speed * 3.4
+                } else {
+                    people[i].wanderTimer = 0
+                    people[i].wanderTarget = people[i].pos
+                }
+            }
+        }
+        people.removeAll { !$0.alive && $0.deadTimer > 14 }
+    }
+
+    func peopleBoxes() -> [BoxInstance] {
+        var boxes: [BoxInstance] = []
+        boxes.reserveCapacity(people.count * 16)
+        for person in people {
+            let dist = simd_length(person.pos - playerPos)
+            if dist > 85 { continue }
+            let dead = !person.alive
+            let fall = dead ? min(1, max(0, person.deadTimer) * 2.4) : 0
+            let swing = dead ? 0 : sin(person.phase) * 0.55
+            let bob = dead ? 0 : abs(cos(person.phase)) * 0.05
+            let yaw = person.yaw
+            let fwd = SIMD3<Float>(sin(yaw), 0, -cos(yaw))
+            let right = SIMD3<Float>(cos(yaw), 0, sin(yaw))
+            func part(_ local: SIMD3<Float>, _ size: SIMD3<Float>,
+                      _ color: SIMD4<Float>,
+                      pitch: Float = 0) -> BoxInstance {
+                // Chute : le corps pivote vers l'arrière au sol.
+                let laid = SIMD3(local.x,
+                                 local.y * (1 - fall) + 0.16 * fall,
+                                 local.z - fall * local.y * 0.85)
+                let center = person.pos
+                    + right * laid.x + SIMD3(0, laid.y + bob, 0)
+                    + fwd * laid.z
+                return BoxInstance(
+                    center: center, size: size,
+                    yaw: yaw, pitch: pitch - fall * 1.35,
+                    color: color, emissive: 0)
+            }
+            let skin = person.skin
+            // Jambes + mollets animés opposés, torse, bras, tête.
+            boxes.append(part(SIMD3(-0.13, 0.62, swing * 0.16),
+                              SIMD3(0.17, 0.62, 0.20), person.pants,
+                              pitch: swing * 0.5))
+            boxes.append(part(SIMD3(0.13, 0.62, -swing * 0.16),
+                              SIMD3(0.17, 0.62, 0.20), person.pants,
+                              pitch: -swing * 0.5))
+            boxes.append(part(SIMD3(-0.13, 0.20, swing * 0.30),
+                              SIMD3(0.15, 0.42, 0.17), person.pants,
+                              pitch: -swing * 0.35))
+            boxes.append(part(SIMD3(0.13, 0.20, -swing * 0.30),
+                              SIMD3(0.15, 0.42, 0.17), person.pants,
+                              pitch: swing * 0.35))
+            boxes.append(part(SIMD3(-0.13, 0.035, swing * 0.38 + 0.05),
+                              SIMD3(0.16, 0.07, 0.30),
+                              SIMD4(0.08, 0.08, 0.09, 1)))
+            boxes.append(part(SIMD3(0.13, 0.035, -swing * 0.38 + 0.05),
+                              SIMD3(0.16, 0.07, 0.30),
+                              SIMD4(0.08, 0.08, 0.09, 1)))
+            boxes.append(part(SIMD3(0, 1.12, 0),
+                              SIMD3(0.52, 0.66, 0.28), person.shirt))
+            boxes.append(part(SIMD3(0, 0.82, 0),
+                              SIMD3(0.46, 0.10, 0.26),
+                              SIMD4(0.10, 0.10, 0.11, 1)))
+            let armSwing = person.role == .police && alertLevel >= 2
+                ? 0 : swing
+            boxes.append(part(SIMD3(-0.36, 1.12, -armSwing * 0.14),
+                              SIMD3(0.15, 0.60, 0.17), person.shirt,
+                              pitch: -armSwing * 0.45))
+            boxes.append(part(SIMD3(0.36, 1.12, armSwing * 0.14),
+                              SIMD3(0.15, 0.60, 0.17), person.shirt,
+                              pitch: armSwing * 0.45))
+            boxes.append(part(SIMD3(-0.36, 0.78, -armSwing * 0.26),
+                              SIMD3(0.13, 0.16, 0.14), skin))
+            boxes.append(part(SIMD3(0.36, 0.78, armSwing * 0.26),
+                              SIMD3(0.13, 0.16, 0.14), skin))
+            boxes.append(part(SIMD3(0, 1.62, 0),
+                              SIMD3(0.34, 0.36, 0.32), skin))
+            boxes.append(part(SIMD3(0, 1.82, -0.02),
+                              SIMD3(0.37, 0.10, 0.35), person.hair))
+            boxes.append(part(SIMD3(-0.09, 1.64, 0.165),
+                              SIMD3(0.05, 0.05, 0.02),
+                              SIMD4(0.05, 0.05, 0.06, 1)))
+            boxes.append(part(SIMD3(0.09, 1.64, 0.165),
+                              SIMD3(0.05, 0.05, 0.02),
+                              SIMD4(0.05, 0.05, 0.06, 1)))
+            if person.role == .police || person.role == .delorme {
+                boxes.append(part(SIMD3(0, 1.90, 0.04),
+                                  SIMD3(0.40, 0.09, 0.40),
+                                  SIMD4(0.08, 0.16, 0.45, 1)))
+                boxes.append(part(SIMD3(0, 1.20, 0.155),
+                                  SIMD3(0.30, 0.34, 0.03),
+                                  SIMD4(0.95, 0.80, 0.20, 1)))
+                if alertLevel >= 2 && !dead {
+                    // Pistolet policier pointé devant.
+                    boxes.append(part(SIMD3(0.36, 1.32, 0.34),
+                                      SIMD3(0.07, 0.10, 0.34),
+                                      SIMD4(0.08, 0.08, 0.09, 1)))
+                }
+            }
+            if dead {
+                // Flaque de sang voxel plate sous le corps.
+                boxes.append(BoxInstance(
+                    center: person.pos + SIMD3(0, 0.035, 0),
+                    size: SIMD3(1.15, 0.05, 1.55),
+                    yaw: yaw, pitch: 0,
+                    color: SIMD4(0.55, 0.04, 0.04, 0.92),
+                    emissive: 0))
             }
         }
         return boxes

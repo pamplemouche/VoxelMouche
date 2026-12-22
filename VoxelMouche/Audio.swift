@@ -528,6 +528,41 @@ final class SoundEngine {
             generator: noteSequence([(1_567.98, 0, 0.09),
                                      (1_567.98, 0.13, 0.12)]))
 
+        var gunNoise = NoiseGenerator(seed: 0xB0B0_0010)
+        var gunSmoothed: Float = 0
+        add("gunshot", duration: 0.28) { time, _ in
+            gunSmoothed += 0.55 * (gunNoise.next() - gunSmoothed)
+            let thump = sine(frequency: 150 * exp(-18 * time) + 55,
+                             time: time) * 0.8
+            return (gunSmoothed * 2.2 + thump)
+                * envelope(time: time, duration: 0.28, decay: 7)
+        }
+        var heavyNoise = NoiseGenerator(seed: 0xB0B0_0011)
+        var heavySmoothed: Float = 0
+        add("gunshot-heavy", duration: 0.45) { time, _ in
+            heavySmoothed += 0.35 * (heavyNoise.next() - heavySmoothed)
+            let thump = sine(frequency: 110 * exp(-12 * time) + 42,
+                             time: time) * 1.0
+            return (heavySmoothed * 2.6 + thump)
+                * envelope(time: time, duration: 0.45, decay: 5)
+        }
+        var knifeNoise = NoiseGenerator(seed: 0xB0B0_0012)
+        var knifePrev: Float = 0
+        add("knife", duration: 0.18) { time, _ in
+            let white = knifeNoise.next()
+            let hiss = white - knifePrev
+            knifePrev = white
+            let opening = Float(sin(Double.pi * min(1, time / 0.18)))
+            return hiss * 0.55 * opening
+        }
+        add("reload", duration: 0.35,
+            generator: noteSequence([(720, 0, 0.06), (480, 0.12, 0.06),
+                                     (980, 0.24, 0.08)]))
+        add("hurt", duration: 0.22) { time, _ in
+            sine(frequency: 240 * exp(-6 * time) + 120, time: time)
+                * 0.55 * envelope(time: time, duration: 0.22, decay: 4)
+        }
+
         return result
     }
 

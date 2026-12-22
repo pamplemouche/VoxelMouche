@@ -226,7 +226,8 @@ extension World {
     private func buildEstateGround() {
         // Plage et mer voxel de bord ; au-delà, mer analytique shader.
         setSurfaceRect(0, 1599, 1000, 1119, Mat.sand)
-        setSurfaceRect(0, 1599, 1120, 1279, Mat.water)
+        setSurfaceRect(0, World.width - 1, 1120, World.depth - 1, Mat.water)
+        setSurfaceRect(1600, World.width - 1, 0, 1119, Mat.water)
         // Allée principale + raccords parking / bretelle / hangar.
         setSurfaceRect(40, 980, 380, 439, Mat.asphalt)
         setSurfaceRect(120, 200, 440, 459, Mat.pavement)

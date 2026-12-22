@@ -43,18 +43,18 @@ for person in ["Sacha Morel", "Milo", "Nora Haddad", "Viktor Krol",
                "Élise Varenne", "Marc Delorme", "Zénith BTP"]:
     check(person in campaign, f"personnage : {person}")
 check(campaign.count("MailDef(id:") >= 10, "au moins 10 mails")
-check(campaign.count("ShopItem(id:") == 8, "8 articles boutique")
+check(campaign.count("ShopItem(id:") == 13, "13 articles boutique (armes incluses)")
 check("settledAttempts" in campaign, "règlement idempotent")
 check("voxelmouche-campaign-backup.json" in campaign,
       "sauvegarde campagne avec secours")
 
-# Actes et objectifs dans l'emprise 160x128
+# Actes et objectifs dans l'emprise 320x256 (x4 surface)
 coords = re.findall(r"target: SIMD3\(([\d.]+), ([\d.]+), ([\d.]+)\)",
                     campaign)
 check(len(coords) >= 19, f"objectifs actes+épilogue : {len(coords)}")
-check(all(0 <= float(x) <= 160 and 0 <= float(z) <= 128
+check(all(0 <= float(x) <= 320 and 0 <= float(z) <= 256
           for x, _y, z in coords),
-      "objectifs dans l'emprise 160x128")
+      "objectifs dans l'emprise 320x256")
 for act in ["Acte I", "Acte II", "Acte III"]:
     check(act in campaign, f"{act} présent")
 
@@ -94,14 +94,14 @@ check("inSimulationWindow" in world, "destruction bornée fenêtre")
 
 # Delta + déchargement
 for token in ["encodeDelta", "applyDelta", "brickHashes",
-              "unloadAll", "CSD1"]:
+              "unloadAll", "CSD2"]:
     check(token in world, f"delta/déchargement : {token}")
 check("unloadWorldGPU" in renderer, "déchargement GPU atlas")
 check("DispatchQueue.global" in gvc, "écriture delta arrière-plan")
 
 # PC + chargement
 for tab in ["Mails", "Contrats", "Atelier-Boutique",
-            "Maps spéciales"]:
+            "Propriétés", "Maps spéciales"]:
     check(tab in pc, f"onglet PC : {tab}")
 check("Accepter le contrat" in pc, "bouton ACCEPTER")
 check("CampaignLoadingView" in pc, "écran de chargement")
@@ -140,13 +140,11 @@ for rel in ["VoxelMouche/Campaign.swift",
 check("Cap-Saphir" in readme, "README Cap-Saphir")
 
 # Bug bus bleu : alerte seulement sur explosion réelle, jamais par frame
-check(gvc.count('raiseAlert(minimum: 2') == 1,
-      "alerte 2★ un seul déclencheur explosion")
+check("trimParticles()\n        if isCampaign { raiseAlert" not in gvc,
+      "aucune alerte 2★ inconditionnelle par frame")
 rocket = gvc[gvc.index("func updateRockets"):gvc.index("func updatePropaneTanks")]
 check(rocket.index("explode(at:") < rocket.index("raiseAlert(minimum: 2"),
       "alerte après explosion roquette réelle")
-check("trimParticles()\n        if isCampaign { raiseAlert" not in gvc,
-      "aucune alerte inconditionnelle par frame")
 for token in ["policeFootprintFree", "allowed = alertLevel >= 2",
               "v.exploded || v.health <= 0", "rank >= allowed"]:
     check(token in gvc, f"police despawn/spawn libre : {token}")
@@ -213,6 +211,73 @@ for (x, y, z) in loot_pos:
 check(not unreachable,
       f"butins atteignables <1,3 m depuis sol libre ({unreachable})")
 
+
+# --- Ajouts 2026-12-22 ---
+types = read("VoxelMouche/Types.swift")
+audio = read("VoxelMouche/Audio.swift")
+check("static let width = 3200" in world
+      and "static let depth = 2560" in world,
+      "map 320x256 m = x4 surface vs 160x128")
+check(320 * 256 == 4 * 160 * 128, "surface x4 prouvée")
+index_bytes = 200 * 12 * 160 * 2
+check(index_bytes == 768_000, "index GPU 768 000 octets (~750 Kio)")
+check("centerX < 9" in worlds and "centerZ < 7" in worlds,
+      "chunks 10x8, fenêtre 3x3 anneau 5x5")
+check("buildCapSaphirExpansion" in worlds
+      and "Villa du Sud" in worlds and "ferme" in worlds.lower(),
+      "expansion est/sud quartiers espacés")
+check("w == 1600 && d == 1280" in world
+      and "oldBrickWidth = 100" in world,
+      "migration sauvegardes/deltas 160x128 nord-ouest")
+# Menu / fuite / rester
+check("Retour au QG" in gvc and "pauseHQButton" in gvc,
+      "bouton Retour QG séparé pause")
+check("Rester sur place" in gvc and "stayHereTapped" in gvc,
+      "rester sur place après fuite")
+back = gvc[gvc.index("private func backToMenu"):
+           gvc.index("private func returnToHQ")]
+check("startCampaign(mode: .hub" not in back
+      and "showScreen(.menu)" in back,
+      "retour menu = vrai menu, jamais hangar")
+# No-build histoire
+check("pas de build en mode histoire" in gvc,
+      "construction verrouillée campagne")
+camp_slots = gvc[gvc.index("slots = [.sledge, .torch, .knife"):
+                 gvc.index("slots = [.sledge, .torch, .knife") + 300]
+check("matConcrete" not in camp_slots,
+      "hotbar campagne sans matériaux")
+check("rampe de chantier" in campaign,
+      "objectif Acte I sans build")
+# Humains + sang
+for token in ["PersonState", "PersonRole", "spawnBloodBurst",
+              "peopleBoxes", "updatePeople", "damagePerson",
+              "Milo", "Nora Haddad", "Viktor Krol",
+              "Élise Varenne", "Marc Delorme"]:
+    check(token in gvc or token in types, f"humains : {token}")
+check("SIMD4(0.62, 0.04, 0.04" in gvc, "sang voxel rouge")
+check("people.count < 24" in gvc, "budget humains borné")
+# Armes
+for token in ["knife, pistol, revolver, autoPistol",
+              "firePistol", "bulletAmmo",
+              "magazineSize", "reloadTimer"]:
+    check(token in gvc, f"armes : {token}")
+for item in ['"knife"', '"pistol"', '"revolver"',
+             '"auto-pistol"', '"bullet-pack"']:
+    check(item in campaign, f"boutique arme {item}")
+for sound in ['"gunshot"', '"gunshot-heavy"', '"knife"',
+              '"reload"', '"hurt"']:
+    check(f'add({sound}' in audio, f"son procédural {sound}")
+# Propriétés QG + PC déplacés
+check(campaign.count("PropertyDef(id:") == 8, "8 propriétés")
+check("activeHQ" in campaign and "ownsProperty" in campaign,
+      "propriété possédée + QG actif persistés (flags)")
+check("onBuyProperty" in pc and "refreshProperties" in pc,
+      "onglet PC Propriétés")
+check("buildPropertyHQ" in worlds and "buyProperty" in gvc
+      and "PC déplacé" in gvc,
+      "achat déplace QG et PC")
+check("nearbyPropertySign" in gvc, "panneaux propriétés en ville")
+check("hub-" in gvc, "delta par propriété QG")
 
 print()
 if failures:

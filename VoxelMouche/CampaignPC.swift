@@ -11,6 +11,7 @@ final class CampaignPCView: UIView {
     var onClose: (() -> Void)?
     var onAcceptContract: ((ContractDef) -> Void)?
     var onBuy: ((ShopItem) -> Void)?
+    var onBuyProperty: ((PropertyDef) -> Void)?
     var onOpenSpecialMaps: (() -> Void)?
     var onOpenOpenWorld: (() -> Void)?
     var onMarkMailRead: ((String) -> Void)?
@@ -107,7 +108,8 @@ final class CampaignPCView: UIView {
         tabStack.distribution = .fillEqually
         for (i, name) in ["01 / Mails", "02 / Contrats",
                           "03 / Atelier-Boutique",
-                          "04 / Maps spéciales"].enumerated() {
+                          "04 / Propriétés",
+                          "05 / Maps spéciales"].enumerated() {
             let b = button(name, size: 13)
             b.tag = i
             b.addTarget(self, action: #selector(tabTapped(_:)),
@@ -189,9 +191,12 @@ final class CampaignPCView: UIView {
         let s = store.state
         let unread = CampaignCatalog.visibleMails(state: s)
             .filter { !s.readMails.contains($0.id) }.count
-        headerLabel.text = ("PC — Hangar Côtier · Sacha Morel · "
+        let hqTitle = CampaignCatalog.properties
+            .first { $0.id == s.activeHQ }?.title ?? "Hangar Côtier"
+        headerLabel.text = ("PC — \(hqTitle) · Sacha Morel · "
             + "\(s.cash) € · Explosifs \(s.inventory["charge"] ?? 0)"
             + " · Roquettes \(s.inventory["rocket"] ?? 0)"
+            + " · Cartouches \(s.inventory["bullet"] ?? 0)"
             + (unread > 0 ? " · \(unread) mail(s) non lu(s)" : ""))
             .uppercased(with: Locale(identifier: "fr_FR"))
         for (i, view) in tabStack.arrangedSubviews.enumerated() {
@@ -210,6 +215,7 @@ final class CampaignPCView: UIView {
         case 0: refreshMails()
         case 1: refreshContracts()
         case 2: refreshShop()
+        case 3: refreshProperties()
         default: refreshSpecialMaps()
         }
     }
@@ -329,12 +335,41 @@ final class CampaignPCView: UIView {
         setDetail("Atelier de Milo « Le Carrossier »\n\n"
             + "Cash : \(s.cash) €\n"
             + "Explosifs : \(s.inventory["charge"] ?? 0) · "
-            + "Roquettes : \(s.inventory["rocket"] ?? 0)\n\n"
+            + "Roquettes : \(s.inventory["rocket"] ?? 0) · "
+            + "Cartouches : \(s.inventory["bullet"] ?? 0)\n\n"
             + CampaignCatalog.shop.map {
                 "— \($0.title) (\($0.price) €) : \($0.detail)"
             }.joined(separator: "\n")
             + "\n\nRéparations : le véhicule du QG et les dégâts "
             + "du monde sont remis en état par l'équipe de Milo.")
+    }
+
+    private func refreshProperties() {
+        let s = store.state
+        for property in CampaignCatalog.properties {
+            let owned = s.ownsProperty(property.id)
+            let active = s.activeHQ == property.id
+            addRow("\(property.title) — "
+                   + (active ? "QG ACTUEL · PC ICI"
+                      : owned ? "possédée · déplacer le QG"
+                      : "\(property.price) €"),
+                   selected: active,
+                   enabled: !active
+                       && (owned || s.cash >= property.price)) {
+                [weak self] in
+                self?.onBuyProperty?(property)
+                self?.refresh()
+            }
+        }
+        setDetail("Propriétés — acheter déplace le QG et le PC\n\n"
+            + "Cash : \(s.cash) €\n"
+            + "QG actuel : \(CampaignCatalog.properties.first { $0.id == s.activeHQ }?.title ?? "Hangar Côtier")\n\n"
+            + CampaignCatalog.properties.map {
+                "— \($0.title) (\($0.price) €) : \($0.detail)"
+            }.joined(separator: "\n")
+            + "\n\nL'ancien QG reste visitable, mais spawn, garage, "
+            + "réparations, trophées, mails et contrats suivent le PC "
+            + "dans la nouvelle propriété.")
     }
 
     private func refreshSpecialMaps() {
@@ -359,7 +394,7 @@ final class CampaignPCView: UIView {
         }.count
         setDetail("Maps spéciales\n\n"
             + "Contrats terminés : \(done)/5\n"
-            + "Trophées au hangar : \(s.trophies.isEmpty ? "aucun" : s.trophies.joined(separator: ", "))\n"
+            + "Trophées au QG : \(s.trophies.isEmpty ? "aucun" : s.trophies.joined(separator: ", "))\n"
             + "Secrets : \(s.secrets.count)/22\n\n"
             + "Les maps du créateur et le sandbox restent accessibles "
             + "sans toucher au cash ni à l'inventaire de la campagne.")

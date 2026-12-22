@@ -1659,7 +1659,7 @@ float3 decorColor(float3 roMeters, float3 rd, constant Uniforms &u,
         float t = (3.15 - roMeters.y) / rd.y;
         if (t > 0.0) {
             float3 p = roMeters + rd * t;
-            if (p.z > 108.0 || p.x < -6.0 || p.x > 166.0) {
+            if (p.z > 228.0 || p.x < -6.0 || p.x > 326.0 || p.z < -6.0) {
                 distMeters = t;
                 float wave = sin(p.x * 0.55 + time * 0.9)
                            + sin(p.z * 0.42 - time * 0.7);
