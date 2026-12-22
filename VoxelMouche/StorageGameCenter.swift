@@ -448,7 +448,7 @@ final class GameCenterService {
             return
         }
         GKLocalPlayer.local.saveGameData(
-            data, withName: "voxelmouche-campagne") { error in
+            data, withName: "voxelmouche-campagne") { _, error in
             completion(error == nil)
         }
     }
