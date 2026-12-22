@@ -7,7 +7,7 @@ import simd
 enum Screen {
     case menu, missions, help, playing, paused, ended
     case mapList, editor
-    case pc, loading
+    case pc, loading, shop
 }
 
 enum GameMode: Equatable {
@@ -448,6 +448,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     // Campagne Cap-Saphir
     private let campaign = CampaignStore()
     private var pcView: CampaignPCView!
+    private var physicalShopView: PhysicalShopView!
+    private var voxelBodies: [VoxelBody] = []
+    private var bloodTrail: [BloodTrailMark] = []
+    private var deliveryTimer: Float = 0
+    private var residencyTimer: Float = 0
+    private var suppressNextDeltaSave = false
+    private var temporaryBarrages: [(x: Int, z: Int,
+                                     timer: Float)] = []
     private var loadingView: CampaignLoadingView!
     private var interactPromptButton: UIButton!
     private var alertLabel: UILabel!
@@ -1909,12 +1917,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         endView.isHidden = s != .ended
         mapListView.isHidden = s != .mapList
         pcView?.isHidden = s != .pc
+        physicalShopView?.isHidden = s != .shop
         loadingView?.isHidden = s != .loading
         if s == .pc { pcView?.refresh() }
         editorMenuView.isHidden = !(s == .editor && editorMenuOpen)
         editorElements.forEach { $0.isHidden = s != .editor }
         if s == .editor { refreshEditorBars() }
-        let hudVisible = (s == .playing || s == .paused || s == .editor || s == .pc)
+        let hudVisible = (s == .playing || s == .paused
+            || s == .editor || s == .pc || s == .shop)
         hudElements.forEach { $0.isHidden = !hudVisible }
         toastLabel.isHidden = false   // alpha 0 au repos, visible partout
         if hudVisible {
@@ -2144,6 +2154,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             + " gravats %d  charges %d  roquettes %d\n"
             + " pos %.1f, %.1f, %.1f  lumière %.2f\n"
             + " briques %d/%d sentinelles %d refus %d\n"
+            + " évincées %d morceaux %d humains %d colis %d\n"
             + " mémoire monde %.1f Mo (creux)",
             fps, fpsAvg, dt * 1000, devWorstFrame * 1000, gpuMs,
             tier, forced, viewDist, renderScale,
@@ -2153,6 +2164,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             playerPos.x, playerPos.y, playerPos.z, daylight,
             world.allocatedBrickCount, World.maxAllocatedBricks,
             world.sentinelBrickCount, world.brickCapRefusals,
+            world.evictedBrickCount, voxelBodies.count,
+            people.count, campaign.deliveredOrders.count,
             Float(world.worldMemoryBytes(
                 atlasCapacityBricks: renderer?.atlasCapacityBricks ?? 0))
                 / 1_048_576)
@@ -2201,6 +2214,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     @objc private func resetVillaTapped() {
         world.buildVilla(variant: 0)
         charges.removeAll(); rockets.removeAll(); particles.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
+        voxelBodies.removeAll(); bloodTrail.removeAll()
         playerPos = world.spawn
         playerVel = SIMD3(0, 0, 0)
         yaw = 0; pitch = 0
@@ -2581,7 +2595,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             sound.updateAmbience(dt: dt, daylight: daylight, interior: 0,
                                  alarmLevel: 0, urgency: 0,
                                  fireLevel: 0, master: 0.8)
-        case .paused, .ended, .pc:
+        case .paused, .ended, .pc, .shop:
             sound.updateAmbience(dt: dt, daylight: daylight,
                                  interior: interiorFactor,
                                  alarmLevel: alarmTriggered ? 0.4 : 0,
@@ -2650,6 +2664,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 fireLevel: fireLevel, master: 1)
             updateParticles(dt: dt)
             updateRubble(dt: dt)
+            updateVoxelBodies(dt: dt)
+            updateDeliveries(dt: dt)
             refreshHUD()
             refreshCrosshair(dt: dt)
         }
@@ -3130,6 +3146,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                                  maxHardness: 4, power: 2.4, igniteRim: false)
                 particles.append(contentsOf: result.particles)
                 addRubbleChunks(result.chunks)
+        addVoxelBodies(result.bodies)
                 if result.destroyed > 0 {
                     sound.play("break", volume: min(1, 0.4 + Float(result.destroyed) / 220))
                     spawnImpactBurst(at: hit.point, normal: hit.normal,
@@ -3371,6 +3388,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                          maxHardness: 5, power: 0.7, igniteRim: true)
         particles.append(contentsOf: result.particles)
         addRubbleChunks(result.chunks)
+        addVoxelBodies(result.bodies)
         world.igniteSphere(centerVoxel: center, radius: 3.2)
         if result.destroyed > 0 {
             showHitmarker()
@@ -3416,6 +3434,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                          maxHardness: 5, power: power, igniteRim: true)
         particles.append(contentsOf: result.particles)
         addRubbleChunks(result.chunks)
+        addVoxelBodies(result.bodies)
         // Boule de feu + fumée
         for _ in 0..<55 {
             let v = SIMD3<Float>(Float.random(in: -1...1), Float.random(in: -1...1),
@@ -3524,6 +3543,25 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     index: i, center: pos,
                     radius: max(0.4, blastMeters + 1.2 - vdist * 0.4),
                     ignite: true)
+            }
+        }
+        // Souffle sur les morceaux rigides en vol/posés.
+        for i in voxelBodies.indices {
+            let bd = simd_length(voxelBodies[i].pos - pos)
+            if bd < blastMeters + 3 {
+                let dir = bd > 0.05
+                    ? (voxelBodies[i].pos - pos) / bd
+                    : SIMD3(0, 1, 0)
+                voxelBodies[i].vel += dir * power * 0.55
+                    + SIMD3(0, 1.4, 0)
+                voxelBodies[i].angularVel += SIMD3(
+                    Float.random(in: -1.4...1.4), 0,
+                    Float.random(in: -1.4...1.4))
+                if voxelBodies[i].voxels.contains(where: {
+                    Mat.isFlammable($0.material)
+                }) {
+                    voxelBodies[i].burning = true
+                }
             }
         }
         scheduleCollapse()
@@ -3718,6 +3756,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 if result.removed > 0 {
                     particles.append(contentsOf: result.particles)
                     addRubbleChunks(result.chunks)
+                    addVoxelBodies(result.bodies)
                     if result.removed > 150 {
                         sound.play("break", volume: 0.85)
                         shake = min(0.6, shake + 0.22)
@@ -3964,6 +4003,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             detection = max(0, detection - dt * 0.6)
             return
         }
+        // Chez soi, les caméras reconnaissent le propriétaire.
+        if ownerSecurityExempt(at: playerPos) {
+            detection = max(0, detection - dt * 0.8)
+            return
+        }
         let target = playerPos + SIMD3(0, 1.25, 0)
         for (i, cam) in world.cameras.enumerated() where cam.alive {
             let dir = forwardVector(yaw: cameraYaw(cam), pitch: -0.38)
@@ -3988,6 +4032,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     private func triggerAlarm(reason: String) {
         guard isMission || isCampaign, !alarmTriggered else { return }
+        // Pas d'alarme chez soi (propriété possédée / QG, hors
+        // contrat) : le système de sécurité reconnaît le proprio.
+        if ownerSecurityExempt(at: playerPos) { return }
         alarmTriggered = true
         if isCampaign { raiseAlert(minimum: 1, reason: reason) }
         detection = 0
@@ -4003,6 +4050,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 world.loot[i].taken = true
                 lootTaken += 1
                 money += world.loot[i].value
+                if isCampaign && currentContract == nil
+                    && !world.loot[i].name.hasPrefix("Secret Cap-Saphir") {
+                    // Butin libre hub/open world : cash immédiat,
+                    // jamais perdu au rechargement.
+                    let value = world.loot[i].value
+                    campaign.update { state in
+                        state.cash += value
+                        state.totalEarned += value
+                    }
+                    money -= value
+                }
                 if isCampaign
                     && world.loot[i].name.hasPrefix("Secret Cap-Saphir") {
                     let secretName = world.loot[i].name
@@ -4217,7 +4275,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             cameraPos = editorCamPos
             camYaw = yaw
             camPitch = pitch
-        case .playing, .paused, .ended, .pc, .loading:
+        case .playing, .paused, .ended, .pc, .loading, .shop:
             if let index = drivingIndex,
                world.vehicles.indices.contains(index) {
                 let v = world.vehicles[index]
@@ -4483,6 +4541,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // Campagne : marqueur objectif, drone d'alerte, HLOD.
         if isCampaign && screen != .menu {
             boxes.append(contentsOf: campaignBoxes())
+        }
+
+        // Corps rigides voxel + traces de sang, avant les gravats
+        // (plafond boîtes : les morceaux structurels priment).
+        boxes.append(contentsOf: voxelBodyBoxes())
+        for mark in bloodTrail {
+            boxes.append(BoxInstance(
+                center: mark.pos, size: SIMD3(mark.size, 0.04,
+                                              mark.size * 0.7),
+                yaw: mark.yaw, pitch: 0,
+                color: SIMD4(0.50, 0.03, 0.03, 0.85), emissive: 0))
         }
 
         // Morceaux de débris en vol : texture procédurale du matériau
@@ -7457,7 +7526,31 @@ extension GameViewController {
                 objective: contract.objectiveLines.first ?? contract.place)
         }
         pcView.onBuy = { [weak self] item in
+            self?.orderCampaignItemOnline(item)
+        }
+        physicalShopView = PhysicalShopView(store: campaign)
+        physicalShopView.translatesAutoresizingMaskIntoConstraints = false
+        physicalShopView.isHidden = true
+        view.addSubview(physicalShopView)
+        NSLayoutConstraint.activate([
+            physicalShopView.leadingAnchor.constraint(
+                equalTo: view.leadingAnchor),
+            physicalShopView.trailingAnchor.constraint(
+                equalTo: view.trailingAnchor),
+            physicalShopView.topAnchor.constraint(
+                equalTo: view.topAnchor),
+            physicalShopView.bottomAnchor.constraint(
+                equalTo: view.bottomAnchor)
+        ])
+        physicalShopView.onClose = { [weak self] in
+            self?.sound.play("click", volume: 0.6)
+            self?.showScreen(.playing)
+        }
+        physicalShopView.onBuyItem = { [weak self] item in
             self?.buyCampaignItem(item)
+        }
+        physicalShopView.onBuyVehicle = { [weak self] vehicle in
+            self?.buyDealerVehicle(vehicle)
         }
         pcView.onBuyProperty = { [weak self] property in
             self?.buyProperty(property)
@@ -7575,6 +7668,7 @@ extension GameViewController {
                 self.particles.removeAll(); self.charges.removeAll()
                 self.rockets.removeAll(); self.rubbleChunks.removeAll()
                 self.pendingDeposits.removeAll()
+                self.voxelBodies.removeAll(); self.bloodTrail.removeAll()
                 self.world.unloadAll()
                 self.renderer?.unloadWorldGPU()
             }),
@@ -7729,6 +7823,12 @@ extension GameViewController {
             objectiveBaseLoot = 0
             chunkWindow = ChunkWindow(centerX: 0, centerZ: 1)
             world.simulationRect = chunkWindow.activeRect
+            // Éviction initiale hors anneau 5×5 : seuls les
+            // quartiers proches gardent des briques allouées,
+            // le reste vit en snapshots RLE + HLOD.
+            _ = world.updateChunkResidency(
+                ring: chunkWindow.ringRect,
+                restoreBudget: Int.max, evictBudget: Int.max)
             objectiveOverride = currentObjectiveTitle()
         case .transition:
             currentContract = nil
@@ -7867,17 +7967,23 @@ extension GameViewController {
     }
 
     func saveCampaignDelta() {
+        if suppressNextDeltaSave {
+            suppressNextDeltaSave = false
+            return
+        }
+        removeTemporaryBarrages()
+        // Morceaux en vol posés dans la grille avant encodage :
+        // aucune masse perdue dans le delta.
+        settleAllVoxelBodies()
         guard pristineKind == "hub" || pristineKind == "openworld"
                 || pristineKind.hasPrefix("hub-"),
               !pristineHashes.isEmpty else { return }
         let kind = pristineKind
         let data = world.encodeDelta(pristineHashes: pristineHashes)
         let url = deltaURL(kind: kind)
-        // Écriture disque en arrière-plan sur le snapshot encodé :
-        // le monde mutable n'est jamais lu depuis une autre file.
-        DispatchQueue.global(qos: .utility).async {
-            try? data.write(to: url, options: .atomic)
-        }
+        // Écriture synchrone atomique : aucune course avec la
+        // suppression réparation ni perte si l'app est tuée.
+        try? data.write(to: url, options: .atomic)
     }
 
     func syncAmmoToInventory() {
@@ -7914,6 +8020,9 @@ extension GameViewController {
                 toast("Milo : véhicule remis à neuf")
             } else {
                 let kind = pristineKind.isEmpty ? "hub" : pristineKind
+                // Le pipeline ne doit pas re-sauver les dégâts
+                // qu'on vient d'effacer.
+                suppressNextDeltaSave = true
                 try? FileManager.default.removeItem(
                     at: deltaURL(kind: kind))
                 toast("Équipe Milo : dégâts rebouchés")
@@ -7962,6 +8071,12 @@ extension GameViewController {
     // MARK: Interaction PC / objectifs
 
     @objc func interactPromptTapped() {
+        if isCampaign && !campaign.deliveredOrders.isEmpty,
+           let pc = world.campaignMarkers["pc"],
+           simd_length(playerPos - pc) < 4.2 {
+            collectDeliveryPackages()
+            return
+        }
         if (isHub || (mode == .openWorld
                       && campaign.state.activeHQ == "villa")),
            let pc = world.campaignMarkers["pc"],
@@ -7971,6 +8086,18 @@ extension GameViewController {
             sound.play("click", volume: 0.7)
             showScreen(.pc)
             view.bringSubviewToFront(pcView)
+            return
+        }
+        if mode == .openWorld,
+           let dealer = world.campaignMarkers["dealer"],
+           simd_length(playerPos - dealer) < 5 {
+            openPhysicalShop(kind: "dealer")
+            return
+        }
+        if mode == .openWorld,
+           let armurier = world.campaignMarkers["armurier"],
+           simd_length(playerPos - armurier) < 5 {
+            openPhysicalShop(kind: "armurier")
             return
         }
         if mode == .openWorld,
@@ -8017,7 +8144,21 @@ extension GameViewController {
                           && campaign.state.activeHQ == "villa")),
                let pc = world.campaignMarkers["pc"],
                simd_length(playerPos - pc) < 4.2 {
-                prompt = "Utiliser PC"
+                prompt = campaign.deliveredOrders.isEmpty
+                    ? "Utiliser PC"
+                    : "Récupérer le colis livré au QG"
+            } else if mode == .openWorld,
+                      let dealer = world.campaignMarkers["dealer"],
+                      simd_length(playerPos - dealer) < 5 {
+                prompt = "Concessionnaire — véhicules sur place"
+            } else if mode == .openWorld,
+                      let armurier = world.campaignMarkers["armurier"],
+                      simd_length(playerPos - armurier) < 5 {
+                prompt = "Armurier — armes et cartouches sur place"
+            } else if !campaign.deliveredOrders.isEmpty,
+                      let pc = world.campaignMarkers["pc"],
+                      simd_length(playerPos - pc) < 4.2 {
+                prompt = "Récupérer le colis livré au QG"
             } else if mode == .openWorld,
                       let property = nearbyPropertySign() {
                 prompt = campaign.state.ownsProperty(property.id)
@@ -8092,7 +8233,15 @@ extension GameViewController {
             if chunkWindow.update(player: playerPos) {
                 world.simulationRect = chunkWindow.activeRect
                 world.suspendSimulationOutsideWindow()
+                _ = world.updateChunkResidency(
+                    ring: chunkWindow.ringRect)
                 toast(chunkWindow.label)
+            }
+            residencyTimer -= dt
+            if residencyTimer <= 0 {
+                residencyTimer = 0.25
+                _ = world.updateChunkResidency(
+                    ring: chunkWindow.ringRect)
             }
             // Sauvegarde delta périodique bornée : à chaque
             // changement de chunk, pas à chaque frame.
@@ -8171,8 +8320,10 @@ extension GameViewController {
         alertHeat = max(alertHeat, Float(minimum))
         alertLevel = min(5, max(alertLevel, minimum))
         alertDecayTimer = 0
-        campaign.update { state in
-            state.alertPeak = max(state.alertPeak, alertLevel)
+        if alertLevel > campaign.state.alertPeak {
+            campaign.update { state in
+                state.alertPeak = max(state.alertPeak, alertLevel)
+            }
         }
         if alertLevel >= 4 {
             toast("Alerte \(alertLevel)★ — fourgons et barrages")
@@ -8201,6 +8352,12 @@ extension GameViewController {
         if alertLevel == 0 && mode == .openWorld {
             alarmTriggered = false
         }
+        for i in temporaryBarrages.indices {
+            temporaryBarrages[i].timer -= dt
+        }
+        if temporaryBarrages.contains(where: { $0.timer <= 0 }) {
+            removeTemporaryBarrages()
+        }
         // Police rapide 2-3★, fourgons/barrages 4-5★.
         policeSpawnTimer -= dt
         if alertLevel >= 2 && policeSpawnTimer <= 0 {
@@ -8208,6 +8365,22 @@ extension GameViewController {
             spawnPoliceUnit()
         }
         updatePoliceUnits(dt: dt)
+    }
+
+    func removeTemporaryBarrages() {
+        for barrage in temporaryBarrages {
+            for x in barrage.x...(barrage.x + 60) {
+                for z in barrage.z...(barrage.z + 10) {
+                    for y in (World.groundY + 1)...(World.groundY + 14) {
+                        let m = world.voxel(x, y, z)
+                        if m == Mat.concrete || m == Mat.red {
+                            world.setVoxel(x, y, z, Mat.air)
+                        }
+                    }
+                }
+            }
+        }
+        temporaryBarrages.removeAll()
     }
 
     func spawnPoliceUnit() {
@@ -8222,8 +8395,8 @@ extension GameViewController {
         for attempt in 0..<24 {
             let angle = Float.random(in: 0...(2 * Float.pi))
             let dist: Float = attempt < 12 ? 34 : 24
-            let px = clampf(playerPos.x + cos(angle) * dist, 8, 152)
-            let pz = clampf(playerPos.z + sin(angle) * dist, 8, 120)
+            let px = clampf(playerPos.x + cos(angle) * dist, 8, 604)
+            let pz = clampf(playerPos.z + sin(angle) * dist, 8, 440)
             let alongX = abs(cos(angle)) > 0.7
             if policeFootprintFree(x: px, z: pz, alongX: alongX) {
                 spawnPos = SIMD3(px, World.groundMeters, pz)
@@ -8245,12 +8418,14 @@ extension GameViewController {
         if world.vehicles.count > before {
             world.vehicles[before].drivable = false
         }
-        if alertLevel >= 4 {
-            // Barrage béton destructible devant le joueur.
-            let bx = Int(clampf(playerPos.x + sin(yaw) * 12, 4, 150) * 10)
-            let bz = Int(clampf(playerPos.z - cos(yaw) * 12, 4, 120) * 10)
+        if alertLevel >= 4 && !ownerSecurityExempt(at: playerPos) {
+            // Barrage béton temporaire destructible, retiré après
+            // 45 s et jamais persisté dans le delta.
+            let bx = Int(clampf(playerPos.x + sin(yaw) * 12, 4, 600) * 10)
+            let bz = Int(clampf(playerPos.z - cos(yaw) * 12, 4, 436) * 10)
             world.fill(bx - 30, bx + 30, World.groundY + 1,
                        World.groundY + 14, bz, bz + 10, Mat.concrete)
+            temporaryBarrages.append((x: bx - 30, z: bz, timer: 45))
             toast("Barrage béton — casse, rampe ou contourne")
         }
     }
@@ -8316,53 +8491,90 @@ extension GameViewController {
             var v = world.vehicles[i]
             if v.exploded || v.health <= 0 { continue }
             let toPlayer = playerPos - v.pos
-            let dist = simd_length(SIMD3(toPlayer.x, 0, toPlayer.z))
-            guard dist > 7 else {
-                v.speed = 0
-                world.vehicles[i] = v
-                continue
+            let flat = SIMD3(toPlayer.x, 0, toPlayer.z)
+            let dist = simd_length(flat)
+            let dir = dist > 0.05 ? flat / dist : SIMD3(0, 0, -1)
+            // Séparation physique : distance d'arrêt réelle,
+            // jamais collé au joueur ni à son véhicule. Trop
+            // proche = marche arrière de repositionnement.
+            let stopDist: Float = drivingIndex != nil ? 10.5 : 8.5
+            let hardMin: Float = drivingIndex != nil ? 7.5 : 4.4
+            var moveDir = dir
+            var speed: Float = 0
+            if dist > stopDist {
+                let cruise: Float = alertLevel >= 4 ? 13 : 16
+                speed = cruise * clampf((dist - stopDist) / 18,
+                                        0.18, 1)
+            } else if dist < stopDist - 1.6 {
+                moveDir = dir * -1
+                speed = 4.5
             }
-            let dir = SIMD3(toPlayer.x, 0, toPlayer.z) / max(0.1, dist)
-            let speed: Float = alertLevel >= 4 ? 13 : 16
-            // Poursuite en sous-pas avec collision : jamais à
-            // travers un mur, glissement le long de l'obstacle.
-            var remaining = speed * dt
             var moved: Float = 0
-            while remaining > 0.001 {
-                let step = min(0.25, remaining)
-                let candidates = [
-                    dir * step,
-                    SIMD3(dir.x, 0, 0) * step,
-                    SIMD3(0, 0, dir.z) * step
-                ]
-                var advanced = false
-                for delta in candidates where simd_length(delta) > 0.001 {
-                    let next = v.pos + delta
-                    let front = next + dir * 2.9
-                    let side = SIMD3(dir.z, 0, -dir.x)
-                    var blocked = false
-                    for lat: Float in [-0.8, 0, 0.8] {
-                        for dy: Float in [0.6, 1.6] {
-                            let probe = front + side * lat
-                                + SIMD3(0, dy, 0)
-                            let m = world.materialAt(probe)
-                            if m == Mat.water || Mat.isSolid(m) {
-                                blocked = true
+            if speed > 0 {
+                var remaining = speed * dt
+                while remaining > 0.001 {
+                    let step = min(0.25, remaining)
+                    // Steering : directions candidates pivotées,
+                    // première libre la mieux alignée.
+                    var advanced = false
+                    for turn in [Float(0), 0.35, -0.35, 0.7, -0.7,
+                                 1.1, -1.1] {
+                        let c = cos(turn), sn = sin(turn)
+                        let cand = SIMD3(
+                            moveDir.x * c - moveDir.z * sn, 0,
+                            moveDir.x * sn + moveDir.z * c)
+                        let next = v.pos + cand * step
+                        let front = next + cand * 2.9
+                        let side = SIMD3(cand.z, 0, -cand.x)
+                        var blocked = false
+                        for lat: Float in [-0.8, 0, 0.8] {
+                            for dy: Float in [0.6, 1.6] {
+                                let probe = front + side * lat
+                                    + SIMD3(0, dy, 0)
+                                let m = world.materialAt(probe)
+                                if m == Mat.water || Mat.isSolid(m) {
+                                    blocked = true
+                                }
                             }
                         }
+                        // Ne jamais rouler sur le joueur.
+                        let nextDist = simd_length(SIMD3(
+                            playerPos.x - next.x, 0,
+                            playerPos.z - next.z))
+                        if nextDist < hardMin { blocked = true }
+                        if !blocked {
+                            v.pos = next
+                            moved += step
+                            advanced = true
+                            break
+                        }
                     }
-                    if !blocked {
-                        v.pos = next
-                        moved += step
-                        advanced = true
-                        break
-                    }
+                    if !advanced { break }
+                    remaining -= step
                 }
-                if !advanced { break }
-                remaining -= step
+            }
+            // Séparation dure finale : si le joueur fonce sur le
+            // fourgon, le fourgon recule, il ne se colle jamais.
+            let afterFlat = SIMD3(playerPos.x - v.pos.x, 0,
+                                  playerPos.z - v.pos.z)
+            let afterDist = simd_length(afterFlat)
+            if afterDist < hardMin && afterDist > 0.01 {
+                let push = afterFlat / afterDist
+                let candidate = playerPos - push * hardMin
+                if policeFootprintFree(
+                    x: candidate.x, z: candidate.z,
+                    alongX: abs(push.x) > 0.7) {
+                    v.pos.x = candidate.x
+                    v.pos.z = candidate.z
+                }
             }
             v.pos.y = World.groundMeters
-            v.yaw = atan2(dir.x, -dir.z)
+            // Cap lissé vers le joueur, jamais de snap.
+            let targetYaw = atan2(dir.x, -dir.z)
+            var diff = targetYaw - v.yaw
+            while diff > Float.pi { diff -= 2 * Float.pi }
+            while diff < -Float.pi { diff += 2 * Float.pi }
+            v.yaw += diff * min(1, dt * 3.2)
             v.speed = dt > 0 ? moved / dt : 0
             v.cachedBoxes = nil
             world.vehicles[i] = v
@@ -8396,6 +8608,29 @@ extension GameViewController {
                 size: SIMD3(0.7, 0.5, 0.06),
                 yaw: 0, pitch: 0,
                 color: SIMD4(0.25, 0.55, 1, 1), emissive: blink))
+        }
+        // Enseignes concessionnaire / armurier + colis QG.
+        for (markerID, color) in [
+            ("dealer", SIMD4<Float>(1, 0.353, 0, 1)),
+            ("armurier", SIMD4<Float>(0.85, 0.12, 0.12, 1))] {
+            if let m = world.campaignMarkers[markerID] {
+                boxes.append(BoxInstance(
+                    center: m + SIMD3(0, 3.4, 0),
+                    size: SIMD3(4.6, 1.1, 0.14), yaw: 0, pitch: 0,
+                    color: color, emissive: 0.75))
+                boxes.append(BoxInstance(
+                    center: m + SIMD3(0, 1.4, 0),
+                    size: SIMD3(0.16, 2.8, 0.16), yaw: 0, pitch: 0,
+                    color: SIMD4(0.16, 0.16, 0.18, 1), emissive: 0))
+            }
+        }
+        if !campaign.deliveredOrders.isEmpty,
+           let pc = world.campaignMarkers["pc"] {
+            boxes.append(BoxInstance(
+                center: pc + SIMD3(0.9, 0.35, 0.6),
+                size: SIMD3(0.62, 0.5, 0.62),
+                yaw: elapsed * 0.8, pitch: 0,
+                color: SIMD4(0.72, 0.52, 0.32, 1), emissive: 0.45))
         }
         // Panneaux propriétés à vendre / QG déplaçable.
         for property in CampaignCatalog.properties
@@ -8473,12 +8708,484 @@ extension GameViewController {
             state.flags.removeAll { $0.hasPrefix("hq-") }
             state.setFlag("hq-\(property.id)")
         }
+        // Sécurité du nouveau chez-soi désactivée, police retirée.
+        clearSecurityAtHome()
         sound.play("success", volume: 0.9)
-        toast("\(property.title) : nouveau QG, PC déplacé")
+        toast("\(property.title) : nouveau QG, PC déplacé, "
+              + "sécurité désactivée chez toi")
         // Le QG et le PC déménagent : rechargement propre du hub
         // dans la propriété active, delta de l'ancien QG sauvé.
         startCampaign(mode: .hub, title: property.title,
                       objective: "Nouveau QG — le PC est ici")
+    }
+
+    // MARK: Propriétaire, boutiques physiques, livraison
+
+    /// Sécurité désactivée chez soi : propriété possédée ou QG
+    /// actif, hors contrat. Le Contrat 03 villa avant achat et le
+    /// Contrat 05 hangar encerclé gardent leur sécurité.
+    func ownerSecurityExempt(at pos: SIMD3<Float>) -> Bool {
+        guard isCampaign, currentContract == nil else { return false }
+        if mode == .hub { return true }
+        guard mode == .openWorld else { return false }
+        let s = campaign.state
+        func inZone(_ x0: Float, _ x1: Float,
+                    _ z0: Float, _ z1: Float) -> Bool {
+            pos.x >= x0 && pos.x <= x1 && pos.z >= z0 && pos.z <= z1
+        }
+        if s.ownsProperty("villa")
+            && (inZone(0, 104, 0, 116) || inZone(104, 132, 8, 40)) {
+            return true
+        }
+        if s.ownsProperty("maison-amis") && inZone(4, 28, 80, 100) {
+            return true
+        }
+        if s.ownsProperty("loft-docks") && inZone(8, 36, 88, 112) {
+            return true
+        }
+        if s.ownsProperty("atelier-est") && inZone(108, 140, 8, 36) {
+            return true
+        }
+        if s.ownsProperty("penthouse-centre")
+            && inZone(122, 142, 92, 114) {
+            return true
+        }
+        if s.ownsProperty("ferme-campagne")
+            && inZone(218, 246, 140, 172) {
+            return true
+        }
+        if s.ownsProperty("villa-sud") && inZone(248, 280, 198, 222) {
+            return true
+        }
+        if let pc = world.campaignMarkers["pc"],
+           simd_length(pos - pc) < 30 {
+            return true
+        }
+        return false
+    }
+
+    /// Achat/déplacement QG : alarme coupée, police retirée.
+    func clearSecurityAtHome() {
+        alarmTriggered = false
+        detection = 0
+        detectingCamera = false
+        alertHeat = 0
+        alertLevel = 0
+        alertDecayTimer = 0
+        let remove = Set(world.vehicles.indices.filter {
+            isPoliceUnit(world.vehicles[$0]) && drivingIndex != $0
+        })
+        if !remove.isEmpty {
+            if let d = drivingIndex {
+                drivingIndex = d - remove.filter { $0 < d }.count
+            }
+            world.vehicles = world.vehicles.enumerated()
+                .filter { !remove.contains($0.offset) }
+                .map { $0.element }
+        }
+        people.removeAll { $0.role == .police }
+        refreshCampaignHUD()
+    }
+
+    func orderCampaignItemOnline(_ item: ShopItem) {
+        // Réparations : service Milo immédiat, pas un colis.
+        if item.id == "repair-vehicle" || item.id == "repair-world" {
+            buyCampaignItem(item)
+            return
+        }
+        let now = Date().timeIntervalSince1970
+        if let ready = campaign.orderOnline(item, now: now) {
+            sound.play("success", volume: 0.7)
+            toast("\(item.title) commandé — livraison au QG dans "
+                  + "\(Int(ready - now)) s")
+        } else {
+            toast("Cash insuffisant, déjà installé ou déjà commandé")
+            sound.play("empty", volume: 0.7)
+        }
+    }
+
+    /// Vérifie les livraisons arrivées : toast + mail implicite
+    /// via le badge commandes du PC, colis récupérable au QG.
+    func updateDeliveries(dt: Float) {
+        guard isCampaign else { return }
+        deliveryTimer -= dt
+        guard deliveryTimer <= 0 else { return }
+        deliveryTimer = 1
+        let arrived = campaign.refreshDeliveries(
+            now: Date().timeIntervalSince1970)
+        if !arrived.isEmpty {
+            let titles = arrived.map { order in
+                CampaignCatalog.shop.first {
+                    $0.id == order.itemID
+                }?.title ?? order.itemID
+            }.joined(separator: ", ")
+            sound.play("success", volume: 0.8)
+            toast("Colis livré au QG : \(titles) — récupère-le près du PC")
+        }
+    }
+
+    func collectDeliveryPackages() {
+        let items = campaign.collectDeliveries()
+        guard !items.isEmpty else { return }
+        chargeAmmo = campaign.state.inventory["charge"] ?? chargeAmmo
+        rocketAmmo = campaign.state.inventory["rocket"] ?? rocketAmmo
+        bulletAmmo = campaign.state.inventory["bullet"] ?? bulletAmmo
+        if campaign.state.hasUpgrade("armor") {
+            health = max(health, 150)
+        }
+        rebuildHotbar()
+        sound.play("pickup", volume: 0.9)
+        toast("Colis récupéré : "
+              + items.map { $0.title }.joined(separator: ", "))
+    }
+
+    func buyDealerVehicle(_ vehicle: VehicleDef) {
+        guard campaign.state.cash >= vehicle.price else {
+            toast("Cash insuffisant pour \(vehicle.title)")
+            sound.play("empty", volume: 0.7)
+            return
+        }
+        campaign.update { state in
+            state.cash -= vehicle.price
+            state.totalSpent += vehicle.price
+            state.setFlag("vehicle-\(vehicle.id)")
+        }
+        let spawn = world.campaignMarkers["dealer-spawn"]
+            ?? SIMD3(209, World.groundMeters, 140)
+        let before = world.vehicles.count
+        world.registerVehicle(
+            cx: Int(spawn.x * 10), cz: Int(spawn.z * 10),
+            baseY: World.groundY + 1, alongX: true,
+            length: vehicle.length, width: vehicle.width,
+            color: vehicle.color, van: vehicle.van,
+            name: vehicle.title)
+        if world.vehicles.count > before {
+            world.vehicles[before].drivable = true
+        }
+        saveCampaignDelta()
+        sound.play("success", volume: 0.9)
+        toast("\(vehicle.title) — clés en main, sur le parvis")
+        refreshCampaignHUD()
+    }
+
+    func openPhysicalShop(kind: String) {
+        actionHeld = false
+        gasHeld = false; brakeHeld = false; handbrakeHeld = false
+        if kind == "dealer" {
+            physicalShopView.show(
+                title: "Concessionnaire — plaine centrale",
+                subtitle: "Véhicules neufs et d'occasion, clés en main. "
+                    + "Le véhicule acheté attend sur le parvis, "
+                    + "prêt à conduire.",
+                items: [], vehicles: CampaignCatalog.dealerVehicles)
+        } else {
+            let armurierIDs: Set<String> = [
+                "knife", "pistol", "revolver", "auto-pistol",
+                "bullet-pack", "charge-pack", "rocket-pack",
+                "sledge-plus", "torch-plus", "armor"]
+            physicalShopView.show(
+                title: "Armurier — zone des ateliers",
+                subtitle: "Armes, cartouches et explosifs sur place, "
+                    + "sans délai de livraison.",
+                items: CampaignCatalog.shop.filter {
+                    armurierIDs.contains($0.id)
+                },
+                vehicles: [])
+        }
+        sound.play("click", volume: 0.7)
+        showScreen(.shop)
+        view.bringSubviewToFront(physicalShopView)
+    }
+
+    // MARK: Corps rigides voxel (morceaux structurels)
+
+    func addVoxelBodies(_ newBodies: [VoxelBody]) {
+        voxelBodies.append(contentsOf: newBodies)
+        let cap = isPad ? 20 : 32
+        while voxelBodies.count > cap {
+            settleVoxelBody(voxelBodies.removeFirst())
+        }
+    }
+
+    /// Pose un corps dans la grille (rasterisation de ses voxels
+    /// transformés, variante gravats) : persistant, sauvegardé
+    /// par les briques. Repli dépôt échantillonné si encastré.
+    func settleVoxelBody(_ body: VoxelBody) {
+        var placed = 0
+        var byMaterial: [UInt8: Int] = [:]
+        for v in body.voxels {
+            let local = SIMD3(Float(v.dx), Float(v.dy), Float(v.dz))
+                * World.voxelSize
+            let worldPos = body.pos + body.orientation.act(local)
+            let c = world.voxelCoord(worldPos)
+            let existing = world.voxel(c.0, c.1, c.2)
+            if existing == Mat.air || existing == Mat.water {
+                world.setVoxel(c.0, c.1, c.2,
+                               Mat.rubbleVariant(for: v.material))
+                placed += 1
+            } else {
+                byMaterial[v.material, default: 0] += 1
+            }
+        }
+        if placed < body.voxelCount / 2 {
+            for (material, count) in byMaterial {
+                pendingDeposits.append((
+                    center: body.pos, material: material,
+                    count: min(3000, count / 2)))
+            }
+        }
+        scheduleCollapse()
+    }
+
+    func settleAllVoxelBodies() {
+        let bodies = voxelBodies
+        voxelBodies.removeAll()
+        for body in bodies { settleVoxelBody(body) }
+        // Dépôts en attente soldés avant sauvegarde/delta.
+        for job in pendingDeposits {
+            world.depositRubble(center: job.center,
+                                material: job.material,
+                                voxelCount: job.count,
+                                avoidingPlayer: playerPos)
+        }
+        pendingDeposits.removeAll()
+        for chunk in rubbleChunks {
+            world.depositRubble(center: chunk.pos,
+                                material: chunk.material,
+                                voxelCount: chunk.voxelCount,
+                                avoidingPlayer: playerPos)
+        }
+        rubbleChunks.removeAll()
+    }
+
+    /// Fracture d'impact : bande de fissure par le centre, BFS
+    /// des composantes restantes, sous-corps héritant du
+    /// mouvement. Fragment trop petit = gravats.
+    func fractureVoxelBody(_ body: VoxelBody,
+                           impactSpeed: Float) -> [VoxelBody] {
+        var remaining: [String: BodyVoxel] = [:]
+        for v in body.voxels {
+            // Bande de fissure diagonale par le centre.
+            if abs(Int(v.dx) + Int(v.dz)) <= 1 { continue }
+            remaining["\(v.dx),\(v.dy),\(v.dz)"] = v
+        }
+        var parts: [VoxelBody] = []
+        while !remaining.isEmpty && parts.count < 4 {
+            let seed = remaining.values.first!
+            var component: [BodyVoxel] = []
+            var stack = [seed]
+            remaining.removeValue(
+                forKey: "\(seed.dx),\(seed.dy),\(seed.dz)")
+            while let v = stack.popLast() {
+                component.append(v)
+                for (dx, dy, dz) in [(1, 0, 0), (-1, 0, 0),
+                                     (0, 1, 0), (0, -1, 0),
+                                     (0, 0, 1), (0, 0, -1)] {
+                    let key = "\(Int(v.dx) + dx),\(Int(v.dy) + dy),"
+                        + "\(Int(v.dz) + dz)"
+                    if let next = remaining.removeValue(forKey: key) {
+                        stack.append(next)
+                    }
+                }
+            }
+            if component.count < 40 {
+                addRubbleChunks([RubbleChunk(
+                    pos: body.pos,
+                    vel: body.vel + SIMD3(
+                        Float.random(in: -1...1), 1,
+                        Float.random(in: -1...1)),
+                    material: component.first?.material ?? Mat.rubble,
+                    size: 0.30, voxelCount: component.count / 2,
+                    yaw: Float.random(in: 0...6.28), pitch: 0,
+                    spinYaw: 2, spinPitch: 2)])
+                continue
+            }
+            var cx: Float = 0, cy: Float = 0, cz: Float = 0
+            for v in component {
+                cx += Float(v.dx); cy += Float(v.dy); cz += Float(v.dz)
+            }
+            let n = Float(component.count)
+            let center = (Int((cx / n).rounded()),
+                          Int((cy / n).rounded()),
+                          Int((cz / n).rounded()))
+            var radius: Float = 0.2
+            let voxels = component.map { v -> BodyVoxel in
+                let dx = Int(v.dx) - center.0
+                let dy = Int(v.dy) - center.1
+                let dz = Int(v.dz) - center.2
+                radius = max(radius, sqrt(Float(
+                    dx * dx + dy * dy + dz * dz)) * World.voxelSize)
+                return BodyVoxel(dx: Int16(clamping: dx),
+                                 dy: Int16(clamping: dy),
+                                 dz: Int16(clamping: dz),
+                                 material: v.material)
+            }
+            let offset = body.orientation.act(
+                SIMD3(Float(center.0), Float(center.1),
+                      Float(center.2)) * World.voxelSize)
+            parts.append(VoxelBody(
+                voxels: voxels, pos: body.pos + offset,
+                vel: body.vel * 0.35 + SIMD3(
+                    Float.random(in: -0.8...0.8), 0.6,
+                    Float.random(in: -0.8...0.8)),
+                orientation: body.orientation,
+                angularVel: body.angularVel + SIMD3(
+                    Float.random(in: -1.2...1.2), 0,
+                    Float.random(in: -1.2...1.2)),
+                radius: radius, burning: body.burning))
+        }
+        if parts.isEmpty {
+            addRubbleChunks([RubbleChunk(
+                pos: body.pos, vel: body.vel,
+                material: body.voxels.first?.material ?? Mat.rubble,
+                size: 0.36, voxelCount: min(3000, body.voxelCount / 2),
+                yaw: 0, pitch: 0, spinYaw: 1, spinPitch: 1)])
+        }
+        _ = impactSpeed
+        return parts
+    }
+
+    func updateVoxelBodies(dt: Float) {
+        guard !voxelBodies.isEmpty else { return }
+        var fractures = 0
+        var i = 0
+        while i < voxelBodies.count {
+            voxelBodies[i].age += dt
+            let inWater = world.materialAt(voxelBodies[i].pos)
+                == Mat.water
+            voxelBodies[i].vel.y -= (inWater ? 4.5 : 17) * dt
+            if inWater {
+                voxelBodies[i].vel *= max(0, 1 - 2.4 * dt)
+                voxelBodies[i].angularVel *= max(0, 1 - 2 * dt)
+            }
+            let impactSpeed = -voxelBodies[i].vel.y
+            voxelBodies[i].pos += voxelBodies[i].vel * dt
+            let ang = voxelBodies[i].angularVel
+            let angLen = simd_length(ang)
+            if angLen > 0.001 {
+                let dq = simd_quatf(angle: angLen * dt,
+                                    axis: ang / angLen)
+                voxelBodies[i].orientation = simd_normalize(
+                    dq * voxelBodies[i].orientation)
+            }
+            // Contact : échantillon de voxels du corps, le plus
+            // bas dans un solide donne le sol du morceau.
+            let body = voxelBodies[i]
+            let strideN = max(1, body.voxelCount / 160)
+            var contactY: Float? = nil
+            var idx = 0
+            while idx < body.voxelCount {
+                let v = body.voxels[idx]
+                let p = body.pos + body.orientation.act(
+                    SIMD3(Float(v.dx), Float(v.dy), Float(v.dz))
+                        * World.voxelSize)
+                if Mat.isSolid(world.materialAt(p)) {
+                    contactY = max(contactY ?? p.y, p.y)
+                }
+                idx += strideN
+            }
+            let timedOut = body.age > 14
+                || body.pos.y < 0.4
+            if let contactY = contactY, body.vel.y <= 0 {
+                // Seuil de fracture par matériau dominant.
+                let dominant = body.voxels.first?.material ?? Mat.brick
+                // Chute ~2,4 m pour fracturer la brique :
+                // un disque de mur tombe entier, un toit de
+                // très haut se casse au sol.
+                let threshold: Float = Mat.hardness(dominant) <= 2
+                    ? 7 : Mat.hardness(dominant) == 3 ? 9
+                    : Mat.hardness(dominant) == 4 ? 11 : 13
+                if impactSpeed > threshold && fractures < 2
+                    && body.voxelCount >= 80 {
+                    fractures += 1
+                    let parts = fractureVoxelBody(
+                        body, impactSpeed: impactSpeed)
+                    voxelBodies.remove(at: i)
+                    voxelBodies.append(contentsOf: parts)
+                    sound.play("break", volume: 0.8)
+                    spawnImpactBurst(
+                        at: SIMD3(body.pos.x, contactY, body.pos.z),
+                        normal: SIMD3(0, 1, 0), material: dominant,
+                        count: 16, speed: 1.2)
+                    continue
+                }
+                // Posé entier : rasterisation dans la grille.
+                voxelBodies.remove(at: i)
+                settleVoxelBody(body)
+                if impactSpeed > 2.5 {
+                    sound.play("break",
+                               volume: clampf(impactSpeed / 12,
+                                              0.3, 0.9))
+                    spawnImpactBurst(
+                        at: SIMD3(body.pos.x, contactY, body.pos.z),
+                        normal: SIMD3(0, 1, 0), material: dominant,
+                        count: 10, speed: 0.8)
+                    // Dégâts d'impact au joueur sous le morceau.
+                    let flat = simd_length(SIMD3(
+                        playerPos.x - body.pos.x, 0,
+                        playerPos.z - body.pos.z))
+                    if flat < body.radius && playerPos.y < body.pos.y {
+                        damage(min(45, impactSpeed * 3),
+                               reason: "Écrasé par un morceau")
+                    }
+                }
+                continue
+            }
+            if timedOut {
+                voxelBodies.remove(at: i)
+                settleVoxelBody(body)
+                continue
+            }
+            i += 1
+        }
+    }
+
+    /// Runs fusionnés par matériau le long de x local, plafond
+    /// 256 boîtes par corps, orientation quaternion complète.
+    func voxelBodyBoxes() -> [BoxInstance] {
+        var boxes: [BoxInstance] = []
+        for body in voxelBodies {
+            if simd_length(body.pos - playerPos) > 90 { continue }
+            let basis = simd_float3x3(body.orientation)
+            var rows: [String: [BodyVoxel]] = [:]
+            for v in body.voxels {
+                rows["\(v.dy),\(v.dz),\(v.material)", default: []]
+                    .append(v)
+            }
+            var bodyBoxes = 0
+            for row in rows.values {
+                let sorted = row.sorted { $0.dx < $1.dx }
+                var start = 0
+                while start < sorted.count {
+                    var end = start
+                    while end + 1 < sorted.count
+                        && sorted[end + 1].dx == sorted[end].dx + 1 {
+                        end += 1
+                    }
+                    let a = sorted[start]
+                    let b = sorted[end]
+                    let local = SIMD3(
+                        (Float(a.dx) + Float(b.dx)) / 2,
+                        Float(a.dy), Float(a.dz)) * World.voxelSize
+                    var color = Mat.color(a.material)
+                    color.w = a.material == Mat.glass ? 0.55 : 1
+                    boxes.append(BoxInstance(
+                        center: body.pos + body.orientation.act(local),
+                        size: SIMD3(Float(end - start + 1)
+                                        * World.voxelSize,
+                                    World.voxelSize, World.voxelSize),
+                        basis: basis, color: color, emissive: 0,
+                        textureMaterial: Float(
+                            Mat.originalMaterial(for: a.material)),
+                        textureSeed: 7))
+                    bodyBoxes += 1
+                    if bodyBoxes >= 256 { break }
+                    start = end + 1
+                }
+                if bodyBoxes >= 256 { break }
+            }
+        }
+        return boxes
     }
 
     // MARK: Personnes
@@ -8542,6 +9249,10 @@ extension GameViewController {
         else { return }
         people[index].health -= amount
         people[index].panicTimer = 6
+        // Blessure ouverte : saignement continu proportionnel.
+        people[index].bleedRate = min(
+            2.4, people[index].bleedRate + amount / 42)
+        people[index].bleedTimer = 18
         spawnBloodBurst(at: point, dir: dir,
                         count: amount > 60 ? 26 : 16)
         sound.play("hurt", volume: 0.75)
@@ -8563,18 +9274,9 @@ extension GameViewController {
         if people[index].health <= 0 {
             people[index].health = 0
             people[index].deadTimer = 0
-            spawnBloodBurst(at: people[index].pos + SIMD3(0, 1, 0),
-                            dir: dir, count: 34)
-            // Chute en débris voxel aux couleurs du corps.
-            for colorMat in [Mat.red, Mat.fabric, Mat.wood] {
-                addRubbleChunks([RubbleChunk(
-                    pos: people[index].pos + SIMD3(0, 0.7, 0),
-                    vel: dir * 1.2 + SIMD3(0, 1.4, 0),
-                    material: colorMat, size: 0.2, voxelCount: 2,
-                    yaw: people[index].yaw, pitch: 0,
-                    spinYaw: 2, spinPitch: 3)])
-            }
-            toast("\(people[index].name) est au sol")
+            // Mort : le corps explose en morceaux voxel.
+            explodePersonBody(at: index, dir: dir)
+            toast("\(people[index].name) explose en morceaux voxel")
             if isCampaign {
                 raiseAlert(minimum: people[index].role == .police ? 4 : 3,
                            reason: "Homme à terre")
@@ -8677,6 +9379,7 @@ extension GameViewController {
                     maxHardness: 2, power: 1.2, igniteRim: false)
                 particles.append(contentsOf: result.particles)
                 addRubbleChunks(result.chunks)
+        addVoxelBodies(result.bodies)
                 scheduleCollapse()
             }
             spawnImpactBurst(at: wall.point, normal: wall.normal,
@@ -8750,11 +9453,14 @@ extension GameViewController {
         }
         switch mode {
         case .hub:
+            // Population autour du QG actif, pas du hangar en dur.
+            let pc = world.campaignMarkers["pc"]
+                ?? SIMD3(40, World.groundMeters, 36)
             people.append(makePerson(
                 name: "Milo « Le Carrossier »", role: .milo,
-                x: 40, z: 36, shirt: SIMD4(0.95, 0.45, 0.10, 1),
-                pants: pants))
-            civilians([(52, 66), (30, 70)])
+                x: pc.x + 2, z: pc.z - 6,
+                shirt: SIMD4(0.95, 0.45, 0.10, 1), pants: pants))
+            civilians([(pc.x + 12, pc.z + 18), (pc.x - 10, pc.z + 22)])
         case .contract(let id):
             switch id {
             case "c03":
@@ -8805,9 +9511,19 @@ extension GameViewController {
                 name: "Commissaire Marc Delorme", role: .delorme,
                 x: 149, z: 92, shirt: SIMD4(0.08, 0.16, 0.45, 1),
                 pants: SIMD4(0.06, 0.08, 0.20, 1), health: 200))
+            people.append(makePerson(
+                name: "Vendeur du concessionnaire", role: .civilian,
+                x: 209, z: 130, shirt: SIMD4(0.95, 0.45, 0.10, 1),
+                pants: pants))
+            people.append(makePerson(
+                name: "Armurier", role: .civilian,
+                x: 171, z: 27, shirt: SIMD4(0.16, 0.16, 0.18, 1),
+                pants: pants))
             civilians([(70, 66), (96, 84), (30, 90), (52, 96),
                        (118, 58), (136, 70), (112, 108), (128, 96),
-                       (180, 120), (220, 160), (260, 90), (200, 210)])
+                       (180, 120), (220, 160), (260, 90), (200, 210),
+                       (403, 92), (404, 350), (540, 424),
+                       (524, 196)])
         case .story, .sandbox, .customMission, .customSandbox:
             civilians([(70, 66), (92, 66), (80, 40), (30, 52)])
         case .transition:
@@ -8815,25 +9531,80 @@ extension GameViewController {
         }
     }
 
+    func explodePersonBody(at index: Int, dir: SIMD3<Float>) {
+        guard people.indices.contains(index) else { return }
+        people[index].explodedBody = true
+        people[index].deadTimer = 0
+        let base = people[index].pos
+        spawnBloodBurst(at: base + SIMD3(0, 1.0, 0), dir: dir,
+                        count: 52)
+        // Membres et morceaux voxel aux couleurs du corps :
+        // tête, torse, bras, jambes partent en débris séparés.
+        let partMats: [UInt8] = [Mat.red, Mat.fabric, Mat.wood,
+                                 Mat.red, Mat.black, Mat.white,
+                                 Mat.red, Mat.fabric]
+        for k in 0..<18 {
+            let angle = Float(k) / 18 * 6.283
+            addRubbleChunks([RubbleChunk(
+                pos: base + SIMD3(cos(angle) * 0.25,
+                                  0.35 + Float(k % 5) * 0.32,
+                                  sin(angle) * 0.25),
+                vel: dir * Float.random(in: 0.6...2.2)
+                    + SIMD3(cos(angle) * Float.random(in: 1.2...3.2),
+                            Float.random(in: 2.2...4.6),
+                            sin(angle) * Float.random(in: 1.2...3.2)),
+                material: partMats[k % partMats.count],
+                size: Float.random(in: 0.16...0.34), voxelCount: 2,
+                yaw: angle, pitch: Float.random(in: 0...3),
+                spinYaw: Float.random(in: -5...5),
+                spinPitch: Float.random(in: -5...5))])
+        }
+        for _ in 0..<5 {
+            bloodTrail.append(BloodTrailMark(
+                pos: base + SIMD3(Float.random(in: -0.7...0.7), 0.04,
+                                  Float.random(in: -0.7...0.7)),
+                yaw: Float.random(in: 0...6.28),
+                size: Float.random(in: 0.45...0.85), life: 60))
+        }
+    }
+
     func updatePeople(dt: Float) {
         updateReload(dt: dt)
+        // Traces de sang : fondu lent, plafond borné.
+        for i in bloodTrail.indices { bloodTrail[i].life -= dt }
+        bloodTrail.removeAll { $0.life <= 0 }
+        if bloodTrail.count > 220 {
+            bloodTrail.removeFirst(bloodTrail.count - 220)
+        }
         // Police à pied : renforts avec l'alerte, plafond partagé.
         peopleSpawnTimer -= dt
-        if isCampaign && alertLevel >= 2 && peopleSpawnTimer <= 0 {
+        if isCampaign && alertLevel >= 2 && peopleSpawnTimer <= 0
+            && !ownerSecurityExempt(at: playerPos) {
             peopleSpawnTimer = 7
             let footPolice = people.filter {
                 $0.alive && $0.role == .police
             }.count
             if footPolice < alertLevel && people.count < 24 {
-                let angle = Float.random(in: 0...6.283)
-                let px = clampf(playerPos.x + cos(angle) * 26,
-                                2, Float(World.width) * 0.1 - 2)
-                let pz = clampf(playerPos.z + sin(angle) * 26,
-                                2, Float(World.depth) * 0.1 - 2)
-                people.append(makePerson(
-                    name: "Policier", role: .police, x: px, z: pz,
-                    shirt: SIMD4(0.12, 0.25, 0.65, 1),
-                    pants: SIMD4(0.08, 0.10, 0.25, 1), health: 130))
+                for _ in 0..<12 {
+                    let angle = Float.random(in: 0...6.283)
+                    let px = clampf(playerPos.x + cos(angle) * 26,
+                                    2, Float(World.width) * 0.1 - 2)
+                    let pz = clampf(playerPos.z + sin(angle) * 26,
+                                    2, Float(World.depth) * 0.1 - 2)
+                    guard let ground = world.groundHeightAt(
+                        x: px, z: pz,
+                        fromY: World.groundMeters + 6),
+                          abs(ground - World.groundMeters) < 2.5,
+                          !world.isSolidAt(SIMD3(px, ground + 0.9, pz)),
+                          world.materialAt(SIMD3(px, ground + 0.4, pz))
+                            != Mat.water else { continue }
+                    people.append(makePerson(
+                        name: "Policier", role: .police, x: px, z: pz,
+                        shirt: SIMD4(0.12, 0.25, 0.65, 1),
+                        pants: SIMD4(0.08, 0.10, 0.25, 1),
+                        health: 130))
+                    break
+                }
             }
         }
         for i in people.indices {
@@ -8845,17 +9616,62 @@ extension GameViewController {
             }
             people[i].panicTimer = max(0, people[i].panicTimer - dt)
             people[i].shootTimer -= dt
+            people[i].avoidTimer = max(0, people[i].avoidTimer - dt)
+            // Saignement continu : santé, gouttes, traces au sol.
+            if people[i].bleedRate > 0 {
+                people[i].bleedTimer -= dt
+                people[i].health -= people[i].bleedRate * dt
+                people[i].bloodTrailTimer -= dt
+                if people[i].bloodTrailTimer <= 0 {
+                    people[i].bloodTrailTimer = 0.42
+                    bloodTrail.append(BloodTrailMark(
+                        pos: people[i].pos + SIMD3(
+                            Float.random(in: -0.18...0.18), 0.04,
+                            Float.random(in: -0.18...0.18)),
+                        yaw: people[i].yaw,
+                        size: Float.random(in: 0.26...0.48),
+                        life: 45))
+                    spawnBloodBurst(
+                        at: people[i].pos + SIMD3(0, 0.95, 0),
+                        dir: SIMD3(0, -1, 0), count: 3)
+                }
+                if people[i].bleedTimer <= 0 {
+                    people[i].bleedRate = max(
+                        0, people[i].bleedRate - dt * 0.25)
+                }
+                if people[i].health <= 0 {
+                    people[i].health = 0
+                    explodePersonBody(at: i, dir: SIMD3(0, 0, -1))
+                    toast("\(people[i].name) s'effondre, "
+                          + "vidé de son sang")
+                    continue
+                }
+            }
             let toPlayer = playerPos - people[i].pos
             let distPlayer = simd_length(
                 SIMD3(toPlayer.x, 0, toPlayer.z))
             var target = people[i].wanderTarget
             var speed = people[i].speed
+            // Boiterie et affaiblissement selon blessures.
+            if people[i].health < 55 {
+                speed *= 0.55 + people[i].health / 120
+            }
+            if people[i].bleedRate > 0 { speed *= 0.85 }
             if people[i].role == .police
                 || people[i].role == .delorme {
                 if isCampaign && alertLevel >= 2 {
-                    target = playerPos
-                    speed = 3.4
-                    // Tir policier : LOS courte, cadence lente.
+                    if people[i].health < 35 {
+                        // Couverture : recul latéral hors ligne.
+                        let away = simd_normalize(
+                            SIMD3(-toPlayer.x, 0, -toPlayer.z)
+                                + SIMD3(0.001, 0, 0))
+                        target = people[i].pos + away * 9
+                            + SIMD3(away.z, 0, -away.x) * 5
+                        speed = 2.6
+                    } else {
+                        target = playerPos
+                        speed = 3.4
+                    }
                     if distPlayer < 26 && distPlayer > 4
                         && people[i].shootTimer <= 0
                         && world.lineOfSight(
@@ -8866,9 +9682,6 @@ extension GameViewController {
                         sound.play("gunshot",
                                    volume: clampf(1 - distPlayer / 34,
                                                   0.15, 0.9))
-                        spawnBloodBurst(
-                            at: people[i].pos + SIMD3(0, 1.45, 0),
-                            dir: simd_normalize(toPlayer), count: 2)
                         if Float.random(in: 0...1)
                             < clampf(0.62 - distPlayer * 0.014,
                                      0.12, 0.55) {
@@ -8878,24 +9691,25 @@ extension GameViewController {
                                             count: 6)
                         }
                     }
-                    if distPlayer < 3.2 {
+                    if distPlayer < 3.2 && people[i].health >= 35 {
                         target = people[i].pos
                         speed = 0
                     }
                 }
             } else if people[i].panicTimer > 0
                         || (alarmTriggered && distPlayer < 16) {
-                // Fuite à l'opposé du joueur / du danger.
-                target = people[i].pos
-                    - simd_normalize(SIMD3(toPlayer.x, 0, toPlayer.z)
-                                     + SIMD3(0.001, 0, 0)) * 14
+                let away = simd_normalize(
+                    SIMD3(-toPlayer.x, 0, -toPlayer.z)
+                        + SIMD3(0.001, 0, 0))
+                target = people[i].pos + away * 16
+                    + SIMD3(away.z, 0, -away.x)
+                        * (people[i].phase > 3 ? 6 : -6)
                 speed = 3.8
             } else {
                 people[i].wanderTimer -= dt
                 if people[i].wanderTimer <= 0
                     || simd_length(target - people[i].pos) < 1.2 {
-                    people[i].wanderTimer =
-                        Float.random(in: 3...8)
+                    people[i].wanderTimer = Float.random(in: 3...8)
                     people[i].wanderTarget = SIMD3(
                         clampf(people[i].pos.x
                                + Float.random(in: -16...16),
@@ -8907,28 +9721,113 @@ extension GameViewController {
                     target = people[i].wanderTarget
                 }
             }
+            if people[i].avoidTimer > 0,
+               let avoid = people[i].avoidTarget {
+                target = avoid
+            }
             let delta = SIMD3(target.x - people[i].pos.x, 0,
                               target.z - people[i].pos.z)
             let dist = simd_length(delta)
-            if dist > 0.35 && speed > 0 {
-                let dir = delta / dist
-                people[i].yaw = atan2(dir.x, -dir.z)
-                let step = min(dist, speed * dt)
-                let next = people[i].pos + dir * step
+            guard dist > 0.35 && speed > 0 else {
+                people[i].vel *= max(0, 1 - dt * 6)
+                continue
+            }
+            let desired = delta / dist
+            // Steering d'évitement : sondes pivotées devant,
+            // meilleur compromis alignement / passage libre.
+            var bestDir = desired
+            var bestScore: Float = -10
+            for turn in [Float(0), 0.45, -0.45, 0.9, -0.9,
+                         1.35, -1.35] {
+                let c = cos(turn), sn = sin(turn)
+                let cand = SIMD3(desired.x * c - desired.z * sn, 0,
+                                 desired.x * sn + desired.z * c)
+                let probe = people[i].pos + cand * 1.25
                 let ground = world.groundHeightAt(
-                    x: next.x, z: next.z,
+                    x: probe.x, z: probe.z,
                     fromY: people[i].pos.y + 2.2)
-                if let ground = ground,
-                   abs(ground - people[i].pos.y) < 1.1,
-                   !world.isSolidAt(next + SIMD3(0, 0.9, 0)),
-                   !world.isSolidAt(next + SIMD3(0, 1.6, 0)) {
-                    people[i].pos = SIMD3(next.x, ground, next.z)
-                    people[i].phase += dt * speed * 3.4
-                } else {
-                    people[i].wanderTimer = 0
-                    people[i].wanderTarget = people[i].pos
+                var blocked = ground == nil
+                    || abs((ground ?? people[i].pos.y)
+                           - people[i].pos.y) > 1.1
+                    || world.isSolidAt(probe + SIMD3(0, 0.9, 0))
+                    || world.isSolidAt(probe + SIMD3(0, 1.6, 0))
+                    || world.materialAt(probe + SIMD3(0, 0.4, 0))
+                        == Mat.water
+                // Séparation : autres humains et joueur.
+                for j in people.indices
+                where j != i && people[j].alive {
+                    if simd_length(SIMD3(
+                        probe.x - people[j].pos.x, 0,
+                        probe.z - people[j].pos.z)) < 0.85 {
+                        blocked = true
+                    }
+                }
+                if simd_length(SIMD3(probe.x - playerPos.x, 0,
+                                     probe.z - playerPos.z)) < 1.0 {
+                    blocked = true
+                }
+                let score = simd_dot(cand, desired)
+                    - (blocked ? 3 : 0) - abs(turn) * 0.12
+                if score > bestScore {
+                    bestScore = score
+                    bestDir = cand
                 }
             }
+            let targetVel = bestDir * speed
+            people[i].vel += (targetVel - people[i].vel)
+                * min(1, dt * 5)
+            let velFlat = SIMD3(people[i].vel.x, 0, people[i].vel.z)
+            let velLen = simd_length(velFlat)
+            if velLen > 0.08 {
+                let targetYaw = atan2(velFlat.x, -velFlat.z)
+                var diff = targetYaw - people[i].yaw
+                while diff > Float.pi { diff -= 2 * Float.pi }
+                while diff < -Float.pi { diff += 2 * Float.pi }
+                people[i].yaw += diff * min(1, dt * 7)
+            }
+            // Avance avec glissement axial : jamais dans un mur.
+            func tryMove(_ next: SIMD3<Float>) -> Bool {
+                guard let ground = self.world.groundHeightAt(
+                    x: next.x, z: next.z,
+                    fromY: self.people[i].pos.y + 2.2),
+                      abs(ground - self.people[i].pos.y) < 1.1,
+                      !self.world.isSolidAt(next + SIMD3(0, 0.9, 0)),
+                      !self.world.isSolidAt(next + SIMD3(0, 1.6, 0)),
+                      self.world.materialAt(next + SIMD3(0, 0.4, 0))
+                        != Mat.water else { return false }
+                self.people[i].pos = SIMD3(next.x, ground, next.z)
+                return true
+            }
+            let step = velFlat * dt
+            let before = people[i].pos
+            if !tryMove(before + step)
+                && !tryMove(before + SIMD3(step.x, 0, 0))
+                && !tryMove(before + SIMD3(0, 0, step.z)) {
+                people[i].vel *= 0.35
+            }
+            let movedDist = simd_length(SIMD3(
+                people[i].pos.x - before.x, 0,
+                people[i].pos.z - before.z))
+            people[i].phase += dt * velLen * 3.4
+                * (people[i].health < 55 ? 0.75 : 1)
+            // Blocage : point de contournement latéral.
+            people[i].stuckTimer += dt
+            if people[i].stuckTimer > 1.2 {
+                let progress = simd_length(SIMD3(
+                    people[i].pos.x - people[i].lastPos.x, 0,
+                    people[i].pos.z - people[i].lastPos.z))
+                if progress < 0.25 && dist > 2
+                    && people[i].avoidTimer <= 0 {
+                    let side: Float = Bool.random() ? 1 : -1
+                    people[i].avoidTarget = people[i].pos
+                        + SIMD3(desired.z, 0, -desired.x) * (5 * side)
+                        + desired * 2
+                    people[i].avoidTimer = 2.6
+                }
+                people[i].lastPos = people[i].pos
+                people[i].stuckTimer = 0
+            }
+            _ = movedDist
         }
         people.removeAll { !$0.alive && $0.deadTimer > 14 }
     }
@@ -8937,12 +9836,17 @@ extension GameViewController {
         var boxes: [BoxInstance] = []
         boxes.reserveCapacity(people.count * 16)
         for person in people {
+            if person.explodedBody { continue }
             let dist = simd_length(person.pos - playerPos)
             if dist > 85 { continue }
             let dead = !person.alive
             let fall = dead ? min(1, max(0, person.deadTimer) * 2.4) : 0
             let swing = dead ? 0 : sin(person.phase) * 0.55
-            let bob = dead ? 0 : abs(cos(person.phase)) * 0.05
+            let limp: Float = person.health < 55 ? 0.55 : 1
+            let bob = dead ? 0
+                : abs(cos(person.phase)) * 0.05 * limp
+                    + (person.health < 55
+                       ? sin(person.phase) * 0.025 : 0)
             let yaw = person.yaw
             let fwd = SIMD3<Float>(sin(yaw), 0, -cos(yaw))
             let right = SIMD3<Float>(cos(yaw), 0, sin(yaw))

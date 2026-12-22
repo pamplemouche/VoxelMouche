@@ -287,6 +287,7 @@ struct PersonState {
     var name: String
     var role: PersonRole
     var pos: SIMD3<Float>          // pieds, mètres
+    var vel: SIMD3<Float> = .zero  // vitesse lissée (steering)
     var yaw: Float = 0
     var health: Float = 100
     var speed: Float = 1.4
@@ -294,11 +295,56 @@ struct PersonState {
     var wanderTarget: SIMD3<Float>
     var wanderTimer: Float = 0
     var panicTimer: Float = 0
-    var deadTimer: Float = -1      // >=0 : au sol, débris puis retrait
+    var deadTimer: Float = -1      // >=0 : mort, retrait après débris
     var shirt: SIMD4<Float>
     var pants: SIMD4<Float>
     var skin: SIMD4<Float> = SIMD4(0.85, 0.62, 0.45, 1)
     var hair: SIMD4<Float> = SIMD4(0.16, 0.12, 0.08, 1)
     var shootTimer: Float = 0
+    /// Blessure ouverte : saignement continu (santé/s), gouttes et
+    /// traces voxel au sol, boiterie proportionnelle.
+    var bleedRate: Float = 0
+    var bleedTimer: Float = 0
+    var bloodTrailTimer: Float = 0
+    /// Point de contournement quand un mur bloque la ligne directe.
+    var avoidTarget: SIMD3<Float>? = nil
+    var avoidTimer: Float = 0
+    var stuckTimer: Float = 0
+    var lastPos: SIMD3<Float> = .zero
+    /// Mort = explosion en morceaux voxel, plus de corps au sol.
+    var explodedBody: Bool = false
     var alive: Bool { health > 0 }
+}
+
+/// Trace de sang voxel posée au sol par un blessé qui marche.
+struct BloodTrailMark {
+    var pos: SIMD3<Float>
+    var yaw: Float
+    var size: Float
+    var life: Float = 45
+}
+
+/// Un voxel d'un corps rigide, relatif au centre (unités voxel).
+struct BodyVoxel {
+    var dx: Int16
+    var dy: Int16
+    var dz: Int16
+    var material: UInt8
+}
+
+/// Morceau structurel rigide : composante connexe non soutenue
+/// (disque découpé, toit après piliers, pan de mur) qui tombe et
+/// tourne d'une pièce, puis se pose entier ou se fracture selon
+/// l'énergie d'impact. Rendu en runs fusionnés, jamais voxel par
+/// voxel en instances séparées au-delà du plafond de runs.
+struct VoxelBody {
+    var voxels: [BodyVoxel]
+    var pos: SIMD3<Float>          // centre, mètres
+    var vel: SIMD3<Float> = .zero
+    var orientation: simd_quatf = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+    var angularVel: SIMD3<Float> = .zero  // rad/s, axe monde
+    var radius: Float = 0.5
+    var age: Float = 0
+    var burning: Bool = false
+    var voxelCount: Int { voxels.count }
 }

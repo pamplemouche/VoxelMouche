@@ -38,20 +38,34 @@ Varenne tient les docks.
   Brouillage de piste (relais et cargaison truquée), Hangar
   encerclé (évasion du QG). Transition par la corniche au lever
   du soleil, skyline HLOD de Cap-Saphir dans la brume.
-- **Partie 2 — Open world 320 × 256 m** (×4 surface) : quartiers
-  d'origine au nord-ouest, campagne et champs, village de l'Est,
-  port industriel, hameau et Villa du Sud face à la plage,
-  collines, autoroutes entre quartiers. Macro-chunks 32×32 m
-  (10×8), fenêtre active 3×3 destructible et simulée, anneau
-  5×5 en lecture seule, HLOD low-poly au-delà, delta CSD2 par
-  briques modifiées (anciens deltas 160×128 migrés). Actes I « Permis de casser », II « Terrain
+- **Partie 2 — Open world 640 × 512 m** (×4 surface vs 320×256) :
+  quartiers d'origine au nord-ouest, concessionnaire de la plaine
+  centrale, armurier des ateliers, ville Est, port profond Est,
+  lac, forêt, village Sud, station balnéaire Sud-Est, campagne,
+  champs, collines et Villa du Sud, autoroutes entre quartiers.
+  Macro-chunks 32×32 m (20×16), fenêtre active 3×3 destructible
+  et simulée, anneau 5×5 résident, briques hors anneau évincées
+  en snapshots RLE (slot atlas libéré, restaurées à l'approche),
+  HLOD low-poly au-delà, delta CSD2 par briques modifiées
+  (anciens deltas 320×256 et 160×128 migrés nord-ouest). Actes I « Permis de casser », II « Terrain
   glissant », III « Tout raser, tout rebâtir », puis épilogue
   sandbox : courses chronométrées, contrats express « Zéro
   trace », 22 secrets.
 - **Alerte 1 à 5 étoiles** : drone, police à pied qui tire,
-  fourgons et barrages béton destructibles. Civils et personnages
-  (Milo, Nora, Krol, Varenne, Delorme) en humains voxel animés :
-  fuite, santé, sang en particules voxel rouges, chute en débris.
+  fourgons à séparation physique (distance d'arrêt, recul si trop
+  proche, jamais collés au joueur) et barrages béton
+  destructibles. Chez soi (propriété achetée / QG, hors contrat),
+  caméras et alarme reconnaissent le propriétaire : sécurité
+  désactivée, police retirée à l'achat. Civils et personnages
+  (Milo, Nora, Krol, Varenne, Delorme, vendeurs) en humains voxel
+  animés : steering d'évitement des murs, contournement,
+  couverture, panique, boiterie, saignement continu avec traces
+  voxel au sol, mort en explosion de morceaux voxel.
+- **Boutiques** : concessionnaire physique (5 véhicules, clés en
+  main sur le parvis) et armurier physique (armes, cartouches,
+  explosifs) en achat immédiat ; les achats en ligne du PC ont un
+  délai de livraison (90 s consommables, 240 s armes et
+  améliorations) puis un colis à récupérer près du PC du QG.
   Couteau, pistolet 9 mm, revolver lourd et pistolet mitrailleur
   distincts (cadence, dégâts, chargeur, rechargement, cartouches
   en boutique). **Pas de construction en mode histoire** — elle
@@ -72,8 +86,8 @@ Varenne tient les docks.
   butins bonus cachés (pièces secrètes, gaine d'ascenseur, annexes).
 - **Mode sandbox** : tout est débloqué dès le départ, avec plusieurs
   emplacements de sauvegarde pour reprendre sa destruction plus tard.
-- **Destruction voxel fine** : domaine creux de 320 × 256 m
-  (3200 × 192 × 2560 voxels de 0,1 m, sous-sol inclus) ; presque
+- **Destruction voxel fine** : domaine creux de 640 × 512 m
+  (6400 × 192 × 5120 voxels de 0,1 m, sous-sol inclus) ; presque
   tout peut être cassé, creusé
   ou soufflé, du mobilier au bateau. Les 3 bonbonnes de propane du
   débarras explosent au feu ou aux dégâts, en chaîne possible.
@@ -107,7 +121,7 @@ Varenne tient les docks.
   porte détruite reste détruite. Dans le créateur, on peut aussi
   placer ses propres portes.
 - **Feu** : les matériaux inflammables prennent feu et la flamme se propage.
-- **Effondrements et gravats** : ce qui n'est plus soutenu tombe ; les morceaux rebondissent puis restent en tas de gravats au sol (dégageables à la masse), au lieu de disparaître. Un voxel non brûlé garde la texture de son matériau d'origine pendant la chute et une fois posé (brique, bois, béton, marbre...) ; seul ce qui a brûlé devient cendre.
+- **Effondrements en morceaux** : ce qui n'est plus soutenu tombe en corps rigides voxel entiers (disque découpé dans un mur, toit après piliers cassés, pan de mur) qui tournent, se posent entiers dans la grille ou se fracturent en sous-morceaux si la chute est très haute ; les petits débris rebondissent puis restent en tas de gravats au sol (dégageables à la masse), au lieu de disparaître. Un voxel non brûlé garde la texture de son matériau d'origine pendant la chute et une fois posé (brique, bois, béton, marbre...) ; seul ce qui a brûlé devient cendre.
 - **Caméras et alarmes** : se faire repérer déclenche l'alarme ; pas
   d'ennemis, juste le chrono et la discrétion.
 - **Audio 100 % procédural** : casse, explosion, roquette, torche, alarme
@@ -261,8 +275,8 @@ script, le repo ne contient que du texte.
 - **Swift natif + Metal**, iOS 17, iPhone + iPad, paysage.
 - **Rendu par ray-marching voxel** dans un shader Metal : pas de maillage
   à reconstruire quand on casse, la grille est lue directement par le GPU.
-- **Stockage voxel creux** : emprise logique 3200 × 192 × 2560
-  voxels de 0,1 m (320 × 19,2 × 256 m), index de briques 16³
+- **Stockage voxel creux** : emprise logique 6400 × 192 × 5120
+  voxels de 0,1 m (640 × 19,2 × 512 m), index de briques 16³
   (100 × 12 × 80). Brique vide = zéro RAM, brique sentinelle
   (sol, routes, sous-sol uniforme) = une recette, brique allouée
   = 4 Kio CPU + 4 Kio dans l'atlas GPU. Plafond dur de 6 000

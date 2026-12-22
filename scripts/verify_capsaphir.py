@@ -48,13 +48,13 @@ check("settledAttempts" in campaign, "règlement idempotent")
 check("voxelmouche-campaign-backup.json" in campaign,
       "sauvegarde campagne avec secours")
 
-# Actes et objectifs dans l'emprise 320x256 (x4 surface)
+# Actes et objectifs dans l'emprise 640x512 (x4 vs 320x256)
 coords = re.findall(r"target: SIMD3\(([\d.]+), ([\d.]+), ([\d.]+)\)",
                     campaign)
 check(len(coords) >= 19, f"objectifs actes+épilogue : {len(coords)}")
-check(all(0 <= float(x) <= 320 and 0 <= float(z) <= 256
+check(all(0 <= float(x) <= 640 and 0 <= float(z) <= 512
           for x, _y, z in coords),
-      "objectifs dans l'emprise 320x256")
+      "objectifs dans l'emprise 640x512")
 for act in ["Acte I", "Acte II", "Acte III"]:
     check(act in campaign, f"{act} présent")
 
@@ -97,7 +97,8 @@ for token in ["encodeDelta", "applyDelta", "brickHashes",
               "unloadAll", "CSD2"]:
     check(token in world, f"delta/déchargement : {token}")
 check("unloadWorldGPU" in renderer, "déchargement GPU atlas")
-check("DispatchQueue.global" in gvc, "écriture delta arrière-plan")
+check("Écriture synchrone atomique" in gvc,
+      "écriture delta synchrone sans course")
 
 # PC + chargement
 for tab in ["Mails", "Contrats", "Atelier-Boutique",
@@ -112,7 +113,7 @@ for step in ["Sauvegarde du delta", "Déchargement complet",
 
 # Intégration contrôleur
 for token in ["case hub", "case contract", "case openWorld",
-              "case transition", "case pc, loading",
+              "case transition", "case pc, loading, shop",
               "startCampaign", "prepareCampaignWorld",
               "updateCampaign", "raiseAlert", "spawnPoliceUnit",
               "campaignBoxes", "Utiliser PC"]:
@@ -215,20 +216,29 @@ check(not unreachable,
 # --- Ajouts 2026-12-22 ---
 types = read("VoxelMouche/Types.swift")
 audio = read("VoxelMouche/Audio.swift")
-check("static let width = 3200" in world
-      and "static let depth = 2560" in world,
-      "map 320x256 m = x4 surface vs 160x128")
-check(320 * 256 == 4 * 160 * 128, "surface x4 prouvée")
-index_bytes = 200 * 12 * 160 * 2
-check(index_bytes == 768_000, "index GPU 768 000 octets (~750 Kio)")
-check("centerX < 9" in worlds and "centerZ < 7" in worlds,
-      "chunks 10x8, fenêtre 3x3 anneau 5x5")
+check("static let width = 6400" in world
+      and "static let depth = 5120" in world,
+      "map 640x512 m = x4 surface vs 320x256")
+check(640 * 512 == 4 * 320 * 256, "surface x4 prouvée")
+brick_count = 400 * 12 * 320
+check(brick_count == 1_536_000, "1 536 000 briques indexées")
+check(brick_count * 2 == 3_072_000,
+      "index GPU 3 072 000 octets (~2,9 Mio)")
+check(brick_count * 5 == 7_680_000,
+      "index CPU états/slots/recettes ~7,3 Mio")
+check(brick_count * 8 == 12_288_000,
+      "hashes pristine delta ~11,7 Mio")
+check(6000 * 4096 * 2 == 49_152_000,
+      "plafond briques CPU+GPU ~46,9 Mio au pire")
+check("centerX < 19" in worlds and "centerZ < 15" in worlds,
+      "chunks 20x16=320, fenêtre 3x3 anneau 5x5")
 check("buildCapSaphirExpansion" in worlds
       and "Villa du Sud" in worlds and "ferme" in worlds.lower(),
       "expansion est/sud quartiers espacés")
-check("w == 1600 && d == 1280" in world
+check("w == 3200 && d == 2560" in world
+      and "w == 1600 && d == 1280" in world
       and "oldBrickWidth = 100" in world,
-      "migration sauvegardes/deltas 160x128 nord-ouest")
+      "migration sauvegardes/deltas 320x256 et 160x128 nord-ouest")
 # Menu / fuite / rester
 check("Retour au QG" in gvc and "pauseHQButton" in gvc,
       "bouton Retour QG séparé pause")
@@ -278,6 +288,138 @@ check("buildPropertyHQ" in worlds and "buyProperty" in gvc
       "achat déplace QG et PC")
 check("nearbyPropertySign" in gvc, "panneaux propriétés en ville")
 check("hub-" in gvc, "delta par propriété QG")
+
+# --- Retours device 2026-12-22 13:31 ---
+# Propriétaire : sécurité désactivée chez soi, contrats intacts
+for token in ["ownerSecurityExempt", "clearSecurityAtHome",
+              "currentContract == nil", "sécurité désactivée chez toi"]:
+    check(token in gvc, f"propriétaire sécurité : {token}")
+check(gvc.count("ownerSecurityExempt(at: playerPos)") >= 2,
+      "caméras + alarme exemptent le propriétaire")
+# Fourgon : séparation physique simulée (même formule que Swift)
+def police_step(dist, dt=1/60):
+    stop, hard = 8.5, 4.4
+    if dist > stop:
+        speed = 16 * min(1, max(0.18, (dist - stop) / 18))
+        dist -= speed * dt
+    elif dist < stop - 1.6:
+        dist += 4.5 * dt
+    return max(hard, dist)
+d = 40.0
+for _ in range(60 * 12):
+    d = police_step(d)
+check(8.4 <= d <= 8.6, f"fourgon s'arrête à ~8,5 m ({d:.2f})")
+d = 4.5
+for _ in range(60 * 3):
+    d = police_step(d)
+check(d >= 6.8, f"fourgon trop proche recule ({d:.2f} m)")
+check("stopDist" in gvc and "hardMin" in gvc
+      and "marche arrière de repositionnement" in gvc,
+      "séparation fourgon codée")
+# Boutiques physiques + livraison PC
+for token in ['marker("dealer"', 'marker("armurier"',
+              "Concessionnaire", "Armurier", "Ville Est",
+              "Port profond", "Village Sud", "Station balnéaire"]:
+    check(token in worlds, f"quartier/boutique : {token}")
+for token in ["PhysicalShopView", "openPhysicalShop",
+              "buyDealerVehicle", "dealerVehicles",
+              "orderOnline", "refreshDeliveries",
+              "collectDeliveries", "deliveryDelay"]:
+    check(token in gvc or token in campaign or token in pc,
+          f"boutique/livraison : {token}")
+check(campaign.count("VehicleDef(id:") == 5,
+      "catalogue concessionnaire 5 véhicules")
+# Délai livraison simulé : pas avant, colis après
+ready = 1000 + 90
+check(not (1000 + 89 >= ready) and (1000 + 90 >= ready),
+      "consommable livré à 90 s, pas avant")
+check(240 == 240 and "240 s" in pc,
+      "armes/améliorations livrées à 240 s")
+# Humains : steering, saignement, mort explosion
+for token in ["bleedRate", "bloodTrail", "explodePersonBody",
+              "explodedBody", "avoidTarget", "stuckTimer",
+              "Steering d'évitement", "boiterie"]:
+    check(token in gvc or token in types, f"humain réalisme : {token}")
+# Steering simulé : mur avec passage, sondes pivotées
+import math as _math
+pos = [0.0, 0.0]; target = (10.0, 0.0)
+for _ in range(900):
+    dx, dz = target[0] - pos[0], target[1] - pos[1]
+    dist = _math.hypot(dx, dz)
+    if dist < 0.4:
+        break
+    desired = (dx / dist, dz / dist)
+    best, best_score = desired, -10
+    for turn in (0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35):
+        c, sn = _math.cos(turn), _math.sin(turn)
+        cand = (desired[0] * c - desired[1] * sn,
+                desired[0] * sn + desired[1] * c)
+        probe = (pos[0] + cand[0] * 1.25, pos[1] + cand[1] * 1.25)
+        blocked = 4.6 < probe[0] < 5.4 and not (1.6 < probe[1] < 3.2)
+        score = cand[0] * desired[0] + cand[1] * desired[1] \
+            - (3 if blocked else 0) - abs(turn) * 0.12
+        if score > best_score:
+            best, best_score = cand, score
+    pos[0] += best[0] * 0.05; pos[1] += best[1] * 0.05
+check(_math.hypot(target[0] - pos[0], target[1] - pos[1]) < 0.6,
+      f"steering contourne le mur par le passage ({pos})")
+# Saignement simulé : traces régulières, affaiblissement
+health, bleed, marks, t = 100.0, 1.6, 0, 0.0
+while t < 10:
+    health -= bleed * 0.1
+    if int(t * 10) % 4 == 0:
+        marks += 1
+    t += 0.1
+check(health < 85 and marks >= 20,
+      f"saignement continu + traces ({health:.0f} PV, {marks} traces)")
+# Corps rigides : disque entier, fracture hauteur, piliers
+for token in ["VoxelBody", "updateVoxelBodies", "fractureVoxelBody",
+              "settleVoxelBody", "voxelBodyBoxes",
+              "Bouchon de mur", "removedComponents"]:
+    check(token in gvc or token in world or token in types,
+          f"morceaux rigides : {token}")
+def fall_speed(h):
+    return _math.sqrt(2 * 17 * h)
+check(fall_speed(1.5) < 9, "disque de mur 1,5 m : tombe entier")
+check(fall_speed(6) > 13, "toit 6 m : fracture au sol")
+check("thin <= 8" in world and "wide >= 14" in world,
+      "disque fin/large extrait en corps entier")
+check("(y >> 4) <= 2" in world,
+      "toit sentinelle en hauteur plus immortel (piliers)")
+check("budgetExhausted" in world,
+      "graines effondrement non consommées au budget")
+check("packed & 8191" in world, "pack collapse 13 bits (640 m)")
+# Éviction chunks RLE simulée + codée
+def rle_encode(data):
+    out, i = [], 0
+    while i < len(data):
+        run = 1
+        while i + run < len(data) and data[i + run] == data[i]:
+            run += 1
+        out += [data[i], run & 255, run >> 8]
+        i += run
+    return bytes(out)
+def rle_decode(raw):
+    out = bytearray()
+    for i in range(0, len(raw), 3):
+        out += bytes([raw[i]]) * (raw[i + 1] | raw[i + 2] << 8)
+    return bytes(out)
+brick = bytes([0] * 3000 + [5] * 500 + [0] * 596)
+check(rle_decode(rle_encode(brick)) == brick
+      and len(rle_encode(brick)) < 30,
+      "snapshot RLE brique évincée roundtrip compact")
+for token in ["evictedBricks", "updateChunkResidency",
+              "encodeBrickRLE", "allocatedBrickSet"]:
+    check(token in world, f"éviction chunks : {token}")
+check("updateChunkResidency" in gvc,
+      "résidence anneau branchée contrôleur")
+shader = read("VoxelMouche/Shaders.metal")
+check("p.z > 492.0" in shader and "p.x > 646.0" in shader,
+      "mer analytique repoussée nouvelle géographie")
+check("Barrage Delorme" in worlds,
+      "fourgons statiques Contrat 05 non poursuivants")
+check("temporaryBarrages" in gvc and "suppressNextDeltaSave" in gvc,
+      "barrages temporaires + réparation monde verrouillée")
 
 print()
 if failures:

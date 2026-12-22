@@ -2,22 +2,24 @@ import Foundation
 import simd
 
 /// Monde voxel creux de VoxelMouche : emprise logique
-/// 3200 x 192 x 2560 voxels de 0,1 m (320 x 19,2 x 256 m, x4
-/// surface vs 160x128), mais
+/// 6400 x 192 x 5120 voxels de 0,1 m (640 x 19,2 x 512 m, x4
+/// surface vs 320x256, x16 vs 160x128), mais
 /// aucun buffer dense proportionnel à ce volume. Le sol du domaine
 /// est à y=32 (3,2 m), le sous-sol occupe les briques inférieures.
 ///
-/// Stockage : index de briques 16^3 (200 x 12 x 160 = 384 000 entrées,
-/// ~1,9 Mo d'index CPU + 768 Kio GPU, sentinelles gratuites).
+/// Stockage : index de briques 16^3 (400 x 12 x 320 = 1 536 000
+/// entrées, ~7,7 Mo d'index CPU + 3,1 Mo GPU, sentinelles
+/// gratuites). Hors anneau 5x5, les briques allouées sont évincées
+/// en snapshots RLE et leur slot atlas est libéré.
 /// Chaque entrée est vide, sentinelle (recette uniforme ou sol en
 /// strates, zéro voxel stocké) ou allouée dans un atlas de briques.
 /// Plafond dur : 6 000 briques allouées, soit 24,6 Mo CPU au plafond
 /// et autant côté atlas GPU. Le vide, le ciel, la mer analytique et
 /// le sous-sol uniforme ne coûtent que leur entrée d'index.
 final class World {
-    static let width = 3200   // x, voxels de 0,1 m => 320 m
+    static let width = 6400   // x, voxels de 0,1 m => 640 m
     static let height = 192   // y => 19,2 m, sous-sol inclus
-    static let depth = 2560   // z => 256 m
+    static let depth = 5120   // z => 512 m
     static let voxelSize: Float = 0.1
     /// Première couche de surface du domaine (pieds à 3,3 m).
     static let groundY = 32
@@ -32,9 +34,9 @@ final class World {
     static let previousDepth = 544
 
     static let brickSize = 16
-    static let brickWidth = width / brickSize        // 200
+    static let brickWidth = width / brickSize        // 400
     static let brickHeight = height / brickSize      // 12
-    static let brickDepth = depth / brickSize        // 160
+    static let brickDepth = depth / brickSize        // 320
     static let brickCount = brickWidth * brickHeight * brickDepth
     static let brickVoxelCount = brickSize * brickSize * brickSize
     static let maxAllocatedBricks = 6000
@@ -47,6 +49,9 @@ final class World {
         case empty = 0
         case allocated = 1
         case sentinel = 2
+        /// Hors anneau 5x5 : snapshot RLE conservé, slot atlas
+        /// libéré, HLOD prend le relais visuel.
+        case evicted = 3
     }
 
     /// Recette sentinelle. kind 0 : uniforme `fillMat` partout.
@@ -113,6 +118,16 @@ final class World {
     private(set) var brickCapRefusals = 0
     private var cachedBrick = -1
     private var cachedSlot = -1
+    /// Snapshots RLE des briques évincées hors anneau (paires
+    /// valeur/compte UInt16), restaurés à l'entrée dans l'anneau.
+    private(set) var evictedBricks: [Int: [UInt8]] = [:]
+    /// Index des briques allouées : éviction, compaction et
+    /// markAllDirty ne scannent jamais les 1,5 M entrées.
+    private(set) var allocatedBrickSet: Set<Int> = []
+    private(set) var evictedBrickCount: Int { evictedBricks.count }
+    var evictedSnapshotBytes: Int {
+        evictedBricks.values.reduce(0) { $0 + $1.count }
+    }
 
     var loot: [LootItem] = []
     var cameras: [CameraUnit] = []
@@ -185,6 +200,7 @@ final class World {
         allocatedBrickCount * World.brickVoxelCount
             + atlasCapacityBricks * World.brickVoxelCount
             + World.brickCount * 5 + recipes.count * 16
+            + evictedSnapshotBytes
     }
 
     init() {
@@ -246,7 +262,7 @@ final class World {
         if !inBounds(x, y, z) { return Mat.air }
         let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
         switch BrickState(rawValue: brickStates[bi]) ?? .empty {
-        case .empty:
+        case .empty, .evicted:
             return Mat.air
         case .sentinel:
             let rid = Int(brickRecipeIDs[bi]) - 1
@@ -296,11 +312,94 @@ final class World {
 
     /// Contenu complet d'une brique allouée (upload atlas).
     func allocatedBrickData(_ bi: Int) -> [UInt8]? {
+        if brickStates[bi] == BrickState.evicted.rawValue {
+            return evictedBricks[bi].map { World.decodeBrickRLE($0) }
+        }
         guard brickStates[bi] == BrickState.allocated.rawValue else {
             return nil
         }
         let slot = Int(brickSlots[bi]) - 1
         return slot >= 0 ? allocatedData[slot] : nil
+    }
+
+    static func encodeBrickRLE(_ data: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        var i = 0
+        while i < data.count {
+            let value = data[i]
+            var run = 1
+            while i + run < data.count && data[i + run] == value
+                    && run < 65535 { run += 1 }
+            out.append(value)
+            out.append(UInt8(run & 0xFF))
+            out.append(UInt8((run >> 8) & 0xFF))
+            i += run
+        }
+        return out
+    }
+
+    static func decodeBrickRLE(_ bytes: [UInt8]) -> [UInt8] {
+        var out = [UInt8](repeating: Mat.air,
+                           count: World.brickVoxelCount)
+        var pos = 0
+        var filled = 0
+        while pos + 2 < bytes.count
+                && filled < World.brickVoxelCount {
+            let value = bytes[pos]
+            let run = Int(bytes[pos + 1])
+                | (Int(bytes[pos + 2]) << 8)
+            pos += 3
+            for _ in 0..<min(run, World.brickVoxelCount - filled) {
+                out[filled] = value
+                filled += 1
+            }
+        }
+        return out
+    }
+
+    /// Résidence chunks : restaure les briques évincées entrées
+    /// dans l'anneau 5x5, évince les allouées sorties de l'anneau
+    /// (snapshot RLE, slot atlas libéré). Budgets par appel pour
+    /// ne jamais bloquer une frame ; rappelé à chaque glissement
+    /// et périodiquement jusqu'à convergence.
+    @discardableResult
+    func updateChunkResidency(
+        ring: (minX: Float, maxX: Float, minZ: Float, maxZ: Float),
+        restoreBudget: Int = 384, evictBudget: Int = 768)
+        -> (restored: Int, evicted: Int) {
+        func inRing(_ bi: Int) -> Bool {
+            let c = brickCoords(bi)
+            let x = Float(c.0 * World.brickSize) * World.voxelSize
+            let z = Float(c.2 * World.brickSize) * World.voxelSize
+            return x + 1.6 > ring.minX && x < ring.maxX
+                && z + 1.6 > ring.minZ && z < ring.maxZ
+        }
+        var restored = 0
+        for bi in Array(evictedBricks.keys) {
+            if restored >= restoreBudget { break }
+            guard inRing(bi) else { continue }
+            if materializeBrick(bi) != nil { restored += 1 }
+        }
+        var evicted = 0
+        if evictBudget > 0 {
+            for bi in Array(allocatedBrickSet) {
+                if evicted >= evictBudget { break }
+                guard brickStates[bi]
+                        == BrickState.allocated.rawValue,
+                      !inRing(bi),
+                      let data = allocatedBrickData(bi) else {
+                    continue
+                }
+                evictedBricks[bi] = World.encodeBrickRLE(data)
+                freeAllocatedBrick(bi)
+                brickStates[bi] = BrickState.evicted.rawValue
+                brickRecipeIDs[bi] = 0
+                cachedBrick = -1
+                markBrickDirty(bi)
+                evicted += 1
+            }
+        }
+        return (restored, evicted)
     }
     func allocatedSlot(_ bi: Int) -> Int? {
         guard brickStates[bi] == BrickState.allocated.rawValue else {
@@ -313,7 +412,7 @@ final class World {
     /// 8192+recette pour une sentinelle.
     func gpuIndexCode(_ bi: Int) -> UInt16 {
         switch BrickState(rawValue: brickStates[bi]) ?? .empty {
-        case .empty: return 0
+        case .empty, .evicted: return 0
         case .allocated: return brickSlots[bi]
         case .sentinel:
             return UInt16(8192 + max(0, Int(brickRecipeIDs[bi]) - 1))
@@ -345,10 +444,7 @@ final class World {
     func markAllDirty() {
         dirtyIndex = true
         dirtyRecipes = true
-        for bi in 0..<World.brickCount
-        where brickStates[bi] == BrickState.allocated.rawValue {
-            dirtyBrickIndices.insert(bi)
-        }
+        dirtyBrickIndices.formUnion(allocatedBrickSet)
     }
 
     private func freeAllocatedBrick(_ bi: Int) {
@@ -359,6 +455,7 @@ final class World {
             freeSlots.append(slot)
             allocatedBrickCount -= 1
         }
+        allocatedBrickSet.remove(bi)
         brickSlots[bi] = 0
     }
 
@@ -366,8 +463,9 @@ final class World {
         switch BrickState(rawValue: brickStates[bi]) ?? .empty {
         case .allocated: freeAllocatedBrick(bi)
         case .sentinel: sentinelBrickCount -= 1
-        case .empty: break
+        case .empty, .evicted: break
         }
+        evictedBricks.removeValue(forKey: bi)
         brickStates[bi] = BrickState.empty.rawValue
         brickRecipeIDs[bi] = 0
         cachedBrick = -1
@@ -382,8 +480,9 @@ final class World {
         switch BrickState(rawValue: brickStates[bi]) ?? .empty {
         case .allocated: freeAllocatedBrick(bi)
         case .sentinel: sentinelBrickCount -= 1
-        case .empty: break
+        case .empty, .evicted: break
         }
+        evictedBricks.removeValue(forKey: bi)
         brickStates[bi] = BrickState.sentinel.rawValue
         brickSlots[bi] = 0
         brickRecipeIDs[bi] = UInt16(recipeID(recipe) + 1)
@@ -420,7 +519,11 @@ final class World {
         var data = [UInt8](repeating: Mat.air,
                            count: World.brickVoxelCount)
         var nonAir = 0
-        if brickStates[bi] == BrickState.sentinel.rawValue {
+        if brickStates[bi] == BrickState.evicted.rawValue,
+           let snapshot = evictedBricks.removeValue(forKey: bi) {
+            data = World.decodeBrickRLE(snapshot)
+            nonAir = data.reduce(0) { $0 + ($1 == Mat.air ? 0 : 1) }
+        } else if brickStates[bi] == BrickState.sentinel.rawValue {
             let rid = Int(brickRecipeIDs[bi]) - 1
             if rid >= 0 && rid < recipes.count {
                 let recipe = recipes[rid]
@@ -443,6 +546,7 @@ final class World {
         brickSlots[bi] = UInt16(slot + 1)
         brickRecipeIDs[bi] = 0
         allocatedBrickCount += 1
+        allocatedBrickSet.insert(bi)
         cachedBrick = bi
         cachedSlot = slot
         markBrickDirty(bi)
@@ -454,9 +558,15 @@ final class World {
     @discardableResult
     private func writeVoxel(_ x: Int, _ y: Int, _ z: Int,
                             _ m: UInt8, lowPriority: Bool = false) -> Bool {
+        let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
+        if brickStates[bi] == BrickState.evicted.rawValue {
+            // Écrire dans une brique évincée la restaure d'abord :
+            // voxel() y lit de l'air, l'ancien contenu compte.
+            guard materializeBrick(bi, lowPriority: lowPriority)
+                != nil else { return false }
+        }
         let old = voxel(x, y, z)
         if old == m { return true }
-        let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
         guard let slot = materializeBrick(bi, lowPriority: lowPriority),
               allocatedData[slot] != nil else { return false }
         let li = ((y & 15) * 16 + (z & 15)) * 16 + (x & 15)
@@ -523,7 +633,7 @@ final class World {
             return 0
         }
         let candidates = compactionCandidates.isEmpty
-            ? Array(0..<World.brickCount) : Array(compactionCandidates)
+            ? Array(allocatedBrickSet) : Array(compactionCandidates)
         for bi in candidates {
             if scanned >= maxScan { break }
             guard brickStates[bi] == BrickState.allocated.rawValue,
@@ -576,6 +686,8 @@ final class World {
         allocatedBrickCount = 0
         sentinelBrickCount = 0
         brickCapRefusals = 0
+        evictedBricks = [:]
+        allocatedBrickSet = []
         cachedBrick = -1
         cachedSlot = -1
         dirtyBrickIndices = []
@@ -740,15 +852,18 @@ final class World {
     func destroySphere(centerVoxel: SIMD3<Float>, radius: Float,
                        maxHardness: Int, power: Float,
                        igniteRim: Bool)
-        -> (destroyed: Int, particles: [Particle], chunks: [RubbleChunk]) {
+        -> (destroyed: Int, particles: [Particle],
+            chunks: [RubbleChunk], bodies: [VoxelBody]) {
         if !radius.isFinite || radius <= 0 {
-            return (destroyed: 0, particles: [], chunks: [])
+            return (destroyed: 0, particles: [], chunks: [],
+                    bodies: [])
         }
         // Open world : hors fenêtre active 3×3, l'explosion est
         // visuelle seulement, aucune brique de l'anneau ne bouge.
         if simulationRect != nil
             && !inSimulationWindow(centerVoxel * World.voxelSize) {
-            return (destroyed: 0, particles: [], chunks: [])
+            return (destroyed: 0, particles: [], chunks: [],
+                    bodies: [])
         }
         let radius = min(radius, 400)
         let centerVoxel = SIMD3(clampf(centerVoxel.x, -100, Float(World.width + 100)),
@@ -762,7 +877,8 @@ final class World {
         let z0 = max(0, Int((centerVoxel.z - reach - 1).rounded(.down)))
         let z1 = min(World.depth - 1, Int((centerVoxel.z + reach + 1).rounded(.up)))
         if x0 > x1 || y0 > y1 || z0 > z1 {
-            return (destroyed: 0, particles: [], chunks: [])
+            return (destroyed: 0, particles: [], chunks: [],
+                    bodies: [])
         }
 
         var destroyedIdx: [Int] = []
@@ -804,7 +920,10 @@ final class World {
         }
 
         let destroyed = destroyedIdx.count
-        if destroyed == 0 { return (destroyed: 0, particles: [], chunks: []) }
+        if destroyed == 0 {
+            return (destroyed: 0, particles: [], chunks: [],
+                    bodies: [])
+        }
         // Graines de l'effondrement localisé : voisins solides des
         // voxels retirés, examinés au prochain collapse().
         for i in destroyedIdx {
@@ -813,10 +932,61 @@ final class World {
             noteRemovedVoxel(vx, tmp / World.depth, tmp % World.depth)
         }
 
+        // Bouchon de mur : destruction fine et large (disque
+        // découpé dans un mur) = un corps rigide entier projeté,
+        // pas un nuage de voxels. Il tombe, roule sur la tranche,
+        // se pose ou se fracture selon la hauteur.
+        var bodies: [VoxelBody] = []
+        let dims = (hiX - loX + 1, hiY - loY + 1, hiZ - loZ + 1)
+        let thin = min(dims.0, min(dims.1, dims.2))
+        let wide = max(dims.0, max(dims.1, dims.2))
+        if destroyed >= 80 && destroyed <= 6000
+            && thin <= 8 && wide >= 14 {
+            let cx = (loX + hiX) / 2
+            let cy = (loY + hiY) / 2
+            let cz = (loZ + hiZ) / 2
+            var radiusBody: Float = 0.2
+            var bodyVoxels: [BodyVoxel] = []
+            bodyVoxels.reserveCapacity(destroyed)
+            for (k, i) in destroyedIdx.enumerated() {
+                let vx = i % World.width
+                let tmp = i / World.width
+                let vz = tmp % World.depth
+                let vy = tmp / World.depth
+                let dx = vx - cx, dy = vy - cy, dz = vz - cz
+                radiusBody = max(radiusBody, sqrt(Float(
+                    dx * dx + dy * dy + dz * dz)) * World.voxelSize)
+                bodyVoxels.append(BodyVoxel(
+                    dx: Int16(clamping: dx), dy: Int16(clamping: dy),
+                    dz: Int16(clamping: dz),
+                    material: destroyedMat[k]))
+            }
+            var impulse = SIMD3<Float>(0, 1.2, 0)
+            if dims.0 == thin {
+                impulse.x = (Float(cx) >= centerVoxel.x ? 1 : -1)
+                    * power * 0.35
+            } else if dims.2 == thin {
+                impulse.z = (Float(cz) >= centerVoxel.z ? 1 : -1)
+                    * power * 0.35
+            } else {
+                impulse.y = power * 0.30
+            }
+            bodies.append(VoxelBody(
+                voxels: bodyVoxels,
+                pos: SIMD3((Float(cx) + 0.5) * World.voxelSize,
+                           (Float(cy) + 0.5) * World.voxelSize,
+                           (Float(cz) + 0.5) * World.voxelSize),
+                vel: impulse,
+                angularVel: SIMD3(Float.random(in: -0.8...0.8), 0,
+                                  Float.random(in: -0.8...0.8)),
+                radius: radiusBody))
+        }
+
         // Morceaux dynamiques : ils retombent et deviennent des gravats
         // persistants. Plafonds : 150 morceaux, ~4200 voxels déposés,
         // compaction 0,55 (un tas est plus dense que le mur d'origine).
-        let wantedChunks = min(150, max(6, destroyed / 14))
+        let wantedChunks = bodies.isEmpty
+            ? min(150, max(6, destroyed / 14)) : 24
         let depositTotal = destroyed <= 400
             ? destroyed
             : min(4200, Int(Float(destroyed) * 0.55))
@@ -905,7 +1075,8 @@ final class World {
             cursor += strideF
             produced += 1
         }
-        return (destroyed: destroyed, particles: particles, chunks: chunks)
+        return (destroyed: destroyed, particles: particles,
+                chunks: chunks, bodies: bodies)
     }
 
     @discardableResult
@@ -1480,9 +1651,9 @@ final class World {
     }
 
     @discardableResult
-    func collapse() -> (removed: Int, particles: [Particle], chunks: [RubbleChunk]) {
+    func collapse() -> (removed: Int, particles: [Particle], chunks: [RubbleChunk], bodies: [VoxelBody]) {
         if disturbanceSeeds.isEmpty {
-            return (removed: 0, particles: [], chunks: [])
+            return (removed: 0, particles: [], chunks: [], bodies: [])
         }
         let rawSeeds = disturbanceSeeds
         disturbanceSeeds.removeAll(keepingCapacity: true)
@@ -1517,10 +1688,11 @@ final class World {
         visited.removeAll()
         var removedIdx: [Int] = []
         var removedMat: [UInt8] = []
+        var removedComponents: [[(Int, Int, Int, UInt8)]] = []
         var budget = World.collapseVisitBudget
-        // Coordonnées packées : x 11 bits, z 11 bits, y au-dessus.
+        // Coordonnées packées : x/z 13 bits (6400/5120), y au-dessus.
         func pack(_ x: Int, _ y: Int, _ z: Int) -> Int {
-            (y << 22) | (z << 11) | x
+            (y << 26) | (z << 13) | x
         }
         for seed in seeds {
             if budget <= 0 { break }
@@ -1530,19 +1702,28 @@ final class World {
             markVisited(seed.0, seed.1, seed.2)
             var component: [Int] = []
             var grounded = false
+            var budgetExhausted = false
             while let packed = stack.popLast() {
                 component.append(packed)
                 budget -= 1
-                if budget < 0 { grounded = true; break }
-                let x = packed & 2047
-                let z = (packed >> 11) & 2047
-                let y = packed >> 22
+                if budget < 0 {
+                    grounded = true
+                    budgetExhausted = true
+                    break
+                }
+                let x = packed & 8191
+                let z = (packed >> 13) & 8191
+                let y = packed >> 26
                 // Soutien : surface du domaine, dalle de sous-sol,
                 // ou voxel sentinelle (sol/terre uniforme).
+                // Ancre : sol/dalle seulement. Une recette
+                // sentinelle en hauteur (toit compacté, fill) ne
+                // rend plus une structure flottante immortelle.
                 if y <= World.groundY || y <= 6
-                    || brickStates[brickIndex(bx: x >> 4, by: y >> 4,
-                                              bz: z >> 4)]
-                        == BrickState.sentinel.rawValue {
+                    || ((y >> 4) <= 2
+                        && brickStates[brickIndex(
+                            bx: x >> 4, by: y >> 4, bz: z >> 4)]
+                            == BrickState.sentinel.rawValue) {
                     grounded = true
                     break
                 }
@@ -1557,59 +1738,136 @@ final class World {
                     stack.append(pack(n.0, n.1, n.2))
                 }
             }
+            if budgetExhausted {
+                // Graine non consommée : réexaminée au prochain
+                // collapse au lieu de figer un flottant permanent.
+                disturbanceSeeds.append(index(seed.0, seed.1, seed.2))
+                break
+            }
             if grounded { continue }
+            var removedComponent: [(Int, Int, Int, UInt8)] = []
+            removedComponent.reserveCapacity(component.count)
             for packed in component {
-                let x = packed & 2047
-                let z = (packed >> 11) & 2047
-                let y = packed >> 22
+                let x = packed & 8191
+                let z = (packed >> 13) & 8191
+                let y = packed >> 26
                 let m = voxel(x, y, z)
                 if writeVoxel(x, y, z, Mat.air) {
                     removedIdx.append(index(x, y, z))
                     removedMat.append(m)
+                    removedComponent.append((x, y, z, m))
                 }
+            }
+            if !removedComponent.isEmpty {
+                removedComponents.append(removedComponent)
             }
         }
         let removed = removedIdx.count
-        if removed == 0 { return (removed: 0, particles: [], chunks: []) }
+        if removed == 0 { return (removed: 0, particles: [], chunks: [], bodies: []) }
         let w = World.width
         let d = World.depth
-        // Les morceaux effondrés tombent puis restent en tas de gravats.
-        // Plafonds inchangés : 260 morceaux dynamiques, ~9000 voxels
-        // déposés, compaction 0,5. Échantillonnage régulier sur la
-        // composante retirée (plus de réservoir sur toute la carte).
-        let wantedChunks = min(260, max(12, removed / 90))
-        let depositTotal = removed <= 600
-            ? removed
-            : min(9000, Int(Float(removed) * 0.5))
-        let perChunk = max(1, depositTotal / max(1, wantedChunks))
+        // Morceaux structurels rigides : chaque composante non
+        // soutenue tombe d'une pièce (disque découpé, toit après
+        // piliers, pan de mur). Les très grosses composantes sont
+        // partitionnées en clusters spatiaux de 3,2 m : des
+        // morceaux, jamais un nuage de voxels individuels.
+        var bodies: [VoxelBody] = []
         var chunks: [RubbleChunk] = []
-        chunks.reserveCapacity(wantedChunks)
-        let chunkStride = Float(removed) / Float(max(1, wantedChunks))
-        var chunkCursor: Float = 0
-        for _ in 0..<wantedChunks {
-            var pick = Int(chunkCursor)
-            if pick >= removed { pick = removed - 1 }
-            let i = removedIdx[pick]
-            let vx = i % w
-            let tmp = i / w
-            let vz = tmp % d
-            let vy = tmp / d
-            chunks.append(RubbleChunk(
-                pos: SIMD3((Float(vx) + 0.5) * World.voxelSize,
-                           (Float(vy) + 0.5) * World.voxelSize,
-                           (Float(vz) + 0.5) * World.voxelSize),
-                vel: SIMD3(Float.random(in: -0.45...0.45),
-                           Float.random(in: -0.6...0.1),
-                           Float.random(in: -0.45...0.45)),
-                material: removedMat[pick],
-                size: clampf(0.10 * pow(Float(perChunk), 1.0 / 3.0) * 1.35,
-                             0.14, 0.42),
-                voxelCount: perChunk,
-                yaw: Float.random(in: 0...6.28),
-                pitch: Float.random(in: 0...6.28),
-                spinYaw: Float.random(in: -2.5...2.5),
-                spinPitch: Float.random(in: -2.5...2.5)))
-            chunkCursor += chunkStride
+        let maxBodies = 24
+        let maxBodyVoxels = 12000
+        for component in removedComponents {
+            if component.count < 8 {
+                for v in component {
+                    chunks.append(RubbleChunk(
+                        pos: SIMD3((Float(v.0) + 0.5) * World.voxelSize,
+                                   (Float(v.1) + 0.5) * World.voxelSize,
+                                   (Float(v.2) + 0.5) * World.voxelSize),
+                        vel: SIMD3(Float.random(in: -0.4...0.4), -0.2,
+                                   Float.random(in: -0.4...0.4)),
+                        material: v.3, size: 0.14, voxelCount: 1,
+                        yaw: Float.random(in: 0...6.28),
+                        pitch: Float.random(in: 0...6.28),
+                        spinYaw: Float.random(in: -2...2),
+                        spinPitch: Float.random(in: -2...2)))
+                }
+                continue
+            }
+            var clusters: [String: [(Int, Int, Int, UInt8)]] = [:]
+            if component.count <= maxBodyVoxels {
+                clusters["all"] = component
+            } else {
+                for v in component {
+                    let key = "\(v.0 / 32),\(v.1 / 32),\(v.2 / 32)"
+                    clusters[key, default: []].append(v)
+                }
+            }
+            for cluster in clusters.values {
+                if bodies.count >= maxBodies
+                    || cluster.count > maxBodyVoxels {
+                    // Excédent au plafond : gravats échantillonnés,
+                    // masse déposée bornée, jamais de gel.
+                    let sample = stride(
+                        from: 0, to: cluster.count,
+                        by: max(1, cluster.count / 24)).map {
+                            cluster[$0]
+                        }
+                    for v in sample {
+                        chunks.append(RubbleChunk(
+                            pos: SIMD3(
+                                (Float(v.0) + 0.5) * World.voxelSize,
+                                (Float(v.1) + 0.5) * World.voxelSize,
+                                (Float(v.2) + 0.5) * World.voxelSize),
+                            vel: SIMD3(0, -0.3, 0), material: v.3,
+                            size: 0.34,
+                            voxelCount: max(
+                                1, min(9000, cluster.count / 2)
+                                    / max(1, sample.count)),
+                            yaw: Float.random(in: 0...6.28),
+                            pitch: Float.random(in: 0...6.28),
+                            spinYaw: Float.random(in: -1.5...1.5),
+                            spinPitch: Float.random(in: -1.5...1.5)))
+                    }
+                    continue
+                }
+                var cx: Float = 0, cy: Float = 0, cz: Float = 0
+                for v in cluster {
+                    cx += Float(v.0); cy += Float(v.1); cz += Float(v.2)
+                }
+                let n = Float(cluster.count)
+                cx /= n; cy /= n; cz /= n
+                let centerVoxel = (Int(cx.rounded()),
+                                   Int(cy.rounded()),
+                                   Int(cz.rounded()))
+                var radius: Float = 0.2
+                let bodyVoxels = cluster.map { v -> BodyVoxel in
+                    let dx = v.0 - centerVoxel.0
+                    let dy = v.1 - centerVoxel.1
+                    let dz = v.2 - centerVoxel.2
+                    radius = max(radius, sqrt(
+                        Float(dx * dx + dy * dy + dz * dz))
+                        * World.voxelSize)
+                    return BodyVoxel(dx: Int16(clamping: dx),
+                                     dy: Int16(clamping: dy),
+                                     dz: Int16(clamping: dz),
+                                     material: v.3)
+                }
+                bodies.append(VoxelBody(
+                    voxels: bodyVoxels,
+                    pos: SIMD3((Float(centerVoxel.0) + 0.5)
+                                   * World.voxelSize,
+                               (Float(centerVoxel.1) + 0.5)
+                                   * World.voxelSize,
+                               (Float(centerVoxel.2) + 0.5)
+                                   * World.voxelSize),
+                    vel: SIMD3(0, -0.15, 0),
+                    angularVel: SIMD3(
+                        Float.random(in: -0.22...0.22), 0,
+                        Float.random(in: -0.22...0.22)),
+                    radius: radius,
+                    burning: cluster.contains {
+                        Mat.isFlammable($0.3)
+                    } && cluster.contains { $0.3 == Mat.fire }))
+            }
         }
 
         // Poussière d'effondrement, plafonnée : éclats courts plus
@@ -1675,7 +1933,7 @@ final class World {
                 growth: 0.30))
             puffCursor += puffStride
         }
-        return (removed: removed, particles: particles, chunks: chunks)
+        return (removed: removed, particles: particles, chunks: chunks, bodies: bodies)
     }
 
     // MARK: - Gravats persistants
@@ -1841,7 +2099,7 @@ final class World {
     // MARK: - Delta campagne CSD1 (hub / open world)
     //
     // Le builder produit un monde pristine ; on en garde un hash
-    // par brique (96 000 × 8 octets, transitoire). Le delta ne
+    // par brique (1 536 000 × 8 octets = 12,3 Mo à 640×512). Le delta ne
     // contient que les briques modifiées ou détruites depuis, plus
     // butins pris et trailer véhicules VMV1. Au retour : rebuild
     // pristine + application du delta. Aucune copie dense.
@@ -1854,7 +2112,9 @@ final class World {
                 h ^= v &+ 0x9e3779b97f4a7c15
                 h = h &* 1099511628211
             }
-            mix(UInt64(brickStates[bi]))
+            mix(UInt64(brickStates[bi]
+                == BrickState.evicted.rawValue
+                ? BrickState.allocated.rawValue : brickStates[bi]))
             if brickStates[bi] == BrickState.sentinel.rawValue {
                 let rid = Int(brickRecipeIDs[bi]) - 1
                 if rid >= 0 && rid < recipes.count {
@@ -1868,7 +2128,9 @@ final class World {
                         for m in r.layerMats { mix(UInt64(m)) }
                     }
                 }
-            } else if brickStates[bi] == BrickState.allocated.rawValue,
+            } else if (brickStates[bi] == BrickState.allocated.rawValue
+                       || brickStates[bi]
+                           == BrickState.evicted.rawValue),
                       let data = allocatedBrickData(bi) {
                 for v in data { mix(UInt64(v == Mat.fire ? Mat.air : v)) }
             }
@@ -2167,6 +2429,7 @@ final class World {
         if bytes[3] == 0x32 { // VMW2
             guard h == World.height, bytes.count >= 12,
                   (w == World.width && d == World.depth)
+                    || (w == 3200 && d == 2560)
                     || (w == 1600 && d == 1280) else { return false }
             let oldBrickWidth = w / World.brickSize
             let oldBrickDepth = d / World.brickSize
@@ -2300,12 +2563,14 @@ final class World {
         vehicles = []
         installGroundSentinels(surface: Mat.grass)
         loadedLegacySave = true
-        legacyOffsetVoxels = ((World.width - w) / 2, World.groundY - 4,
-                              (World.depth - d) / 2)
+        // Référence 320x256 : le recentrage historique ne bouge
+        // pas avec l'extension 640x512.
+        legacyOffsetVoxels = ((3200 - w) / 2, World.groundY - 4,
+                              (2560 - d) / 2)
         // Recollage en flux, ancien sol y=4 aligné sur y=32, ancien
         // domaine centré. Les runs d'air ne matérialisent rien.
-        let offsetX = (World.width - w) / 2
-        let offsetZ = (World.depth - d) / 2
+        let offsetX = (3200 - w) / 2
+        let offsetZ = (2560 - d) / 2
         let offsetY = World.groundY - 4
         pos = 10; filled = 0
         while pos < bytes.count {

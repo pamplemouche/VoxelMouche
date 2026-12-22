@@ -322,17 +322,38 @@ final class CampaignPCView: UIView {
 
     private func refreshShop() {
         let s = store.state
+        let now = Date().timeIntervalSince1970
         for item in CampaignCatalog.shop {
             let owned = !item.repeatable && s.hasUpgrade(item.id)
-            addRow("\(item.title) — \(item.price) €"
-                   + (owned ? " · installé" : ""),
+            let pending = store.pendingOrders.first {
+                $0.itemID == item.id
+            }
+            let status = owned ? " · installé"
+                : pending == nil ? ""
+                : pending!.delivered ? " · colis au QG"
+                : " · livraison \(max(0, Int(pending!.readyAt - now))) s"
+            addRow("\(item.title) — \(item.price) €" + status,
                    selected: false,
-                   enabled: !owned && s.cash >= item.price) { [weak self] in
+                   enabled: !owned
+                       && (pending == nil || item.repeatable)
+                       && s.cash >= item.price) { [weak self] in
                 self?.onBuy?(item)
                 self?.refresh()
             }
         }
-        setDetail("Atelier de Milo « Le Carrossier »\n\n"
+        let orders = store.pendingOrders.map { order in
+            let title = CampaignCatalog.shop.first {
+                $0.id == order.itemID
+            }?.title ?? order.itemID
+            return order.delivered
+                ? "— COLIS AU QG : \(title)"
+                : "— EN LIVRAISON : \(title) (\(max(0, Int(order.readyAt - now))) s)"
+        }.joined(separator: "\n")
+        setDetail("Commande en ligne — délai de livraison\n\n"
+            + "Consommables livrés au QG en 90 s, armes et "
+            + "améliorations en 240 s. L'armurier physique vend "
+            + "sans attente.\n"
+            + (orders.isEmpty ? "" : orders + "\n\n")
             + "Cash : \(s.cash) €\n"
             + "Explosifs : \(s.inventory["charge"] ?? 0) · "
             + "Roquettes : \(s.inventory["rocket"] ?? 0) · "
@@ -398,6 +419,179 @@ final class CampaignPCView: UIView {
             + "Secrets : \(s.secrets.count)/22\n\n"
             + "Les maps du créateur et le sandbox restent accessibles "
             + "sans toucher au cash ni à l'inventaire de la campagne.")
+    }
+}
+
+// MARK: - Boutique physique (concessionnaire / armurier)
+//
+// Même DA Plan de casse que le PC, mais achat immédiat sur place :
+// aucun délai, contrairement aux commandes en ligne du PC.
+
+final class PhysicalShopView: UIView {
+    var onClose: (() -> Void)?
+    var onBuyItem: ((ShopItem) -> Void)?
+    var onBuyVehicle: ((VehicleDef) -> Void)?
+
+    private let store: CampaignStore
+    private var titleText = ""
+    private var subtitleText = ""
+    private var items: [ShopItem] = []
+    private var vehicles: [VehicleDef] = []
+    private let headerLabel = UILabel()
+    private let listStack = UIStackView()
+    private let detailLabel = UILabel()
+
+    init(store: CampaignStore) {
+        self.store = store
+        super.init(frame: .zero)
+        backgroundColor = PlanPalette.ink.withAlphaComponent(0.88)
+        let grid = PlanGridView()
+        grid.isUserInteractionEnabled = false
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(grid)
+        let panel = UIView()
+        panel.backgroundColor = PlanPalette.inkPanel
+        panel.layer.borderWidth = 1.5
+        panel.layer.borderColor = PlanPalette.paper.cgColor
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panel)
+        headerLabel.font = .monospacedSystemFont(ofSize: 16, weight: .black)
+        headerLabel.textColor = PlanPalette.orange
+        headerLabel.numberOfLines = 0
+        detailLabel.font = .monospacedSystemFont(ofSize: 13, weight: .semibold)
+        detailLabel.textColor = PlanPalette.paper
+        detailLabel.numberOfLines = 0
+        let close = PlanButton(type: .custom)
+        close.setTitle("FERMER", for: .normal)
+        close.titleLabel?.font = .monospacedSystemFont(
+            ofSize: 14, weight: .bold)
+        close.heightAnchor.constraint(
+            greaterThanOrEqualToConstant: 44).isActive = true
+        close.applyPlanStyle()
+        close.addAction(UIAction { [weak self] _ in
+            self?.onClose?()
+        }, for: .touchUpInside)
+        let scroll = UIScrollView()
+        listStack.axis = .vertical
+        listStack.spacing = 6
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(listStack)
+        for v in [headerLabel, scroll, detailLabel, close] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            panel.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            grid.leadingAnchor.constraint(equalTo: leadingAnchor),
+            grid.trailingAnchor.constraint(equalTo: trailingAnchor),
+            grid.topAnchor.constraint(equalTo: topAnchor),
+            grid.bottomAnchor.constraint(equalTo: bottomAnchor),
+            panel.leadingAnchor.constraint(
+                equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 18),
+            panel.trailingAnchor.constraint(
+                equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -18),
+            panel.topAnchor.constraint(
+                equalTo: safeAreaLayoutGuide.topAnchor, constant: 14),
+            panel.bottomAnchor.constraint(
+                equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -14),
+            headerLabel.leadingAnchor.constraint(
+                equalTo: panel.leadingAnchor, constant: 16),
+            headerLabel.topAnchor.constraint(
+                equalTo: panel.topAnchor, constant: 12),
+            headerLabel.trailingAnchor.constraint(
+                equalTo: close.leadingAnchor, constant: -12),
+            close.trailingAnchor.constraint(
+                equalTo: panel.trailingAnchor, constant: -16),
+            close.topAnchor.constraint(
+                equalTo: panel.topAnchor, constant: 12),
+            close.widthAnchor.constraint(equalToConstant: 120),
+            scroll.leadingAnchor.constraint(
+                equalTo: panel.leadingAnchor, constant: 16),
+            scroll.topAnchor.constraint(
+                equalTo: headerLabel.bottomAnchor, constant: 12),
+            scroll.bottomAnchor.constraint(
+                equalTo: panel.bottomAnchor, constant: -16),
+            scroll.widthAnchor.constraint(
+                equalTo: panel.widthAnchor, multiplier: 0.52),
+            listStack.leadingAnchor.constraint(
+                equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            listStack.trailingAnchor.constraint(
+                equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            listStack.topAnchor.constraint(
+                equalTo: scroll.contentLayoutGuide.topAnchor),
+            listStack.bottomAnchor.constraint(
+                equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            listStack.widthAnchor.constraint(
+                equalTo: scroll.frameLayoutGuide.widthAnchor),
+            detailLabel.leadingAnchor.constraint(
+                equalTo: scroll.trailingAnchor, constant: 18),
+            detailLabel.trailingAnchor.constraint(
+                equalTo: panel.trailingAnchor, constant: -16),
+            detailLabel.topAnchor.constraint(
+                equalTo: scroll.topAnchor)
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) non utilisé") }
+
+    func show(title: String, subtitle: String,
+              items: [ShopItem], vehicles: [VehicleDef]) {
+        titleText = title
+        subtitleText = subtitle
+        self.items = items
+        self.vehicles = vehicles
+        refresh()
+    }
+
+    func refresh() {
+        let s = store.state
+        headerLabel.text = "\(titleText) · \(s.cash) € · ACHAT IMMÉDIAT"
+            .uppercased(with: Locale(identifier: "fr_FR"))
+        listStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        func row(_ text: String, enabled: Bool,
+                 action: @escaping () -> Void) {
+            let b = PlanButton(type: .custom)
+            b.setTitle(text.uppercased(
+                with: Locale(identifier: "fr_FR")), for: .normal)
+            b.titleLabel?.font = .monospacedSystemFont(
+                ofSize: 13, weight: .bold)
+            b.titleLabel?.numberOfLines = 0
+            b.contentHorizontalAlignment = .left
+            b.contentEdgeInsets = UIEdgeInsets(
+                top: 7, left: 14, bottom: 7, right: 10)
+            b.heightAnchor.constraint(
+                greaterThanOrEqualToConstant: 44).isActive = true
+            b.isEnabled = enabled
+            b.applyPlanStyle()
+            b.addAction(UIAction { _ in action() }, for: .touchUpInside)
+            listStack.addArrangedSubview(b)
+        }
+        for vehicle in vehicles {
+            let owned = s.hasFlag("vehicle-\(vehicle.id)")
+            row("\(vehicle.title) — \(vehicle.price) €"
+                + (owned ? " · au garage, respawn" : ""),
+                enabled: s.cash >= vehicle.price) { [weak self] in
+                self?.onBuyVehicle?(vehicle)
+                self?.refresh()
+            }
+        }
+        for item in items {
+            let owned = !item.repeatable && s.hasUpgrade(item.id)
+            row("\(item.title) — \(item.price) €"
+                + (owned ? " · installé" : ""),
+                enabled: !owned && s.cash >= item.price) { [weak self] in
+                self?.onBuyItem?(item)
+                self?.refresh()
+            }
+        }
+        let lines = vehicles.map {
+            "— \($0.title) (\($0.price) €) : \($0.detail)"
+        } + items.map {
+            "— \($0.title) (\($0.price) €) : \($0.detail)"
+        }
+        detailLabel.text = (subtitleText + "\n\n"
+            + lines.joined(separator: "\n")
+            + "\n\nSur place : aucun délai. Le PC livre au QG "
+            + "après 90 à 240 s.")
+            .uppercased(with: Locale(identifier: "fr_FR"))
     }
 }
 

@@ -70,6 +70,27 @@ struct ShopItem: Identifiable {
     var repeatable: Bool = true
 }
 
+struct VehicleDef: Identifiable {
+    var id: String
+    var title: String
+    var detail: String
+    var price: Int
+    var length: Int
+    var width: Int
+    var color: UInt8
+    var van: Bool = false
+}
+
+/// Commande en ligne PC : délai de livraison en temps réel de jeu.
+/// Persistée dans les drapeaux existants (order:<item>:<readyUnix>)
+/// pour ne pas casser les anciennes sauvegardes campagne.
+struct DeliveryOrder: Identifiable {
+    var id: String { "\(itemID)-\(readyAt)" }
+    var itemID: String
+    var readyAt: Double
+    var delivered: Bool
+}
+
 struct PropertyDef: Identifiable {
     var id: String
     var title: String
@@ -211,13 +232,10 @@ final class CampaignStore {
         return credited
     }
 
-    @discardableResult
-    func buy(_ item: ShopItem) -> Bool {
-        guard state.cash >= item.price else { return false }
-        if !item.repeatable && state.hasUpgrade(item.id) { return false }
+    /// Applique un article (armurier physique immédiat, ou colis
+    /// livré récupéré au QG). Ne touche pas au cash.
+    func grant(_ item: ShopItem) {
         update { s in
-            s.cash -= item.price
-            s.totalSpent += item.price
             switch item.id {
             case "charge-pack":
                 s.inventory["charge", default: 0] += 4
@@ -231,7 +249,101 @@ final class CampaignStore {
                 }
             }
         }
+    }
+
+    /// Achat immédiat (armurier / concessionnaire physiques).
+    @discardableResult
+    func buy(_ item: ShopItem) -> Bool {
+        guard state.cash >= item.price else { return false }
+        if !item.repeatable && state.hasUpgrade(item.id) { return false }
+        update { s in
+            s.cash -= item.price
+            s.totalSpent += item.price
+        }
+        grant(item)
         return true
+    }
+
+    /// Délai de livraison en ligne : consommables 90 s, armes et
+    /// améliorations 240 s de temps réel, colis au QG ensuite.
+    static func deliveryDelay(_ item: ShopItem) -> Double {
+        item.repeatable ? 90 : 240
+    }
+
+    var pendingOrders: [DeliveryOrder] {
+        state.flags.compactMap { flag in
+            let parts = flag.split(separator: ":")
+            guard parts.count == 3,
+                  parts[0] == "order" || parts[0] == "delivered",
+                  let ready = Double(parts[2]) else { return nil }
+            return DeliveryOrder(itemID: String(parts[1]),
+                                 readyAt: ready,
+                                 delivered: parts[0] == "delivered")
+        }.sorted { $0.readyAt < $1.readyAt }
+    }
+
+    /// Commande PC : cash débité de suite, article livré au QG
+    /// après le délai, jamais installé instantanément.
+    @discardableResult
+    func orderOnline(_ item: ShopItem, now: Double) -> Double? {
+        guard state.cash >= item.price else { return nil }
+        if !item.repeatable && state.hasUpgrade(item.id) { return nil }
+        if !item.repeatable && pendingOrders.contains(where: {
+            $0.itemID == item.id
+        }) { return nil }
+        let ready = now + CampaignStore.deliveryDelay(item)
+        update { s in
+            s.cash -= item.price
+            s.totalSpent += item.price
+            s.flags.append("order:\(item.id):\(Int(ready))")
+        }
+        return ready
+    }
+
+    /// Marque les commandes arrivées ; retourne les nouvelles.
+    func refreshDeliveries(now: Double) -> [DeliveryOrder] {
+        // Aucune écriture JSON si rien n'est arrivé.
+        guard pendingOrders.contains(where: {
+            !$0.delivered && $0.readyAt <= now
+        }) else { return [] }
+        var arrived: [DeliveryOrder] = []
+        update { s in
+            s.flags = s.flags.map { flag in
+                let parts = flag.split(separator: ":")
+                guard parts.count == 3, parts[0] == "order",
+                      let ready = Double(parts[2]), ready <= now
+                else { return flag }
+                arrived.append(DeliveryOrder(
+                    itemID: String(parts[1]), readyAt: ready,
+                    delivered: true))
+                return "delivered:\(parts[1]):\(parts[2])"
+            }
+        }
+        return arrived
+    }
+
+    var deliveredOrders: [DeliveryOrder] {
+        pendingOrders.filter { $0.delivered }
+    }
+
+    /// Récupère tous les colis livrés au QG et les applique.
+    @discardableResult
+    func collectDeliveries() -> [ShopItem] {
+        let ready = deliveredOrders
+        guard !ready.isEmpty else { return [] }
+        update { s in
+            s.flags.removeAll { $0.hasPrefix("delivered:") }
+        }
+        var items: [ShopItem] = []
+        for order in ready {
+            if let item = CampaignCatalog.shop.first(where: {
+                $0.id == order.itemID
+            }) {
+                grant(item)
+                items.append(item)
+            }
+        }
+        return items
     }
 }
 
@@ -346,6 +458,10 @@ enum CampaignCatalog {
                 subject: "Cap-Saphir est ouverte",
                 body: "Villa reprise à Krol, docks de l'Anse, zone des ateliers, centre-ville et front de mer. Quatre quartiers, trois actes : affaiblir Krol, tenir tête à Varenne, puis tout raser et tout rebâtir. Milo répare, je brouille, tu casses, point. La construction reste au sandbox.",
                 requiresFlag: "open-world"),
+        MailDef(id: "m-shops", sender: "Milo « Le Carrossier »",
+                subject: "Concessionnaire et armurier",
+                body: "Deux adresses à retenir : le concessionnaire de la plaine centrale vend les véhicules sur place, l'armurier des ateliers vend armes et cartouches sans attente. Le PC, lui, livre au QG après un délai : commande tôt, ou déplace-toi.",
+                requiresFlag: "open-world"),
         MailDef(id: "m-milo-repair", sender: "Milo « Le Carrossier »",
                 subject: "Équipe de réparation",
                 body: "Un mur percé, un cratère dans ta cour, un van en accordéon : mon équipe remet tout en état, contre cash, depuis l'onglet Atelier du PC. La ville se souvient, mais elle peut aussi pardonner.",
@@ -402,7 +518,7 @@ enum CampaignCatalog {
     ]
 
     /// Objectifs open world par acte. Coordonnées mètres dans
-    /// l'emprise 160×128 (voir CapSaphirWorlds pour la carte).
+    /// l'emprise 640×512 (voir CapSaphirWorlds pour la carte).
     static let acts: [(title: String, objectives: [CampaignObjective])] = [
         ("Acte I — Permis de casser", [
             CampaignObjective(id: "a1-villa", title: "Reprendre la Villa Côtière : atteindre le hall",
@@ -444,6 +560,28 @@ enum CampaignCatalog {
                               kind: .destroy, target: SIMD3(140, 3.3, 116), radius: 7,
                               voxel: (1345, 50, 1137))
         ])
+    ]
+
+    /// Concessionnaire physique : achat immédiat, véhicule livré
+    /// sur le parvis puis au garage du QG actif.
+    static let dealerVehicles: [VehicleDef] = [
+        VehicleDef(id: "break-milo", title: "Break familial",
+                   detail: "Solide, coffre énorme, parfait pour les contrats.",
+                   price: 1800, length: 47, width: 17, color: Mat.blue),
+        VehicleDef(id: "sportive-rouge", title: "Sportive rouge",
+                   detail: "Basse, rapide, fragile. Le circuit l'attend.",
+                   price: 4200, length: 45, width: 18, color: Mat.red),
+        VehicleDef(id: "van-travail", title: "Van de travail",
+                   detail: "Le préféré des démolisseurs : il casse les murs.",
+                   price: 2600, length: 53, width: 21, color: Mat.white,
+                   van: true),
+        VehicleDef(id: "sportive-jaune", title: "Sportive jaune",
+                   detail: "Édition corniche, jaune impossible à manquer.",
+                   price: 5600, length: 45, width: 18, color: Mat.yellow),
+        VehicleDef(id: "van-blinde", title: "Van blindé",
+                   detail: "Carrosserie renforcée, lent mais presque increvable.",
+                   price: 7500, length: 53, width: 21, color: Mat.black,
+                   van: true)
     ]
 
     /// Propriétés achetables : acheter déplace le QG et le PC.
