@@ -276,6 +276,64 @@ func clampf(_ v: Float, _ lo: Float, _ hi: Float) -> Float {
     return min(max(v, lo), hi)
 }
 
+/// Rectangle au sol en mètres : routes, zones protégées et
+/// réservations d'architecture partagent la même géométrie.
+struct MapRect: Equatable {
+    var minX: Float
+    var maxX: Float
+    var minZ: Float
+    var maxZ: Float
+    var center: SIMD3<Float> {
+        SIMD3((minX + maxX) / 2, World.groundMeters,
+              (minZ + maxZ) / 2)
+    }
+    func contains(x: Float, z: Float, margin: Float = 0) -> Bool {
+        x >= minX - margin && x <= maxX + margin
+            && z >= minZ - margin && z <= maxZ + margin
+    }
+    func intersects(_ other: MapRect, margin: Float = 0) -> Bool {
+        minX - margin <= other.maxX && maxX + margin >= other.minX
+            && minZ - margin <= other.maxZ
+            && maxZ + margin >= other.minZ
+    }
+    func inflated(_ margin: Float) -> MapRect {
+        MapRect(minX: minX - margin, maxX: maxX + margin,
+                minZ: minZ - margin, maxZ: maxZ + margin)
+    }
+}
+
+struct ProtectedRect {
+    var rect: MapRect
+    var kind: String
+}
+
+/// Phases de génération : l'architecture est déclarée et posée
+/// avant tout meuble, prop, butin ou véhicule d'intérieur.
+enum ArchitecturePhase: String {
+    case site, shell, circulation, interior, props
+}
+
+struct BuildingArchitectureSpec {
+    var name: String
+    var footprint: MapRect
+    var door: SIMD3<Float>
+    var enterable: Bool = true
+    var floors: Int = 1
+}
+
+struct StairArchitectureSpec {
+    var name: String
+    var start: SIMD3<Float>
+    var end: SIMD3<Float>
+    var widthMeters: Float
+    var headroomMeters: Float
+}
+
+/// États IA police partagés fourgons et policiers à pied.
+enum PoliceAIState: String {
+    case patrol, pursuit, search, abandon
+}
+
 /// Humain voxel dynamique (civil, police à pied, personnage nommé).
 /// Corps rendu en boîtes instanciées animées, santé propre, sang en
 /// particules voxel rouges à l'impact, chute en débris à la mort.
@@ -313,6 +371,16 @@ struct PersonState {
     var lastPos: SIMD3<Float> = .zero
     /// Mort = explosion en morceaux voxel, plus de corps au sol.
     var explodedBody: Bool = false
+    /// IA police : identité stable, état et cible mémoire. Les
+    /// gardes scriptés ne sont jamais despawnés comme renforts.
+    var policeID: Int? = nil
+    var policeScripted: Bool = false
+    var policeState: PoliceAIState = .patrol
+    var policeTarget: SIMD3<Float>? = nil
+    var policeHome: SIMD3<Float>? = nil
+    var policeSearchSlot: Int = 0
+    var policeLostTimer: Float = 0
+    var policeStateTimer: Float = 0
     var alive: Bool { health > 0 }
 }
 

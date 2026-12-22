@@ -51,12 +51,23 @@ Varenne tient les docks.
   glissant », III « Tout raser, tout rebâtir », puis épilogue
   sandbox : courses chronométrées, contrats express « Zéro
   trace », 22 secrets.
-- **Alerte 1 à 5 étoiles** : drone, police à pied qui tire,
-  fourgons à séparation physique (distance d'arrêt, recul si trop
-  proche, jamais collés au joueur) et barrages béton
-  destructibles. Chez soi (propriété achetée / QG, hors contrat),
-  caméras et alarme reconnaissent le propriétaire : sécurité
-  désactivée, police retirée à l'achat. Civils et personnages
+- **Alerte 1 à 5 étoiles, police avec IA** : états patrouille,
+  poursuite, recherche et abandon ; mémoire de la dernière
+  position vue (pas de GPS à travers les murs), perception par
+  ligne de vue échelonnée, fouille de zone en anneaux. Après
+  perte de contact, recherche de 12 s (1★) à 75 s (5★), puis
+  abandon par palier d'étoile. Renforts bornés par étoile
+  (fourgons 0/1/2/3/4, piétons 0/2/3/4/5), spawn sur routes hors
+  vue, séparation physique (distance d'arrêt, recul si trop
+  proche, jamais collés au joueur), despawn seulement loin ou
+  hors vue. Barrages béton destructibles posés **uniquement sur
+  route validée** (asphalte, empreinte libre, jamais devant une
+  porte, un QG, une propriété, un garage ou un spawn),
+  temporaires et non persistés, retrait cellule par cellule sans
+  effacer le béton préexistant. Chez soi (propriété achetée / QG,
+  hors contrat), caméras et alarme reconnaissent le
+  propriétaire : sécurité désactivée ; une poursuite en cours
+  devient recherche dehors au lieu de s'effacer à l'achat. Civils et personnages
   (Milo, Nora, Krol, Varenne, Delorme, vendeurs) en humains voxel
   animés : steering d'évitement des murs, contournement,
   couverture, panique, boiterie, saignement continu avec traces
@@ -71,10 +82,17 @@ Varenne tient les docks.
   en boutique). **Pas de construction en mode histoire** — elle
   reste en sandbox et dans le créateur. Retour au menu = vrai
   menu ; après une fuite on peut rester sur place en libre.
-- **Persistance** : cash, inventaire, améliorations, mails et
-  contrats sauvegardés ; dégâts du QG et de la ville conservés
-  en delta par briques modifiées jusqu'à réparation payante par
-  l'équipe de Milo.
+- **Persistance, réparation et reset** : cash, inventaire,
+  améliorations, mails et contrats sauvegardés ; dégâts du QG et
+  de la ville conservés en delta par briques modifiées. Pause
+  campagne et onglet PC Propriétés : **Dégager les barrages**
+  (gratuit), **Réparer la propriété** (800 €, zone ciblée,
+  confirmation), **Réinitialiser la map** (ville, QG actuel ou
+  ville + tous les QG, confirmation explicite : cash,
+  propriétés, contrats, trophées, inventaire et munitions
+  conservés ; dégâts, véhicules et butins du périmètre perdus,
+  véhicules du concessionnaire achetés réapparaissent, respawn
+  sûr).
 
 ## Fonctionnalités (V1)
 
@@ -93,9 +111,8 @@ Varenne tient les docks.
   débarras explosent au feu ou aux dégâts, en chaîne possible.
 - **Villa Côtière** : garage principal 2 étages (4 voitures,
   passerelle vers le hall), pièce secrète derrière le chariot à
-  outils, hall à mezzanine (sculpture dragon, globe), résidence
-  3 niveaux (cuisine, bar, sauna, ascenseur décoratif à cachette
-  au-dessus de la cabine, bureau, salon 3 TV, chambre principale),
+  outils, hall (sculpture dragon, globe), résidence
+  3 niveaux (cuisine, bar, sauna, ascenseur décoratif, bureau, salon 3 TV, chambre principale),
   aile ado en désordre avec bain à remous, salle cinéma secrète
   (crédits à l'écran), circuit privé arrière, piscines dont une
   vide, front de mer et hangar à bateaux, garage-atelier (voiture de
@@ -104,7 +121,15 @@ Varenne tient les docks.
   10 véhicules terrestres conduisibles et destructibles voxel par
   voxel (voiture de course sans roues et bateau en props).
   Composition respirante : cour dégagée, zones distinctes, pas de
-  surcharge.
+  surcharge. Génération **architecture avant intérieur** : site et
+  routes réservés, coques, dalles, portes/fenêtres, escaliers
+  déclarés avec paliers et orientation validés, circulation
+  vérifiée, puis seulement meubles, props, butins et véhicules ;
+  porte rejetée ou palier bouché = violation nommée (menu dev).
+  Rendu initial : capacité d'atlas fondée sur le slot maximal
+  résident (slots creux après compaction/éviction), upload
+  terminé avant le spawn, dirty conservé en cas d'échec —
+  les bâtiments sont visibles au chargement, sans dégât.
 - **Ciel réaliste** : dégradé atmosphérique selon l'heure, soleil bas
   doré au lever du jour, diffusion de Mie, nuages doux en deux
   couches qui dérivent, cirrus, étoiles fines et lune la nuit,

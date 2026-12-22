@@ -415,6 +415,12 @@ extension World {
                 if let door = fittedDoor(definition) {
                     doors.append(door)
                     placeDoorLeaf(door, open: false)
+                } else {
+                    // Plus de skip silencieux : une ouverture
+                    // bouchée par l'intérieur est une violation
+                    // d'architecture nommée et testable.
+                    recordArchitectureViolation(
+                        "Porte rejetée: \(definition.name)")
                 }
             } else {
                 doors.append(reconstructedDoor(definition))

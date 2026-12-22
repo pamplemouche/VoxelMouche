@@ -158,8 +158,10 @@ extension World {
         fireTimersClear()
         rngStateReset()
         installGroundSentinels(surface: Mat.grass)
+        setArchitecturePhase(.site)
         buildEstateGround()
         buildEstatePerimeter()
+        setArchitecturePhase(.shell)
         buildCircuitAndHangar()
         buildEntranceAndGarage()
         buildVillaMain()
@@ -167,7 +169,10 @@ extension World {
         buildAnnexes()
         buildBeachAndBoat()
         buildEstateVegetation()
+        setArchitecturePhase(.circulation)
+        _ = validateArchitecture()
         buildDoors(placeLeaves: true)
+        setArchitecturePhase(.props)
         setSpawn(SIMD3(8.0, World.groundMeters, 41.0))
         setEscapeCenter(SIMD3(94.0, 4.3, 114.0))
         propaneTanks = [
@@ -186,7 +191,7 @@ extension World {
             LootItem(pos: SIMD3(66.0, 4.8, 46.0), name: "Tableau du bureau", value: 1100),
             LootItem(pos: SIMD3(31.0, 4.4, 52.0), name: "Trophée de la pièce secrète", value: 700),
             LootItem(pos: SIMD3(70.0, 1.4, 58.0), name: "Bobine du cinéma secret", value: 800),
-            LootItem(pos: SIMD3(85.5, 11.0, 45.5), name: "Cachette de l'ascenseur", value: 1000),
+            LootItem(pos: SIMD3(92.0, 7.6, 58.0), name: "Cachette de la galerie", value: 1000),
             LootItem(pos: SIMD3(40.0, 4.4, 56.0), name: "Montre du garage", value: 600),
             LootItem(pos: SIMD3(88.0, 4.8, 48.0), name: "Bouteilles de la cuisine", value: 500),
             LootItem(pos: SIMD3(68.0, 8.0, 47.0), name: "Console de l'aile ado", value: 650),
@@ -229,6 +234,12 @@ extension World {
         setSurfaceRect(0, World.width - 1, 1120, World.depth - 1, Mat.water)
         setSurfaceRect(1600, World.width - 1, 0, 1119, Mat.water)
         // Allée principale + raccords parking / bretelle / hangar.
+        registerRoadRect(MapRect(minX: 4, maxX: 98.1,
+                                 minZ: 38, maxZ: 44))
+        registerRoadRect(MapRect(minX: 54, maxX: 60.1,
+                                 minZ: 34, maxZ: 44))
+        registerRoadRect(MapRect(minX: 100, maxX: 110.1,
+                                 minZ: 24, maxZ: 38))
         setSurfaceRect(40, 980, 380, 439, Mat.asphalt)
         setSurfaceRect(120, 200, 440, 459, Mat.pavement)
         setSurfaceRect(80, 260, 460, 559, Mat.pavement)
@@ -271,12 +282,20 @@ extension World {
         fill(44, 46, g + 1, g + 12, 438, 440, Mat.metal)
         fill(46, 110, g + 11, g + 12, 438, 440, Mat.red)
         // Muret côtier z=100 m, ouverture + escalier au ponton.
-        fill(40, 919, g + 1, g + 8, 1000, 1001, Mat.stone)
-        fill(961, 1559, g + 1, g + 8, 1000, 1001, Mat.stone)
-        for i in 0..<4 {
-            fill(920, 959, g - i, g - i, 1002 + i * 4, 1005 + i * 4,
-                 Mat.pavement)
-        }
+        // Portails véhicules maison d'amis / hangar à bateaux
+        // alignés sur leurs sorties sud, ouverture ponton.
+        fill(40, 93, g + 1, g + 8, 1000, 1001, Mat.stone)
+        fill(126, 919, g + 1, g + 8, 1000, 1001, Mat.stone)
+        fill(961, 1069, g + 1, g + 8, 1000, 1001, Mat.stone)
+        fill(1131, 1559, g + 1, g + 8, 1000, 1001, Mat.stone)
+        // Rampe montante vers le ponton (top y35), dans le bon sens.
+        fill(920, 959, g + 1, g + 1, 988, 991, Mat.pavement)
+        fill(920, 959, g + 1, g + 2, 992, 995, Mat.pavement)
+        fill(920, 959, g + 1, g + 3, 996, 999, Mat.pavement)
+        declareStairArchitecture(
+            name: "Ponton côtier",
+            start: SIMD3(94, World.groundMeters, 98.4),
+            end: SIMD3(94, 3.6, 100.4), widthMeters: 4.0)
     }
 
     // MARK: Circuit et hangar
@@ -284,6 +303,8 @@ extension World {
     private func buildCircuitAndHangar() {
         let g = World.groundY
         // Boucle x[12..100] z[8..38], piste 6 m.
+        registerRoadRect(MapRect(minX: 12, maxX: 100.1,
+                                 minZ: 8, maxZ: 38))
         setSurfaceRect(120, 1000, 80, 139, Mat.asphalt)
         setSurfaceRect(120, 1000, 320, 379, Mat.asphalt)
         setSurfaceRect(120, 179, 140, 319, Mat.asphalt)
@@ -343,6 +364,10 @@ extension World {
     private func buildEntranceAndGarage() {
         let g = World.groundY
         // Guérite vitrée x[6..10] z[34..38], hors circuit.
+        declareBuildingArchitecture(
+            name: "Poste de garde",
+            footprint: MapRect(minX: 6, maxX: 10, minZ: 34, maxZ: 38),
+            door: SIMD3(10.4, World.groundMeters, 35.9))
         fill(60, 99, g + 1, g + 1, 340, 379, Mat.concrete)
         wallX(340, 60, 99, g + 2, g + 30, Mat.wallWhite)
         wallX(378, 60, 99, g + 2, g + 30, Mat.wallWhite)
@@ -350,7 +375,8 @@ extension World {
         wallZ(98, 340, 379, g + 2, g + 30, Mat.wallWhite,
               openings: [(355, 363, g + 2, g + 23)])
         glazeX(340, 66, 94, g + 12, g + 26)
-        glazeZ(98, 344, 374, g + 12, g + 26)
+        glazeZ(98, 344, 354, g + 12, g + 26)
+        glazeZ(98, 364, 374, g + 12, g + 26)
         flatRoofEstate(60, 99, 340, 379, g + 31, Mat.concrete)
         table(68, 90, 350, 360, g + 2, g + 11, Mat.woodDark)
         paintingX(348, 368, g + 14, g + 26, 62, Mat.blue)
@@ -368,6 +394,10 @@ extension World {
         // 4,7 x 1,7 m largement. Manoeuvre sud pavée reliée à
         // l'ouest, accès couvert piéton fermant l'est.
         let x0 = 300, x1 = 499, z0 = 440, z1 = 579
+        declareBuildingArchitecture(
+            name: "Garage",
+            footprint: MapRect(minX: 30, maxX: 50, minZ: 44, maxZ: 58),
+            door: SIMD3(33.4, World.groundMeters, 58.4), floors: 2)
         fill(x0, x1, g + 1, g + 1, z0, z1, Mat.concrete)
         var vehicleOpenings: [(Int, Int, Int, Int)] = []
         for i in 0..<4 {
@@ -381,7 +411,7 @@ extension World {
             fill(o.0, o.1, g + 30, g + 34, z0, z0 + 1, Mat.metal)
         }
         wallX(z1 - 1, x0, x1, g + 2, g + 62, Mat.brick,
-              openings: [(440, 448, g + 2, g + 23)])
+              openings: [(330, 338, g + 2, g + 23)])
         wallZ(x0, z0, z1, g + 2, g + 62, Mat.brick)
         wallZ(x1 - 1, z0, z1, g + 2, g + 62, Mat.brick,
               openings: [(520, 528, g + 34, g + 55)])
@@ -397,6 +427,11 @@ extension World {
                  Mat.woodDark)
         }
         flatRoofEstate(x0, x1, z0, z1, g + 63, Mat.roof)
+        declareStairArchitecture(
+            name: "Garage étage",
+            start: SIMD3(39.2, World.groundMeters, 56.8),
+            end: SIMD3(46.6, 6.5, 56.8), widthMeters: 1.8)
+        setArchitecturePhase(.interior)
         // 4 voitures, établis, casiers, pneus, posters, sculpture.
         car(334, 520, g + 2, alongX: false, length: 53, width: 21,
             color: Mat.white, van: true, frontNorth: true, name: "Van du garage")
@@ -428,7 +463,16 @@ extension World {
         sphere(310, g + 20, 532, 4, Mat.gold)
         // Accès couvert garage -> villa + passerelle d'étage.
         fill(500, 619, g + 1, g + 1, 500, 539, Mat.pavement)
-        fill(500, 619, g + 32, g + 32, 500, 539, Mat.wood)
+        fill(500, 579, g + 32, g + 32, 500, 539, Mat.wood)
+        // Rampe passerelle : dalle garage y64 -> étage villa y71.
+        for i in 0..<8 {
+            let rx = 580 + i * 5
+            fill(rx, rx + 4, g + 32, g + 32 + i, 500, 539, Mat.wood)
+        }
+        declareStairArchitecture(
+            name: "Passerelle garage villa",
+            start: SIMD3(57.6, 6.5, 52),
+            end: SIMD3(62.4, 7.2, 52.4), widthMeters: 4.0)
         glazeX(500, 500, 619, g + 34, g + 58)
         glazeX(538, 500, 619, g + 34, g + 58)
         fill(500, 619, g + 62, g + 63, 498, 541, Mat.roof)
@@ -445,6 +489,10 @@ extension World {
         let x0 = 620, x1 = 979, z0 = 440, z1 = 619
         let floorY = g + 8          // dalle RDC, pieds y=41
         let upperY = floorY + 31    // dalle étage, pieds y=72
+        declareBuildingArchitecture(
+            name: "Villa Côtière",
+            footprint: MapRect(minX: 62, maxX: 98, minZ: 44, maxZ: 62),
+            door: SIMD3(80, 4.1, 43.2), floors: 3)
         // Sous-sol excavé : dalle y4-5, intérieur y6..39.
         fill(x0, x1, 4, 5, z0, z1, Mat.concrete)
         fill(x0, x1, 6, floorY - 1, z0, z1, Mat.air)
@@ -453,14 +501,15 @@ extension World {
         wallZ(x0, z0, z1, 6, floorY - 1, Mat.stone)
         wallZ(x1 - 1, z0, z1, 6, floorY - 1, Mat.stone)
         wallZ(760, z0, z1, 6, floorY - 1, Mat.brick,
-              openings: [(555, 563, 6, 27)])
+              openings: [(470, 478, 6, 27),
+                         (555, 563, 6, 27)])
         wallZ(840, z0, z1, 6, floorY - 1, Mat.brick,
               openings: [(500, 508, 6, 27)])
         wallX(520, x0, x1, 6, floorY - 1, Mat.brick,
               openings: [(790, 798, 6, 27)])
         // Cave, local technique, cinéma secret, chambre forte.
         for i in 0..<5 { crate(640 + i * 16, 6, 460, 10) }
-        wardrobeZ(640, 740, 6, 500, 6, 24)
+        wardrobeZ(640, 720, 6, 500, 6, 24)
         fill(880, 960, 6, 22, 460, 480, Mat.metal)
         fill(880, 960, 23, 24, 460, 480, Mat.red)
         fill(640, 700, 6, 16, 580, 610, Mat.fabric)
@@ -479,15 +528,32 @@ extension World {
         fill(730, 748, floorY, floorY, 500, 560, Mat.air)
         stairsZ(730, 748, 500, 60, 6, floorY - 6, Mat.woodDark,
                 ascendingSouth: false)
+        declareStairArchitecture(
+            name: "Villa sous-sol hall",
+            start: SIMD3(77.1, 4.1, 45.2),
+            end: SIMD3(77.1, 0.6, 54.8), widthMeters: 1.9)
+        declareStairArchitecture(
+            name: "Passage bibliothèque",
+            start: SIMD3(73.9, 4.1, 49.2),
+            end: SIMD3(73.9, 0.6, 56.8), widthMeters: 1.9)
+        // Garde-corps de la trémie côté salon : pas de chute.
+        fill(726, 728, floorY + 1, floorY + 9, 520, 562, Mat.metal)
+        fill(726, 750, floorY + 1, floorY + 9, 560, 562, Mat.metal)
 
         // Dalle RDC surélevée + marches d'entrée nord.
         fill(x0, x1, floorY, floorY, z0, z1, Mat.marble)
         fill(762, 780, floorY, floorY, 460, 540, Mat.air)
         fill(730, 748, floorY, floorY, 500, 560, Mat.air)
-        for i in 0..<4 {
-            fill(780, 820, g + 1 + i * 2, g + 2 + i * 2,
-                 428 - i * 4, 431 - i * 4, Mat.pavement)
-        }
+        // Marches d'entrée dans le bon sens : basse côté allée
+        // au nord, haute affleurante à la dalle villa au sud.
+        fill(780, 820, g + 1, g + 2, 424, 427, Mat.pavement)
+        fill(780, 820, g + 1, g + 4, 428, 431, Mat.pavement)
+        fill(780, 820, g + 1, g + 6, 432, 435, Mat.pavement)
+        fill(780, 820, g + 1, g + 8, 436, 439, Mat.pavement)
+        declareStairArchitecture(
+            name: "Entrée villa nord",
+            start: SIMD3(80, World.groundMeters, 42),
+            end: SIMD3(80, 4.1, 44.4), widthMeters: 4.0)
         // Murs RDC : hall nord, baies sud vers terrasse/piscine/mer.
         wallX(z0, x0, x1, floorY + 1, upperY - 1, Mat.wallWhite,
               openings: [(795, 806, floorY + 1, floorY + 24)])
@@ -499,8 +565,7 @@ extension World {
         glazeX(z1 - 1, 630, 680, floorY + 4, floorY + 26)
         glazeX(z1 - 1, 720, 880, floorY + 4, floorY + 26)
         glazeX(z1 - 1, 920, 970, floorY + 4, floorY + 26)
-        wallZ(x0, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite,
-              openings: [(510, 518, floorY + 25, upperY - 1)])
+        wallZ(x0, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite)
         wallZ(x1 - 1, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite,
               openings: [(485, 493, floorY + 1, floorY + 22)])
         // Cloisons RDC.
@@ -518,8 +583,8 @@ extension World {
               openings: [(460, 468, floorY + 1, floorY + 22),
                          (490, 498, floorY + 1, floorY + 22)])
         wallX(480, 922, x1, floorY + 1, upperY - 1, Mat.wood)
-        fill(930, 970, floorY + 1, floorY + 6, 450, 470, Mat.wood)
-        fill(930, 970, floorY + 12, floorY + 17, 450, 470, Mat.wood)
+        fill(940, 970, floorY + 1, floorY + 6, 450, 470, Mat.wood)
+        fill(940, 970, floorY + 12, floorY + 17, 450, 470, Mat.wood)
         for px in [946, 956, 951] {
             let pz = px == 951 ? 504 : 494
             fill(px - 3, px + 3, floorY + 1, floorY + 12,
@@ -534,8 +599,12 @@ extension World {
         sphere(790, floorY + 14, 500, 6, Mat.blue)
         fill(788, 792, floorY + 1, floorY + 9, 498, 502, Mat.woodDark)
         stairsZ(820, 838, 460, 80, floorY + 1, 30, Mat.woodDark)
-        fill(622, 700, floorY + 24, floorY + 24, 500, 540, Mat.wood)
-        stairsZ(680, 698, 500, 40, floorY + 1, 23, Mat.woodDark)
+        declareStairArchitecture(
+            name: "Villa hall étage",
+            start: SIMD3(82.9, 4.1, 45.2),
+            end: SIMD3(82.9, 7.2, 54.8), widthMeters: 1.9)
+        // Mezzanine retirée : plateforme à 0,6 m sous la dalle
+        // étage, escalier qui montait dans le plafond.
         chandelier(800, 480, upperY - 1)
         paintingX(445, 475, floorY + 10, floorY + 24, 762, Mat.red)
         alarmPanelX(762, floorY + 10, 530)
@@ -566,8 +635,7 @@ extension World {
               openings: [(455, 463, floorY + 1, floorY + 22),
                          (455, 463, upperY + 1, upperY + 22)])
         wallX(478, 842, 880, floorY + 1, upperY + 40, Mat.metal)
-        fill(846, 876, upperY + 30, upperY + 30, 444, 476, Mat.wood)
-        crate(852, upperY + 31, 452, 10)
+        wallZ(878, z0, 480, floorY + 1, upperY + 30, Mat.metal)
 
         // Étage : palier central, chambres, bains, galerie, suite.
         fill(x0, x1, upperY, upperY, z0, z1, Mat.wood)
@@ -579,7 +647,8 @@ extension World {
               openings: [(900, 911, upperY + 1, upperY + 22)])
         glazeX(z1 - 1, 630, 880, upperY + 4, upperY + 26)
         glazeX(z1 - 1, 920, 970, upperY + 4, upperY + 26)
-        wallZ(x0, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite)
+        wallZ(x0, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite,
+              openings: [(520, 528, upperY + 1, upperY + 22)])
         wallZ(x1 - 1, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite)
         wallZ(760, z0, z1, upperY + 1, upperY + 30, Mat.plaster,
               openings: [(470, 478, upperY + 1, upperY + 22),
@@ -601,7 +670,7 @@ extension World {
         paintingZ(700, 750, upperY + 10, upperY + 24, 526, Mat.yellow)
         fill(900, 940, upperY + 1, upperY + 16, 560, 600, Mat.metal)
         // Chambres nord-est + bains collés, suite sud-est + balcon.
-        bed(860, 450, upperY + 1, Mat.fabric)
+        bed(892, 450, upperY + 1, Mat.fabric)
         wardrobeZ(930, 970, upperY + 1, 442, 6, 24)
         fill(850, 880, upperY + 1, upperY + 8, 490, 515, Mat.white)
         fill(885, 915, upperY + 1, upperY + 8, 490, 515, Mat.poolTile)
@@ -633,10 +702,21 @@ extension World {
             if water {
                 fill(x0 + 2, x1 - 2, 29, 31, z0 + 2, z1 - 2, Mat.water)
             }
+            // Marches dans le bon sens : haute contre le bord
+            // nord avec encoche, descente vers le centre.
+            fill(x0 + 2, x0 + 22, 29, 32, z0, z0 + 1, Mat.air)
             for i in 0..<4 {
-                fill(x0 + 2, x0 + 22, 24 + i * 2, 25 + i * 2,
+                fill(x0 + 2, x0 + 22, 24, 31 - i * 2,
                      z0 + 2 + i * 5, z0 + 6 + i * 5, Mat.poolTile)
             }
+            declareStairArchitecture(
+                name: "Bassin \(x0 / 10),\(z0 / 10)",
+                start: SIMD3(Float(x0 + 12) / 10,
+                             World.groundMeters,
+                             Float(z0 - 6) / 10),
+                end: SIMD3(Float(x0 + 12) / 10, 2.6,
+                           Float(z0 + 24) / 10),
+                widthMeters: 2.1)
         }
         basin(640, 839, 720, 799, water: true)
         basin(1080, 1199, 720, 799, water: false)
@@ -664,7 +744,7 @@ extension World {
         wallZ(x1 - 1, z0, z1, g + 2, g + 40, Mat.wallWhite)
         flatRoofEstate(x0, x1, z0, z1, g + 41, Mat.roof)
         // Bar, piste, banquettes, scène.
-        table(900, 995, 748, 763, g + 2, g + 14, Mat.woodDark)
+        table(920, 1015, 748, 763, g + 2, g + 14, Mat.woodDark)
         fill(920, 1000, g + 2, g + 2, 766, 792, Mat.carpet)
         sofaX(890, 950, 782, 796, g + 2, false, Mat.fabric)
         fill(1000, 1030, g + 2, g + 8, 750, 795, Mat.wood)
@@ -707,7 +787,8 @@ extension World {
         wallZ(358, 840, 919, g + 2, g + 42, Mat.glass)
         fill(238, 361, g + 43, g + 44, 838, 921, Mat.glass)
         car(300, 880, g + 2, alongX: true, length: 45, width: 18,
-            color: Mat.emerald, name: "Sportive du jardin d'hiver")
+            color: Mat.emerald, wheels: false,
+            name: "Sportive exposée du jardin d'hiver")
         plant(250, 850, g + 2)
         plant(340, 900, g + 2)
         // Tente de réception, kiosque.
@@ -807,7 +888,7 @@ func villaCotiereDoorDefinitions() -> [Door] {
     let g = World.groundY
     return [
         d("Poste de garde", .z, 355, 98, g + 2, .glass),
-        d("Garage pieton sud", .x, 440, 578, g + 2, .darkWood),
+        d("Garage pieton sud", .x, 330, 578, g + 2, .darkWood),
         d("Garage secret", .z, 512, 318, g + 2, .wood),
         d("Garage passerelle", .z, 520, 498, g + 34, .glass),
         d("Hall entree nord", .x, 795, 440, g + 9, .darkWood,
@@ -828,7 +909,12 @@ func villaCotiereDoorDefinitions() -> [Door] {
         d("Palier suite", .z, 550, 840, g + 40, .darkWood),
         d("Suite balcon", .x, 900, 618, g + 40, .glass, width: 12),
         d("Sous-sol cave", .z, 555, 760, 6, .wood),
-        d("Sous-sol chambre forte", .z, 500, 840, 6, .darkWood),
+        d("Sous-sol local technique", .z, 500, 840, 6, .darkWood),
+        d("Sous-sol cave nord", .z, 470, 760, 6, .wood),
+        d("Sous-sol chambre forte", .x, 885, 520, 6, .darkWood),
+        d("Palier ado galerie", .x, 690, 520, g + 40, .wood),
+        d("Chambre suite", .x, 900, 520, g + 40, .wood),
+        d("Passerelle villa", .z, 520, 620, g + 40, .glass),
         d("Sous-sol cinema", .x, 790, 520, 6, .darkWood),
         d("CLUB nord", .x, 950, 720, g + 2, .glass, width: 12),
         d("CLUB ouest", .z, 755, 880, g + 2, .glass),

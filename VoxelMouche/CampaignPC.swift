@@ -15,6 +15,7 @@ final class CampaignPCView: UIView {
     var onOpenSpecialMaps: (() -> Void)?
     var onOpenOpenWorld: (() -> Void)?
     var onMarkMailRead: ((String) -> Void)?
+    var onMapAction: ((String) -> Void)?
 
     private let store: CampaignStore
     private var tab: Int = 1 // CONTRATS par défaut
@@ -381,6 +382,19 @@ final class CampaignPCView: UIView {
                 self?.onBuyProperty?(property)
                 self?.refresh()
             }
+        }
+        addRow("Dégager les barrages\nRetire les murs de police temporaires",
+               selected: false) { [weak self] in
+            self?.onMapAction?("barrages")
+        }
+        addRow("Réparer la propriété — 800 €\nRebouche les dégâts chez toi",
+               selected: false,
+               enabled: s.cash >= 800) { [weak self] in
+            self?.onMapAction?("repair")
+        }
+        addRow("Réinitialiser la map\nVille et/ou QG, confirmation demandée",
+               selected: false) { [weak self] in
+            self?.onMapAction?("reset")
         }
         setDetail("Propriétés — acheter déplace le QG et le PC\n\n"
             + "Cash : \(s.cash) €\n"

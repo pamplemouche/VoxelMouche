@@ -68,6 +68,14 @@ struct VehicleState {
     var smokeTimer: Float = 0
     var cachedBoxes: [BoxInstance]? = nil
     var cachedFirstPersonBoxes: [BoxInstance]? = nil
+    /// IA police fourgon : jamais persistée dans le delta.
+    var policeID: Int? = nil
+    var policeState: PoliceAIState = .patrol
+    var policeTarget: SIMD3<Float>? = nil
+    var policeSearchSlot: Int = 0
+    var policeLostTimer: Float = 0
+    var policeStateTimer: Float = 0
+    var policeDeadTimer: Float = 0
     /// Œil conducteur (mètres locaux : droite, haut, avant).
     /// Première personne obligatoire : siège gauche, hauteur de
     /// tête, dans l'habitacle, capot visible devant.
@@ -1359,8 +1367,15 @@ extension World {
 
     func appendVehicleTrailer(_ bytes: inout [UInt8]) {
         bytes.append(contentsOf: [0x56, 0x4D, 0x56, 0x31]) // VMV1
-        appendVehicleU16(&bytes, UInt16(min(vehicles.count, 64)))
-        for v in vehicles.prefix(64) {
+        // Renforts police exclus : une poursuite ne doit jamais
+        // réapparaître depuis le delta après rechargement.
+        let persisted = vehicles.filter {
+            $0.policeID == nil
+                && !$0.name.hasPrefix("Police")
+                && !$0.name.hasPrefix("Fourgon Delorme")
+        }
+        appendVehicleU16(&bytes, UInt16(min(persisted.count, 64)))
+        for v in persisted.prefix(64) {
             bytes.append(v.kind.rawValue)
             bytes.append(v.drivable ? 1 : 0)
             appendVehicleU16(&bytes, UInt16(v.lengthVox))

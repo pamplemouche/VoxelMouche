@@ -454,8 +454,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var deliveryTimer: Float = 0
     private var residencyTimer: Float = 0
     private var suppressNextDeltaSave = false
-    private var temporaryBarrages: [(x: Int, z: Int,
-                                     timer: Float)] = []
+    struct TemporaryBarrage {
+        var cells: [(x: Int, y: Int, z: Int,
+                     previous: UInt8, placed: UInt8)]
+        var timer: Float
+    }
+    private var temporaryBarrages: [TemporaryBarrage] = []
+    private var barrageCooldown: Float = 0
     private var loadingView: CampaignLoadingView!
     private var interactPromptButton: UIButton!
     private var alertLabel: UILabel!
@@ -469,6 +474,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var alertHeat: Float = 0
     private var alertDecayTimer: Float = 0
     private var policeSpawnTimer: Float = 0
+    private var policeLastKnownPos: SIMD3<Float>? = nil
+    private var policeLastKnownVel: SIMD3<Float> = .zero
+    private var policeLastContactAge: Float = 999
+    private var policeSearchTimer: Float = 0
+    private var policePerceptionTimer: Float = 0
+    private var policePerceptionCursor: Int = 0
+    private var policeNextID: Int = 1
+    private var policeCrimeCooldown: Float = 0
+    private var preserveAlertOnLoad = false
     private var chunkWindow = ChunkWindow()
     private var pristineHashes: [UInt64] = []
     private var pristineKind = ""
@@ -492,6 +506,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var endBodyLabel: UILabel!
     private var nextMissionButton: UIButton!
     private var pauseSandboxStack: UIStackView!
+    private var pauseCampaignStack: UIStackView!
+    private var pauseBarrageButton: UIButton!
     private var pauseEditorButton: UIButton!
     private var pauseHQButton: UIButton!
     private var endStayButton: UIButton!
@@ -1102,6 +1118,31 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         pauseSandboxStack.addArrangedSubview(reset)
         columns.addArrangedSubview(pauseSandboxStack)
         stack.addArrangedSubview(columns)
+        // Campagne : dégager un accès, réparer, réinitialiser.
+        pauseCampaignStack = UIStackView()
+        pauseCampaignStack.axis = .horizontal
+        pauseCampaignStack.spacing = 7
+        pauseCampaignStack.distribution = .fillEqually
+        pauseBarrageButton = makeButton("Dégager les barrages",
+                                        size: 12, marker: false)
+        pauseBarrageButton.addTarget(
+            self, action: #selector(clearBarragesTapped),
+            for: .touchUpInside)
+        let repair = makeButton("Réparer la propriété",
+                                size: 12, marker: false)
+        repair.addTarget(self,
+                         action: #selector(repairPropertyTapped),
+                         for: .touchUpInside)
+        let resetMap = makeButton("Réinitialiser la map",
+                                  size: 12, marker: false)
+        resetMap.addTarget(self,
+                           action: #selector(resetMapTapped),
+                           for: .touchUpInside)
+        pauseCampaignStack.addArrangedSubview(pauseBarrageButton)
+        pauseCampaignStack.addArrangedSubview(repair)
+        pauseCampaignStack.addArrangedSubview(resetMap)
+        pauseCampaignStack.isHidden = true
+        stack.addArrangedSubview(pauseCampaignStack)
         // Menu dev : FPS, palier qualité forcé, outils débloqués,
         // heure de lumière, recharger la map. Réversible, persisté.
         stack.addArrangedSubview(makeRule())
@@ -1963,6 +2004,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         if s == .mapList { refreshMapList() }
         if s == .paused {
             pauseSandboxStack.isHidden = isStory || isCustom || isCampaign
+            pauseCampaignStack.isHidden = !isCampaign
+            pauseBarrageButton.isEnabled = !temporaryBarrages.isEmpty
             pauseEditorButton.isHidden = !isCustom
             pauseHQButton.isHidden = !isCampaign || isHub
         }
@@ -2155,6 +2198,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             + " pos %.1f, %.1f, %.1f  lumière %.2f\n"
             + " briques %d/%d sentinelles %d refus %d\n"
             + " évincées %d morceaux %d humains %d colis %d\n"
+            + " architecture %d bâtiment(s) %d escalier(s) "
+            + "%d violation(s)\n"
             + " mémoire monde %.1f Mo (creux)",
             fps, fpsAvg, dt * 1000, devWorstFrame * 1000, gpuMs,
             tier, forced, viewDist, renderScale,
@@ -2166,6 +2211,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             world.sentinelBrickCount, world.brickCapRefusals,
             world.evictedBrickCount, voxelBodies.count,
             people.count, campaign.deliveredOrders.count,
+            world.buildingSpecs.count, world.stairSpecs.count,
+            world.architectureViolations.count,
             Float(world.worldMemoryBytes(
                 atlasCapacityBricks: renderer?.atlasCapacityBricks ?? 0))
                 / 1_048_576)
@@ -3999,7 +4046,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func updateCameras(dt: Float) {
         detectingCamera = false
         detectingCameraIndex = -1
-        guard isMission || isCampaign, !alarmTriggered else {
+        guard isMission || isCampaign,
+              !(alarmTriggered && !isCampaign) else {
             detection = max(0, detection - dt * 0.6)
             return
         }
@@ -4026,7 +4074,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
         detection = clampf(detection, 0, 1)
         if detection >= 1 {
-            triggerAlarm(reason: "Une caméra t'a repéré !")
+            if alarmTriggered && isCampaign {
+                raiseAlert(minimum: 1, reason: "Caméra",
+                           at: playerPos, witnessed: true)
+                detection = 0.35
+            } else {
+                triggerAlarm(reason: "Une caméra t'a repéré !")
+            }
         }
     }
 
@@ -5244,9 +5298,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             world.vehicles[index].accel = max(v.accel, v.accel * 1.25)
             world.vehicles[index].maxSpeed = max(v.maxSpeed, v.maxSpeed * 1.12)
         }
-        // Changer de véhicule brouille la piste (alerte étoiles).
-        if isCampaign && alertLevel > 0 {
+        // Changer de véhicule brouille la piste seulement si
+        // personne ne t'a vu depuis 4 s.
+        if isCampaign && alertLevel > 0
+            && policeLastContactAge > 4 {
             alertHeat = max(0, alertHeat - 0.8)
+            policeLastKnownPos = nil
         }
         gasHeld = false; brakeHeld = false; handbrakeHeld = false
         actionHeld = false
@@ -7555,6 +7612,14 @@ extension GameViewController {
         pcView.onBuyProperty = { [weak self] property in
             self?.buyProperty(property)
         }
+        pcView.onMapAction = { [weak self] action in
+            guard let self = self else { return }
+            switch action {
+            case "barrages": self.clearBarragesTapped()
+            case "repair": self.repairPropertyTapped()
+            default: self.resetMapTapped()
+            }
+        }
         pcView.onOpenSpecialMaps = { [weak self] in
             guard let self = self else { return }
             self.saveCampaignDelta()
@@ -7707,6 +7772,16 @@ extension GameViewController {
             return
         }
         let step = loadingSteps[loadingStepIndex]
+        // Spawn seulement quand l'upload initial est terminé :
+        // aucun bâtiment invisible en attendant un dégât.
+        if step.label == "Placement au spawn"
+            && world.hasPendingGPUUpload {
+            loadingView.show(
+                title: loadingTitle, objective: loadingObjective,
+                step: "Upload des bâtiments",
+                progress: 0.92)
+            return
+        }
         loadingView.show(
             title: loadingTitle, objective: loadingObjective,
             step: step.label,
@@ -7730,7 +7805,20 @@ extension GameViewController {
         rocketAmmo = campaign.state.inventory["rocket"] ?? 0
         bulletAmmo = campaign.state.inventory["bullet"] ?? 24
         if campaign.state.hasUpgrade("armor") { health = 150 }
-        alertLevel = 0; alertHeat = 0; policeSpawnTimer = 0
+        if preserveAlertOnLoad {
+            preserveAlertOnLoad = false
+            policeLastContactAge = max(policeLastContactAge, 3)
+            policeSearchTimer = policeSearchDuration(
+                level: alertLevel)
+        } else {
+            alertLevel = 0; alertHeat = 0
+            policeLastKnownPos = nil
+            policeLastContactAge = 999
+            policeSearchTimer = 0
+        }
+        policeSpawnTimer = 0
+        temporaryBarrages.removeAll()
+        barrageCooldown = 0
         pendingSpawnYaw = 0
         switch newMode {
         case .hub:
@@ -7829,6 +7917,7 @@ extension GameViewController {
             _ = world.updateChunkResidency(
                 ring: chunkWindow.ringRect,
                 restoreBudget: Int.max, evictBudget: Int.max)
+            respawnDealerVehiclesIfMissing()
             objectiveOverride = currentObjectiveTitle()
         case .transition:
             currentContract = nil
@@ -7998,7 +8087,11 @@ extension GameViewController {
     // MARK: Boutique / règlement
 
     func buyCampaignItem(_ item: ShopItem) {
-        if item.id == "repair-vehicle" || item.id == "repair-world" {
+        if item.id == "repair-world" {
+            repairPropertyTapped()
+            return
+        }
+        if item.id == "repair-vehicle" {
             guard campaign.state.cash >= item.price else {
                 toast("Cash insuffisant")
                 return
@@ -8007,7 +8100,7 @@ extension GameViewController {
                 state.cash -= item.price
                 state.totalSpent += item.price
             }
-            if item.id == "repair-vehicle" {
+            if true {
                 for i in world.vehicles.indices {
                     world.vehicles[i].health = 100
                     world.vehicles[i].engineDamage = 0
@@ -8133,7 +8226,10 @@ extension GameViewController {
         if isCampaign && alertLevel > 0 {
             alertLabel.text = planText(
                 "  " + String(repeating: "★", count: alertLevel)
-                + String(repeating: "☆", count: 5 - alertLevel) + "  ")
+                + String(repeating: "☆", count: 5 - alertLevel)
+                + (policeIsSearching
+                   ? " RECHERCHE \(Int(ceil(policeSearchTimer))) s"
+                   : " POURSUITE") + "  ")
             alertLabel.isHidden = screen != .playing
         } else {
             alertLabel.isHidden = true
@@ -8313,121 +8409,396 @@ extension GameViewController {
         }
     }
 
-    // MARK: Alerte 1 à 5 étoiles
+    // MARK: Alerte 1 à 5 étoiles — IA police
 
-    func raiseAlert(minimum: Int, reason: String) {
+    /// Durée de recherche après perte de contact, par étoile.
+    func policeSearchDuration(level: Int) -> Float {
+        [0, 12, 25, 40, 55, 75][min(5, max(0, level))]
+    }
+    func policeVehicleCap(level: Int) -> Int {
+        [0, 0, 1, 2, 3, 4][min(5, max(0, level))]
+    }
+    func policeFootCap(level: Int) -> Int {
+        [0, 0, 2, 3, 4, 5][min(5, max(0, level))]
+    }
+    func policeBarrageCap(level: Int) -> Int {
+        level >= 5 ? 2 : level >= 4 ? 1 : 0
+    }
+    var policeIsSearching: Bool {
+        alertLevel > 0 && policeLastContactAge > 2.5
+    }
+
+    func notePoliceContact(at pos: SIMD3<Float>,
+                           velocity: SIMD3<Float> = .zero) {
+        policeLastKnownPos = pos
+        policeLastKnownVel = velocity
+        policeLastContactAge = 0
+        policeSearchTimer = policeSearchDuration(level: alertLevel)
+    }
+
+    func raiseAlert(minimum: Int, reason: String,
+                    at pos: SIMD3<Float>? = nil,
+                    witnessed: Bool = true) {
         guard isCampaign else { return }
-        alertHeat = max(alertHeat, Float(minimum))
-        alertLevel = min(5, max(alertLevel, minimum))
+        // Chez soi hors contrat : pas d'alerte pour la sécurité
+        // de sa propre propriété. Un crime contre la police
+        // reste signalé par l'unité témoin elle-même.
+        if ownerSecurityExempt(at: playerPos)
+            && !reason.contains("Police")
+            && !reason.contains("Homme") { return }
+        let before = alertLevel
+        var heat = max(alertHeat, Float(minimum))
+        if policeCrimeCooldown <= 0 && before > 0 {
+            // Crimes répétés : escalade bornée, pas de spam.
+            heat = min(5, heat + (minimum >= 4 ? 0.7
+                                  : minimum >= 3 ? 0.45 : 0.25))
+            policeCrimeCooldown = 6
+        }
+        alertHeat = min(5, heat)
+        alertLevel = min(5, max(1, Int(ceil(alertHeat))))
         alertDecayTimer = 0
+        if witnessed {
+            notePoliceContact(at: pos ?? playerPos,
+                              velocity: playerVel)
+        } else if policeLastKnownPos == nil {
+            // Bruit entendu : zone approximative, pas de GPS.
+            policeLastKnownPos = (pos ?? playerPos)
+                + SIMD3(Float.random(in: -9...9), 0,
+                        Float.random(in: -9...9))
+            policeLastContactAge = 3
+            policeSearchTimer = policeSearchDuration(
+                level: alertLevel)
+        }
         if alertLevel > campaign.state.alertPeak {
             campaign.update { state in
                 state.alertPeak = max(state.alertPeak, alertLevel)
             }
         }
-        if alertLevel >= 4 {
+        if alertLevel >= 4 && before < 4 {
             toast("Alerte \(alertLevel)★ — fourgons et barrages")
         }
+        refreshCampaignHUD()
     }
 
     func updateAlert(dt: Float) {
         guard isCampaign else { return }
-        // Drone 1★ : il suit le joueur à distance.
-        let droneTarget = playerPos + SIMD3(
+        policeCrimeCooldown = max(0, policeCrimeCooldown - dt)
+        barrageCooldown = max(0, barrageCooldown - dt)
+        policeLastContactAge += dt
+        // Drone : il cherche la dernière position connue, il ne
+        // suit plus le joueur à travers les murs.
+        let droneFocus = policeLastContactAge < 2
+            ? playerPos : (policeLastKnownPos ?? playerPos)
+        let droneTarget = droneFocus + SIMD3(
             sin(elapsed * 0.7) * 9, 11, cos(elapsed * 0.7) * 9)
-        dronePos += (droneTarget - dronePos) * min(1, dt * 1.6)
-        if detectingCamera {
-            alertHeat = min(5, alertHeat + dt * 0.45)
-            alertDecayTimer = 0
-        } else {
-            alertDecayTimer += dt
-            let hidden = playerPos.y < 2.6
-                || (isHub && playerPos.z > 100)
-            if alertDecayTimer > (hidden ? 3 : 9) {
-                alertHeat = max(0, alertHeat - dt * 0.22)
+        if alertLevel >= 1 {
+            dronePos += (droneTarget - dronePos) * min(1, dt * 1.6)
+        }
+        if detectingCamera && !ownerSecurityExempt(at: playerPos) {
+            alertHeat = min(5, alertHeat + dt * 0.30)
+            notePoliceContact(at: playerPos, velocity: playerVel)
+        }
+        updatePolicePerception(dt: dt)
+        if alertLevel > 0 && policeLastContactAge > 2.5 {
+            policeSearchTimer -= dt
+            let hiddenBonus: Float = ownerSecurityExempt(at: playerPos)
+                || playerPos.y < 2.6 ? 2 : 1
+            if policeSearchTimer <= 0 {
+                // Abandon par palier : jamais 5★ -> 0 d'un coup.
+                alertHeat = max(0, ceil(alertHeat) - 1)
+                alertLevel = alertHeat <= 0.05 ? 0
+                    : min(5, max(1, Int(ceil(alertHeat))))
+                policeSearchTimer = policeSearchDuration(
+                    level: alertLevel)
+                if alertLevel == 0 {
+                    policeLastKnownPos = nil
+                    if mode == .openWorld { alarmTriggered = false }
+                    toast("Police : piste perdue")
+                } else {
+                    toast("Police : recherche \(alertLevel)★")
+                }
+                refreshCampaignHUD()
+            } else if hiddenBonus > 1 {
+                policeSearchTimer -= dt
             }
         }
-        alertLevel = alertHeat <= 0.05 ? 0
-            : min(5, max(1, Int(ceil(alertHeat))))
-        if alertLevel == 0 && mode == .openWorld {
-            alarmTriggered = false
-        }
+        // Barrages temporaires : expiration individuelle.
         for i in temporaryBarrages.indices {
             temporaryBarrages[i].timer -= dt
         }
-        if temporaryBarrages.contains(where: { $0.timer <= 0 }) {
+        let expired = temporaryBarrages.filter { $0.timer <= 0 }
+        if !expired.isEmpty {
+            for barrage in expired { restoreBarrage(barrage) }
+            temporaryBarrages.removeAll { $0.timer <= 0 }
+        }
+        if alertLevel < 4 && !temporaryBarrages.isEmpty
+            && policeLastContactAge > 8 {
             removeTemporaryBarrages()
         }
-        // Police rapide 2-3★, fourgons/barrages 4-5★.
+        // Renforts bornés par étoile, spawn sur routes.
         policeSpawnTimer -= dt
-        if alertLevel >= 2 && policeSpawnTimer <= 0 {
-            policeSpawnTimer = alertLevel >= 4 ? 18 : 26
-            spawnPoliceUnit()
+        if alertLevel >= 2 && policeSpawnTimer <= 0
+            && !ownerSecurityExempt(at: playerPos) {
+            let spawned = spawnPoliceUnit()
+            policeSpawnTimer = spawned
+                ? (alertLevel >= 4 ? 14 : 18) : 3
+        }
+        if alertLevel >= 4 && barrageCooldown <= 0 {
+            placePoliceBarrageIfNeeded()
         }
         updatePoliceUnits(dt: dt)
     }
 
+    /// Perception échelonnée : max 3 lignes de vue par tick.
+    func updatePolicePerception(dt: Float) {
+        guard alertLevel > 0 else { return }
+        policePerceptionTimer -= dt
+        guard policePerceptionTimer <= 0 else { return }
+        policePerceptionTimer = 0.15
+        var observers: [(pos: SIMD3<Float>, yaw: Float,
+                         range: Float)] = []
+        for v in world.vehicles where isPoliceUnit(v)
+            && !v.exploded && v.health > 0 {
+            observers.append((v.pos + SIMD3(0, 1.7, 0), v.yaw, 38))
+        }
+        for person in people where person.alive
+            && (person.role == .police || person.role == .delorme) {
+            observers.append((person.pos + SIMD3(0, 1.55, 0),
+                              person.yaw, 30))
+        }
+        guard !observers.isEmpty else { return }
+        for _ in 0..<min(3, observers.count) {
+            let observer = observers[
+                policePerceptionCursor % observers.count]
+            policePerceptionCursor += 1
+            let toPlayer = playerPos + SIMD3(0, 1.25, 0)
+                - observer.pos
+            let dist = simd_length(toPlayer)
+            guard dist <= observer.range && dist > 0.1 else {
+                continue
+            }
+            let forward = forwardVector(yaw: observer.yaw, pitch: 0)
+            let facing = simd_dot(forward, toPlayer / dist)
+            if (dist < 8 || facing > 0.5)
+                && world.lineOfSight(from: observer.pos,
+                                     to: playerPos
+                                        + SIMD3(0, 1.25, 0)) {
+                notePoliceContact(at: playerPos,
+                                  velocity: playerVel)
+                return
+            }
+        }
+    }
+
+    func restoreBarrage(_ barrage: TemporaryBarrage) {
+        for cell in barrage.cells {
+            // Restaure seulement nos cellules encore intactes :
+            // le béton préexistant voisin ne disparaît jamais.
+            if world.voxel(cell.x, cell.y, cell.z) == cell.placed {
+                world.setVoxel(cell.x, cell.y, cell.z, cell.previous)
+            }
+        }
+    }
+
     func removeTemporaryBarrages() {
         for barrage in temporaryBarrages {
-            for x in barrage.x...(barrage.x + 60) {
-                for z in barrage.z...(barrage.z + 10) {
-                    for y in (World.groundY + 1)...(World.groundY + 14) {
-                        let m = world.voxel(x, y, z)
-                        if m == Mat.concrete || m == Mat.red {
-                            world.setVoxel(x, y, z, Mat.air)
-                        }
-                    }
-                }
-            }
+            restoreBarrage(barrage)
         }
         temporaryBarrages.removeAll()
     }
 
-    func spawnPoliceUnit() {
-        let policeCount = world.vehicles.filter {
-            $0.name.hasPrefix("Police") || $0.name.hasPrefix("Fourgon Delorme")
-        }.count
-        guard policeCount < alertLevel else { return }
-        // Emplacement libre obligatoire : jamais dans un bâtiment,
-        // un mur ou l'eau. Plusieurs angles/distances essayés.
-        var spawnPos: SIMD3<Float>? = nil
-        var spawnAlongX = false
-        for attempt in 0..<24 {
-            let angle = Float.random(in: 0...(2 * Float.pi))
-            let dist: Float = attempt < 12 ? 34 : 24
-            let px = clampf(playerPos.x + cos(angle) * dist, 8, 604)
-            let pz = clampf(playerPos.z + sin(angle) * dist, 8, 440)
-            let alongX = abs(cos(angle)) > 0.7
-            if policeFootprintFree(x: px, z: pz, alongX: alongX) {
-                spawnPos = SIMD3(px, World.groundMeters, pz)
-                spawnAlongX = alongX
-                break
-            }
+    @objc func clearBarragesTapped() {
+        guard !temporaryBarrages.isEmpty else {
+            toast("Aucun barrage temporaire")
+            return
         }
-        guard let pos = spawnPos else { return }
-        let px = pos.x
-        let pz = pos.z
+        removeTemporaryBarrages()
+        barrageCooldown = max(barrageCooldown, 50)
+        sound.play("success", volume: 0.7)
+        toast("Barrages retirés — accès dégagé")
+        showScreen(.playing)
+    }
+
+    /// Candidat renfort sur route, hors vue, hors zones protégées.
+    func policeRoadSpawn(minDist: Float, maxDist: Float,
+                         vehicle: Bool) -> SIMD3<Float>? {
+        let focus = policeLastKnownPos ?? playerPos
+        for _ in 0..<48 {
+            let angle = Float.random(in: 0...(2 * Float.pi))
+            let dist = Float.random(in: minDist...maxDist)
+            let px = focus.x + cos(angle) * dist
+            let pz = focus.z + sin(angle) * dist
+            guard px > 4, px < 636, pz > 4, pz < 508,
+                  world.isRoad(x: px, z: pz),
+                  world.protectedKind(x: px, z: pz, margin: 3) == nil,
+                  !ownerSecurityExempt(at: SIMD3(px, 3.3, pz))
+            else { continue }
+            let playerDist = simd_length(SIMD3(
+                px - playerPos.x, 0, pz - playerPos.z))
+            if playerDist < 55
+                && world.lineOfSight(
+                    from: SIMD3(px, 5, pz),
+                    to: playerPos + SIMD3(0, 1.25, 0)) {
+                continue
+            }
+            if vehicle {
+                let alongX = abs(cos(angle)) > 0.7
+                guard policeFootprintFree(x: px, z: pz,
+                                          alongX: alongX)
+                else { continue }
+                if world.vehicles.contains(where: {
+                    simd_length($0.pos - SIMD3(px, 3.3, pz)) < 8
+                }) { continue }
+            } else {
+                guard let ground = world.groundHeightAt(
+                        x: px, z: pz,
+                        fromY: World.groundMeters + 6),
+                      abs(ground - World.groundMeters) < 2.5,
+                      !world.isSolidAt(SIMD3(px, ground + 0.9, pz)),
+                      world.materialAt(SIMD3(px, ground + 0.4, pz))
+                        != Mat.water else { continue }
+            }
+            return SIMD3(px, World.groundMeters, pz)
+        }
+        return nil
+    }
+
+    @discardableResult
+    func spawnPoliceUnit() -> Bool {
+        let policeCount = world.vehicles.filter {
+            isPoliceUnit($0) && $0.policeID != nil
+        }.count
+        guard policeCount < policeVehicleCap(level: alertLevel)
+        else { return false }
+        guard let pos = policeRoadSpawn(minDist: 45, maxDist: 70,
+                                        vehicle: true)
+        else { return false }
         let before = world.vehicles.count
         world.registerVehicle(
-            cx: Int(px * 10), cz: Int(pz * 10),
-            baseY: World.groundY + 1, alongX: spawnAlongX,
+            cx: Int(pos.x * 10), cz: Int(pos.z * 10),
+            baseY: World.groundY + 1,
+            alongX: abs(pos.x - playerPos.x)
+                > abs(pos.z - playerPos.z),
             length: 53, width: 21,
             color: alertLevel >= 4 ? Mat.black : Mat.blue,
             van: true,
-            name: alertLevel >= 4 ? "Fourgon Delorme" : "Police Cap-Saphir")
-        if world.vehicles.count > before {
-            world.vehicles[before].drivable = false
+            name: alertLevel >= 4 ? "Fourgon Delorme"
+                                  : "Police Cap-Saphir")
+        guard world.vehicles.count > before else { return false }
+        world.vehicles[before].drivable = false
+        world.vehicles[before].policeID = policeNextID
+        world.vehicles[before].policeSearchSlot = policeCount
+        world.vehicles[before].policeState = .pursuit
+        policeNextID += 1
+        return true
+    }
+
+    /// Barrage seulement sur route validée, jamais devant une
+    /// porte, un QG, une propriété, un garage ou un spawn.
+    func placePoliceBarrageIfNeeded() {
+        guard temporaryBarrages.count
+                < policeBarrageCap(level: alertLevel),
+              !ownerSecurityExempt(at: playerPos) else { return }
+        let velocity: SIMD3<Float>
+        if let index = drivingIndex,
+           world.vehicles.indices.contains(index) {
+            let v = world.vehicles[index]
+            guard abs(v.speed) > 5 else { return }
+            velocity = v.forward * v.speed
+        } else {
+            guard simd_length(playerVel) > 5 else { return }
+            velocity = playerVel
         }
-        if alertLevel >= 4 && !ownerSecurityExempt(at: playerPos) {
-            // Barrage béton temporaire destructible, retiré après
-            // 45 s et jamais persisté dans le delta.
-            let bx = Int(clampf(playerPos.x + sin(yaw) * 12, 4, 600) * 10)
-            let bz = Int(clampf(playerPos.z - cos(yaw) * 12, 4, 436) * 10)
-            world.fill(bx - 30, bx + 30, World.groundY + 1,
-                       World.groundY + 14, bz, bz + 10, Mat.concrete)
-            temporaryBarrages.append((x: bx - 30, z: bz, timer: 45))
-            toast("Barrage béton — casse, rampe ou contourne")
+        let dirFlat = SIMD3(velocity.x, 0, velocity.z)
+        let speed = simd_length(dirFlat)
+        guard speed > 0.1 else { return }
+        let dir = dirFlat / speed
+        for ahead in [Float(42), 52, 34, 60] {
+            for lateral in [Float(0), -8, 8, -16, 16] {
+                let center = playerPos + dir * ahead
+                    + SIMD3(dir.z, 0, -dir.x) * lateral
+                if tryPlaceBarrage(center: center, dir: dir) {
+                    barrageCooldown = alertLevel >= 5 ? 50 : 65
+                    toast("Barrage sur la route — casse ou contourne")
+                    return
+                }
+            }
         }
+        barrageCooldown = 8
+    }
+
+    func tryPlaceBarrage(center: SIMD3<Float>,
+                         dir: SIMD3<Float>) -> Bool {
+        let alongX = abs(dir.x) > abs(dir.z)
+        // Barrage perpendiculaire à la trajectoire/route.
+        let halfLength: Float = 3.05
+        let halfDepth: Float = 0.55
+        let rect = alongX
+            ? MapRect(minX: center.x - halfDepth,
+                      maxX: center.x + halfDepth,
+                      minZ: center.z - halfLength,
+                      maxZ: center.z + halfLength)
+            : MapRect(minX: center.x - halfLength,
+                      maxX: center.x + halfLength,
+                      minZ: center.z - halfDepth,
+                      maxZ: center.z + halfDepth)
+        guard world.roadRects.contains(where: {
+            $0.contains(x: rect.minX, z: rect.minZ)
+                && $0.contains(x: rect.maxX, z: rect.maxZ)
+        }) else { return false }
+        for protected in world.protectedRects
+        where rect.intersects(protected.rect, margin: 3) {
+            return false
+        }
+        for door in world.doors {
+            let c = door.centerMeters
+            if rect.contains(x: c.x, z: c.z, margin: 4) {
+                return false
+            }
+        }
+        if simd_length(center - playerPos) < 15 { return false }
+        if world.vehicles.contains(where: {
+            rect.contains(x: $0.pos.x, z: $0.pos.z, margin: 4)
+        }) { return false }
+        if people.contains(where: {
+            $0.alive && rect.contains(x: $0.pos.x, z: $0.pos.z,
+                                      margin: 3)
+        }) { return false }
+        if world.loot.contains(where: {
+            !$0.taken && rect.contains(x: $0.pos.x, z: $0.pos.z,
+                                       margin: 2)
+        }) { return false }
+        if !world.inSimulationWindow(center) { return false }
+        let x0 = Int(rect.minX * 10), x1 = Int(rect.maxX * 10)
+        let z0 = Int(rect.minZ * 10), z1 = Int(rect.maxZ * 10)
+        var cells: [(x: Int, y: Int, z: Int,
+                     previous: UInt8, placed: UInt8)] = []
+        for x in x0...x1 {
+            for z in z0...z1 {
+                let mx = Float(x) / 10, mz = Float(z) / 10
+                guard world.materialAt(SIMD3(
+                        mx, World.groundMeters - 0.05, mz))
+                        == Mat.asphalt else { return false }
+                for y in (World.groundY + 1)...(World.groundY + 14) {
+                    guard world.voxel(x, y, z) == Mat.air else {
+                        return false
+                    }
+                }
+            }
+        }
+        for x in x0...x1 {
+            for z in z0...z1 {
+                for y in (World.groundY + 1)...(World.groundY + 14) {
+                    let placed: UInt8 = y == World.groundY + 14
+                        ? Mat.red : Mat.concrete
+                    cells.append((x, y, z, Mat.air, placed))
+                    world.setVoxel(x, y, z, placed)
+                }
+            }
+        }
+        temporaryBarrages.append(
+            TemporaryBarrage(cells: cells, timer: 60))
+        return true
     }
 
     /// Empreinte fourgon 5,3 × 2,1 m libre de solide et d'eau.
@@ -8453,69 +8824,127 @@ extension GameViewController {
     }
 
     func isPoliceUnit(_ v: VehicleState) -> Bool {
-        v.name.hasPrefix("Police")
+        v.policeID != nil
+            || v.name.hasPrefix("Police")
             || v.name.hasPrefix("Fourgon Delorme")
     }
 
+    func policeSearchTarget(slot: Int,
+                            from pos: SIMD3<Float>) -> SIMD3<Float> {
+        let center = policeLastKnownPos ?? playerPos
+        let elapsedSearch = policeSearchDuration(level: alertLevel)
+            - policeSearchTimer
+        let radius: Float = elapsedSearch < 10 ? 8
+            : elapsedSearch < 25 ? 16
+            : elapsedSearch < 45 ? 28 : 42
+        let angle = Float(slot) * 1.256
+            + elapsedSearch * 0.08
+        var target = center + SIMD3(cos(angle) * radius, 0,
+                                    sin(angle) * radius)
+        target.x = clampf(target.x, 4, 636)
+        target.z = clampf(target.z, 4, 508)
+        if world.protectedKind(x: target.x, z: target.z,
+                               margin: 2) != nil
+            || ownerSecurityExempt(at: target) {
+            target = pos
+        }
+        return target
+    }
+
     func updatePoliceUnits(dt: Float) {
-        // Despawn propre : alerte retombée sous 2★, unités en
-        // trop au-dessus du plafond, véhicules détruits/inutilisables.
-        let allowed = alertLevel >= 2 ? alertLevel : 0
-        var policeIdx = world.vehicles.indices.filter {
-            isPoliceUnit(world.vehicles[$0]) && drivingIndex != $0
-        }
-        // Garder les plus proches, retirer le reste.
-        policeIdx.sort {
-            simd_length(world.vehicles[$0].pos - playerPos)
-                < simd_length(world.vehicles[$1].pos - playerPos)
-        }
+        let cap = policeVehicleCap(level: alertLevel)
         var remove = Set<Int>()
-        for (rank, idx) in policeIdx.enumerated() {
-            let v = world.vehicles[idx]
-            if rank >= allowed || v.exploded || v.health <= 0 {
-                remove.insert(idx)
-            }
-        }
-        if !remove.isEmpty {
-            if let d = drivingIndex {
-                drivingIndex = d - remove.filter { $0 < d }.count
-            }
-            world.vehicles = world.vehicles.enumerated()
-                .filter { !remove.contains($0.offset) }
-                .map { $0.element }
-        }
-        guard alertLevel >= 2 else { return }
+        var rank = 0
         for i in world.vehicles.indices
-        where isPoliceUnit(world.vehicles[i]) {
-            if drivingIndex == i { continue }
+        where isPoliceUnit(world.vehicles[i]) && drivingIndex != i {
             var v = world.vehicles[i]
-            if v.exploded || v.health <= 0 { continue }
-            let toPlayer = playerPos - v.pos
-            let flat = SIMD3(toPlayer.x, 0, toPlayer.z)
+            if v.policeID == nil {
+                // Ancien delta : adopter comme renfort en abandon.
+                v.policeID = policeNextID
+                policeNextID += 1
+                v.policeState = .abandon
+            }
+            v.policeStateTimer += dt
+            if v.exploded || v.health <= 0 {
+                v.policeDeadTimer += dt
+                let dist = simd_length(v.pos - playerPos)
+                if v.policeDeadTimer > 20
+                    && (dist > 55 || !world.lineOfSight(
+                        from: v.pos + SIMD3(0, 1.5, 0),
+                        to: playerPos + SIMD3(0, 1.25, 0))) {
+                    remove.insert(i)
+                }
+                world.vehicles[i] = v
+                continue
+            }
+            rank += 1
+            if alertLevel == 0 || rank > cap {
+                if v.policeState != .abandon {
+                    v.policeState = .abandon
+                    v.policeStateTimer = 0
+                }
+            } else if policeLastContactAge <= 2.5 {
+                v.policeState = .pursuit
+            } else if policeSearchTimer > 0 {
+                v.policeState = .search
+            } else {
+                v.policeState = .abandon
+            }
+            let target: SIMD3<Float>
+            switch v.policeState {
+            case .pursuit:
+                let base = policeLastContactAge < 0.5
+                    ? playerPos : (policeLastKnownPos ?? playerPos)
+                // Rôles : poursuite, interception, latéraux.
+                let side: Float = v.policeSearchSlot == 2 ? 7
+                    : v.policeSearchSlot == 3 ? -7 : 0
+                let ahead: Float = v.policeSearchSlot == 1 ? 10 : 0
+                let vel = policeLastKnownVel
+                let vlen = simd_length(SIMD3(vel.x, 0, vel.z))
+                let dir = vlen > 0.5
+                    ? SIMD3(vel.x, 0, vel.z) / vlen
+                    : SIMD3(0, 0, -1)
+                target = base + dir * ahead
+                    + SIMD3(dir.z, 0, -dir.x) * side
+            case .search:
+                target = policeSearchTarget(
+                    slot: v.policeSearchSlot, from: v.pos)
+            case .patrol, .abandon:
+                target = world.roadRects.min(by: {
+                    simd_length($0.center - v.pos)
+                        < simd_length($1.center - v.pos)
+                })?.center ?? v.pos
+            }
+            v.policeTarget = target
+            let toTarget = target - v.pos
+            let flat = SIMD3(toTarget.x, 0, toTarget.z)
             let dist = simd_length(flat)
             let dir = dist > 0.05 ? flat / dist : SIMD3(0, 0, -1)
-            // Séparation physique : distance d'arrêt réelle,
-            // jamais collé au joueur ni à son véhicule. Trop
-            // proche = marche arrière de repositionnement.
-            let stopDist: Float = drivingIndex != nil ? 10.5 : 8.5
+            let playerFlat = SIMD3(playerPos.x - v.pos.x, 0,
+                                   playerPos.z - v.pos.z)
+            let playerDist = simd_length(playerFlat)
+            let stopDist: Float = v.policeState == .pursuit
+                ? (drivingIndex != nil ? 10.5 : 8.5) : 3.5
             let hardMin: Float = drivingIndex != nil ? 7.5 : 4.4
             var moveDir = dir
             var speed: Float = 0
-            if dist > stopDist {
-                let cruise: Float = alertLevel >= 4 ? 13 : 16
+            if v.policeState == .pursuit
+                && playerDist < stopDist - 1.6
+                && policeLastContactAge < 2.5 {
+                moveDir = playerDist > 0.05
+                    ? playerFlat / playerDist * -1 : dir
+                speed = 4.5
+            } else if dist > stopDist {
+                let cruise: Float = v.policeState == .abandon ? 9
+                    : alertLevel >= 4 ? 15.5 : 16
                 speed = cruise * clampf((dist - stopDist) / 18,
                                         0.18, 1)
-            } else if dist < stopDist - 1.6 {
-                moveDir = dir * -1
-                speed = 4.5
             }
             var moved: Float = 0
             if speed > 0 {
                 var remaining = speed * dt
                 while remaining > 0.001 {
                     let step = min(0.25, remaining)
-                    // Steering : directions candidates pivotées,
-                    // première libre la mieux alignée.
                     var advanced = false
                     for turn in [Float(0), 0.35, -0.35, 0.7, -0.7,
                                  1.1, -1.1] {
@@ -8524,6 +8953,10 @@ extension GameViewController {
                             moveDir.x * c - moveDir.z * sn, 0,
                             moveDir.x * sn + moveDir.z * c)
                         let next = v.pos + cand * step
+                        if ownerSecurityExempt(at: next)
+                            && currentContract == nil {
+                            continue
+                        }
                         let front = next + cand * 2.9
                         let side = SIMD3(cand.z, 0, -cand.x)
                         var blocked = false
@@ -8537,11 +8970,15 @@ extension GameViewController {
                                 }
                             }
                         }
-                        // Ne jamais rouler sur le joueur.
                         let nextDist = simd_length(SIMD3(
                             playerPos.x - next.x, 0,
                             playerPos.z - next.z))
                         if nextDist < hardMin { blocked = true }
+                        if world.vehicles.indices.contains(where: {
+                            $0 != i && isPoliceUnit(world.vehicles[$0])
+                                && simd_length(
+                                    world.vehicles[$0].pos - next) < 6
+                        }) { blocked = true }
                         if !blocked {
                             v.pos = next
                             moved += step
@@ -8553,23 +8990,20 @@ extension GameViewController {
                     remaining -= step
                 }
             }
-            // Séparation dure finale : si le joueur fonce sur le
-            // fourgon, le fourgon recule, il ne se colle jamais.
-            let afterFlat = SIMD3(playerPos.x - v.pos.x, 0,
-                                  playerPos.z - v.pos.z)
-            let afterDist = simd_length(afterFlat)
-            if afterDist < hardMin && afterDist > 0.01 {
-                let push = afterFlat / afterDist
+            let afterDist = simd_length(playerFlat)
+            if afterDist < hardMin && afterDist > 0.01
+                && v.policeState == .pursuit {
+                let push = playerFlat / afterDist
                 let candidate = playerPos - push * hardMin
                 if policeFootprintFree(
                     x: candidate.x, z: candidate.z,
-                    alongX: abs(push.x) > 0.7) {
+                    alongX: abs(push.x) > 0.7)
+                    && !ownerSecurityExempt(at: candidate) {
                     v.pos.x = candidate.x
                     v.pos.z = candidate.z
                 }
             }
             v.pos.y = World.groundMeters
-            // Cap lissé vers le joueur, jamais de snap.
             let targetYaw = atan2(dir.x, -dir.z)
             var diff = targetYaw - v.yaw
             while diff > Float.pi { diff -= 2 * Float.pi }
@@ -8577,7 +9011,25 @@ extension GameViewController {
             v.yaw += diff * min(1, dt * 3.2)
             v.speed = dt > 0 ? moved / dt : 0
             v.cachedBoxes = nil
+            if v.policeState == .abandon {
+                let distNow = simd_length(v.pos - playerPos)
+                let unseen = !world.lineOfSight(
+                    from: v.pos + SIMD3(0, 1.5, 0),
+                    to: playerPos + SIMD3(0, 1.25, 0))
+                if distNow > 55
+                    || (unseen && v.policeStateTimer > 3) {
+                    remove.insert(i)
+                }
+            }
             world.vehicles[i] = v
+        }
+        if !remove.isEmpty {
+            if let d = drivingIndex {
+                drivingIndex = d - remove.filter { $0 < d }.count
+            }
+            world.vehicles = world.vehicles.enumerated()
+                .filter { !remove.contains($0.offset) }
+                .map { $0.element }
         }
     }
 
@@ -8668,8 +9120,21 @@ extension GameViewController {
         // les volumes réels prennent le relais en approchant.
         for landmark in world.campaignLandmarks {
             let dist = simd_length(landmark.center - playerPos)
+            // Emprise entière, pas seulement le centre : un
+            // bâtiment à cheval sur l'anneau garde sa silhouette
+            // tant que toutes ses briques ne sont pas résidentes.
+            let half = landmark.size / 2
+            let corners = [
+                SIMD3(landmark.center.x - half.x, 0,
+                      landmark.center.z - half.z),
+                SIMD3(landmark.center.x + half.x, 0,
+                      landmark.center.z - half.z),
+                SIMD3(landmark.center.x - half.x, 0,
+                      landmark.center.z + half.z),
+                SIMD3(landmark.center.x + half.x, 0,
+                      landmark.center.z + half.z)]
             let outsideRing = mode != .openWorld
-                || !chunkWindow.isInRing(landmark.center)
+                || corners.contains { !chunkWindow.isInRing($0) }
             if outsideRing || dist > 58 {
                 boxes.append(BoxInstance(
                     center: landmark.center, size: landmark.size,
@@ -8757,34 +9222,275 @@ extension GameViewController {
         if s.ownsProperty("villa-sud") && inZone(248, 280, 198, 222) {
             return true
         }
-        if let pc = world.campaignMarkers["pc"],
-           simd_length(pos - pc) < 30 {
-            return true
-        }
+        // Pas de bulle PC générique : seule une propriété
+        // réellement possédée désactive sa sécurité.
         return false
     }
 
-    /// Achat/déplacement QG : alarme coupée, police retirée.
+    /// Achat/déplacement QG : sécurité maison coupée. Une
+    /// poursuite en cours devient recherche dehors, elle ne
+    /// s'efface pas instantanément par un achat.
     func clearSecurityAtHome() {
         alarmTriggered = false
         detection = 0
         detectingCamera = false
-        alertHeat = 0
-        alertLevel = 0
-        alertDecayTimer = 0
-        let remove = Set(world.vehicles.indices.filter {
-            isPoliceUnit(world.vehicles[$0]) && drivingIndex != $0
-        })
-        if !remove.isEmpty {
-            if let d = drivingIndex {
-                drivingIndex = d - remove.filter { $0 < d }.count
+        if alertLevel > 0 {
+            preserveAlertOnLoad = true
+            policeLastContactAge = max(policeLastContactAge, 3)
+            policeSearchTimer = policeSearchDuration(
+                level: alertLevel)
+            for i in world.vehicles.indices
+            where isPoliceUnit(world.vehicles[i]) {
+                world.vehicles[i].policeState = .search
             }
-            world.vehicles = world.vehicles.enumerated()
-                .filter { !remove.contains($0.offset) }
-                .map { $0.element }
+            for i in people.indices
+            where people[i].role == .police
+                && !people[i].policeScripted {
+                people[i].policeState = .search
+            }
         }
-        people.removeAll { $0.role == .police }
         refreshCampaignHUD()
+    }
+
+    // MARK: Réparer / réinitialiser la map
+
+    func propertyZoneRect(_ id: String) -> MapRect? {
+        switch id {
+        case "villa": return MapRect(minX: 0, maxX: 104,
+                                     minZ: 0, maxZ: 116)
+        case "maison-amis": return MapRect(minX: 4, maxX: 28,
+                                           minZ: 80, maxZ: 100)
+        case "loft-docks": return MapRect(minX: 8, maxX: 36,
+                                          minZ: 88, maxZ: 112)
+        case "atelier-est": return MapRect(minX: 108, maxX: 140,
+                                           minZ: 8, maxZ: 36)
+        case "penthouse-centre":
+            return MapRect(minX: 122, maxX: 142, minZ: 92, maxZ: 114)
+        case "ferme-campagne":
+            return MapRect(minX: 218, maxX: 246, minZ: 140, maxZ: 172)
+        case "villa-sud":
+            return MapRect(minX: 248, maxX: 280, minZ: 198, maxZ: 222)
+        default: return nil
+        }
+    }
+
+    func safeRespawnPosition(preferred: SIMD3<Float>) -> SIMD3<Float> {
+        func free(_ pos: SIMD3<Float>) -> Bool {
+            guard pos.x > 2, pos.x < 638, pos.z > 2, pos.z < 510,
+                  let ground = world.groundHeightAt(
+                    x: pos.x, z: pos.z,
+                    fromY: World.groundMeters + 8),
+                  abs(ground - World.groundMeters) < 3,
+                  !world.isSolidAt(SIMD3(pos.x, ground + 0.9, pos.z)),
+                  !world.isSolidAt(SIMD3(pos.x, ground + 1.6, pos.z)),
+                  world.materialAt(SIMD3(pos.x, ground + 0.4, pos.z))
+                    != Mat.water else { return false }
+            return !world.vehicles.contains {
+                simd_length(SIMD3($0.pos.x - pos.x, 0,
+                                  $0.pos.z - pos.z)) < 3.2
+            }
+        }
+        if free(preferred) {
+            let ground = world.groundHeightAt(
+                x: preferred.x, z: preferred.z,
+                fromY: World.groundMeters + 8) ?? preferred.y
+            return SIMD3(preferred.x, ground, preferred.z)
+        }
+        for radius in [Float(2), 4, 6, 9, 12] {
+            for k in 0..<16 {
+                let angle = Float(k) / 16 * 2 * Float.pi
+                let candidate = preferred + SIMD3(
+                    cos(angle) * radius, 0, sin(angle) * radius)
+                if free(candidate) {
+                    let ground = world.groundHeightAt(
+                        x: candidate.x, z: candidate.z,
+                        fromY: World.groundMeters + 8)
+                        ?? World.groundMeters
+                    return SIMD3(candidate.x, ground, candidate.z)
+                }
+            }
+        }
+        return world.spawn
+    }
+
+    func respawnDealerVehiclesIfMissing() {
+        let spawn = world.campaignMarkers["dealer-spawn"]
+            ?? SIMD3(209, World.groundMeters, 140)
+        var offset: Float = 0
+        for vehicle in CampaignCatalog.dealerVehicles
+        where campaign.state.hasFlag("vehicle-\(vehicle.id)")
+            && !world.vehicles.contains(where: {
+                $0.name == vehicle.title
+            }) {
+            let before = world.vehicles.count
+            world.registerVehicle(
+                cx: Int((spawn.x + offset) * 10),
+                cz: Int(spawn.z * 10),
+                baseY: World.groundY + 1, alongX: true,
+                length: vehicle.length, width: vehicle.width,
+                color: vehicle.color, van: vehicle.van,
+                name: vehicle.title)
+            if world.vehicles.count > before {
+                world.vehicles[before].drivable = true
+            }
+            offset += 7
+        }
+    }
+
+    @objc func repairPropertyTapped() {
+        guard isCampaign, currentContract == nil else {
+            toast("Réparation impossible pendant un contrat")
+            return
+        }
+        let price = 800
+        guard campaign.state.cash >= price else {
+            toast("Cash insuffisant : réparation \(price) €")
+            return
+        }
+        let scope = mode == .openWorld
+            ? "la propriété où tu te trouves (ou ton QG)"
+            : "ton QG actuel"
+        let alert = UIAlertController(
+            title: "Réparer \(scope) ?",
+            message: "Milo rebouche les dégâts de \(scope) pour "
+                + "\(price) €. Cash, propriétés, contrats, "
+                + "inventaire et le reste de la ville sont conservés.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(
+            title: "Annuler", style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: "Réparer — \(price) €", style: .default) {
+                [weak self] _ in
+                self?.performPropertyRepair(price: price)
+            })
+        present(alert, animated: true)
+    }
+
+    func performPropertyRepair(price: Int) {
+        guard campaign.state.cash >= price else { return }
+        removeTemporaryBarrages()
+        if mode == .openWorld {
+            // Propriété possédée contenant le joueur, sinon QG.
+            var targetID = campaign.state.activeHQ
+            for property in CampaignCatalog.properties
+            where campaign.state.ownsProperty(property.id) {
+                if let rect = propertyZoneRect(property.id),
+                   rect.contains(x: playerPos.x, z: playerPos.z) {
+                    targetID = property.id
+                }
+            }
+            guard let rect = propertyZoneRect(targetID) else {
+                toast("Ton QG n'est pas dans la ville : "
+                      + "répare-le depuis le QG")
+                return
+            }
+            campaign.update { state in
+                state.cash -= price
+                state.totalSpent += price
+            }
+            let pristine = World()
+            pristine.buildCapSaphirOpenWorld(
+                trophies: campaign.state.trophies)
+            let copied = world.copyRegion(from: pristine, rect: rect)
+            // Butins de la zone réparée : de nouveau présents.
+            for i in world.loot.indices
+            where rect.contains(x: world.loot[i].pos.x,
+                                z: world.loot[i].pos.z) {
+                world.loot[i].taken = false
+            }
+            playerPos = safeRespawnPosition(preferred: playerPos)
+            playerVel = .zero
+            saveCampaignDelta()
+            sound.play("success", volume: 0.8)
+            toast("Propriété réparée (\(copied) briques) — "
+                  + "accès dégagé")
+            showScreen(.playing)
+        } else {
+            campaign.update { state in
+                state.cash -= price
+                state.totalSpent += price
+            }
+            let kind = pristineKind.isEmpty ? "hub" : pristineKind
+            suppressNextDeltaSave = true
+            try? FileManager.default.removeItem(
+                at: deltaURL(kind: kind))
+            sound.play("success", volume: 0.8)
+            toast("QG réparé par l'équipe de Milo")
+            startCampaign(mode: .hub, title: loadingTitleFor(.hub),
+                          objective: "Réparations terminées")
+        }
+        refreshCampaignHUD()
+    }
+
+    @objc func resetMapTapped() {
+        guard isCampaign else { return }
+        let alert = UIAlertController(
+            title: "Réinitialiser la map ?",
+            message: "Conservés : cash, propriétés, QG, contrats, "
+                + "trophées, inventaire, améliorations et munitions. "
+                + "Perdus dans le périmètre choisi : dégâts, "
+                + "véhicules déplacés/détruits et butins pris. "
+                + "Les véhicules du concessionnaire achetés "
+                + "réapparaissent au concessionnaire.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(
+            title: "Annuler", style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: "Réinitialiser la ville",
+            style: .destructive) { [weak self] _ in
+                self?.performMapReset(city: true, hubs: false)
+            })
+        alert.addAction(UIAlertAction(
+            title: "Réinitialiser le QG actuel",
+            style: .destructive) { [weak self] _ in
+                self?.performMapReset(city: false, hubs: true)
+            })
+        alert.addAction(UIAlertAction(
+            title: "Ville + tous les QG",
+            style: .destructive) { [weak self] _ in
+                self?.performMapReset(city: true, hubs: true)
+            })
+        present(alert, animated: true)
+    }
+
+    func performMapReset(city: Bool, hubs: Bool) {
+        if currentContract != nil {
+            _ = settleContract(success: false,
+                               reason: "Réinitialisation")
+            currentContract = nil
+        }
+        syncAmmoToInventory()
+        removeTemporaryBarrages()
+        alertLevel = 0; alertHeat = 0
+        policeLastKnownPos = nil
+        policeLastContactAge = 999
+        policeSearchTimer = 0
+        alarmTriggered = false
+        detection = 0
+        suppressNextDeltaSave = true
+        if city {
+            try? FileManager.default.removeItem(
+                at: deltaURL(kind: "openworld"))
+        }
+        if hubs {
+            try? FileManager.default.removeItem(
+                at: deltaURL(kind: "hub"))
+            for property in CampaignCatalog.properties {
+                try? FileManager.default.removeItem(
+                    at: deltaURL(kind: "hub-\(property.id)"))
+            }
+        }
+        campaign.save()
+        sound.play("success", volume: 0.8)
+        if hubs {
+            startCampaign(mode: .hub, title: loadingTitleFor(.hub),
+                          objective: "Map réinitialisée — "
+                              + "cash et propriétés conservés")
+        } else {
+            startCampaign(mode: .openWorld, title: "Cap-Saphir",
+                          objective: "Ville réinitialisée — "
+                              + "cash et propriétés conservés")
+        }
     }
 
     func orderCampaignItemOnline(_ item: ShopItem) {
@@ -9529,6 +10235,19 @@ extension GameViewController {
         case .transition:
             civilians([(60, 66), (100, 66)])
         }
+        markScriptedPolice()
+    }
+
+    func markScriptedPolice() {
+        for i in people.indices
+        where people[i].role == .police
+            || people[i].role == .delorme {
+            people[i].policeScripted = true
+            people[i].policeID = policeNextID
+            people[i].policeHome = people[i].pos
+            people[i].policeState = .patrol
+            policeNextID += 1
+        }
     }
 
     func explodePersonBody(at index: Int, dir: SIMD3<Float>) {
@@ -9576,35 +10295,29 @@ extension GameViewController {
         if bloodTrail.count > 220 {
             bloodTrail.removeFirst(bloodTrail.count - 220)
         }
-        // Police à pied : renforts avec l'alerte, plafond partagé.
+        // Police à pied : renforts bornés par étoile, sur routes.
         peopleSpawnTimer -= dt
         if isCampaign && alertLevel >= 2 && peopleSpawnTimer <= 0
             && !ownerSecurityExempt(at: playerPos) {
             peopleSpawnTimer = 7
             let footPolice = people.filter {
-                $0.alive && $0.role == .police
+                $0.alive && $0.role == .police && !$0.policeScripted
             }.count
-            if footPolice < alertLevel && people.count < 24 {
-                for _ in 0..<12 {
-                    let angle = Float.random(in: 0...6.283)
-                    let px = clampf(playerPos.x + cos(angle) * 26,
-                                    2, Float(World.width) * 0.1 - 2)
-                    let pz = clampf(playerPos.z + sin(angle) * 26,
-                                    2, Float(World.depth) * 0.1 - 2)
-                    guard let ground = world.groundHeightAt(
-                        x: px, z: pz,
-                        fromY: World.groundMeters + 6),
-                          abs(ground - World.groundMeters) < 2.5,
-                          !world.isSolidAt(SIMD3(px, ground + 0.9, pz)),
-                          world.materialAt(SIMD3(px, ground + 0.4, pz))
-                            != Mat.water else { continue }
-                    people.append(makePerson(
-                        name: "Policier", role: .police, x: px, z: pz,
-                        shirt: SIMD4(0.12, 0.25, 0.65, 1),
-                        pants: SIMD4(0.08, 0.10, 0.25, 1),
-                        health: 130))
-                    break
-                }
+            if footPolice < policeFootCap(level: alertLevel)
+                && people.count < 24,
+               let pos = policeRoadSpawn(minDist: 30, maxDist: 45,
+                                         vehicle: false) {
+                var officer = makePerson(
+                    name: "Policier", role: .police,
+                    x: pos.x, z: pos.z,
+                    shirt: SIMD4(0.12, 0.25, 0.65, 1),
+                    pants: SIMD4(0.08, 0.10, 0.25, 1),
+                    health: 130)
+                officer.policeID = policeNextID
+                officer.policeSearchSlot = footPolice
+                officer.policeState = .pursuit
+                policeNextID += 1
+                people.append(officer)
             }
         }
         for i in people.indices {
@@ -9659,7 +10372,15 @@ extension GameViewController {
             if people[i].bleedRate > 0 { speed *= 0.85 }
             if people[i].role == .police
                 || people[i].role == .delorme {
+                people[i].policeStateTimer += dt
                 if isCampaign && alertLevel >= 2 {
+                    if policeLastContactAge <= 2.5 {
+                        people[i].policeState = .pursuit
+                    } else if policeSearchTimer > 0 {
+                        people[i].policeState = .search
+                    } else {
+                        people[i].policeState = .abandon
+                    }
                     if people[i].health < 35 {
                         // Couverture : recul latéral hors ligne.
                         let away = simd_normalize(
@@ -9668,11 +10389,23 @@ extension GameViewController {
                         target = people[i].pos + away * 9
                             + SIMD3(away.z, 0, -away.x) * 5
                         speed = 2.6
+                    } else if people[i].policeState == .search {
+                        target = policeSearchTarget(
+                            slot: people[i].policeSearchSlot + 2,
+                            from: people[i].pos)
+                        speed = 3.1
+                    } else if people[i].policeState == .abandon {
+                        target = people[i].policeHome
+                            ?? people[i].pos
+                        speed = 2.4
                     } else {
-                        target = playerPos
+                        target = policeLastContactAge < 0.5
+                            ? playerPos
+                            : (policeLastKnownPos ?? playerPos)
                         speed = 3.4
                     }
-                    if distPlayer < 26 && distPlayer > 4
+                    if policeLastContactAge < 1.5
+                        && distPlayer < 26 && distPlayer > 4
                         && people[i].shootTimer <= 0
                         && world.lineOfSight(
                             from: people[i].pos + SIMD3(0, 1.5, 0),
@@ -9691,7 +10424,9 @@ extension GameViewController {
                                             count: 6)
                         }
                     }
-                    if distPlayer < 3.2 && people[i].health >= 35 {
+                    if people[i].policeState == .pursuit
+                        && distPlayer < 3.2
+                        && people[i].health >= 35 {
                         target = people[i].pos
                         speed = 0
                     }
@@ -9724,6 +10459,14 @@ extension GameViewController {
             if people[i].avoidTimer > 0,
                let avoid = people[i].avoidTarget {
                 target = avoid
+            }
+            if (people[i].role == .police
+                || people[i].role == .delorme)
+                && !people[i].policeScripted
+                && (!isCampaign || alertLevel < 2) {
+                people[i].policeState = .abandon
+                target = people[i].policeHome ?? people[i].pos
+                speed = 2.4
             }
             let delta = SIMD3(target.x - people[i].pos.x, 0,
                               target.z - people[i].pos.z)
@@ -9829,7 +10572,20 @@ extension GameViewController {
             }
             _ = movedDist
         }
-        people.removeAll { !$0.alive && $0.deadTimer > 14 }
+        people.removeAll { person in
+            if !person.alive { return person.deadTimer > 14 }
+            guard person.role == .police,
+                  !person.policeScripted,
+                  person.policeState == .abandon else {
+                return false
+            }
+            let dist = simd_length(person.pos - playerPos)
+            return dist > 55
+                || (person.policeStateTimer > 3
+                    && !world.lineOfSight(
+                        from: person.pos + SIMD3(0, 1.5, 0),
+                        to: playerPos + SIMD3(0, 1.25, 0)))
+        }
     }
 
     func peopleBoxes() -> [BoxInstance] {

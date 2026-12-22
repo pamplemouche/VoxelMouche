@@ -90,49 +90,123 @@ extension World {
 
     func marker(_ id: String, _ x: Float, _ y: Float, _ z: Float) {
         campaignMarkers[id] = SIMD3(x, y, z)
+        if id == "pc" || id == "dealer" || id == "armurier"
+            || id.hasPrefix("property-") || id.contains("spawn") {
+            registerProtectedRect(MapRect(
+                minX: x - 5, maxX: x + 5,
+                minZ: z - 5, maxZ: z + 5), kind: id)
+        }
     }
 
     func road(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
               _ m: UInt8 = Mat.asphalt) {
+        setArchitecturePhase(.site)
+        registerRoadRect(MapRect(
+            minX: Float(min(x0, x1)) / 10,
+            maxX: Float(max(x0, x1) + 1) / 10,
+            minZ: Float(min(z0, z1)) / 10,
+            maxZ: Float(max(z0, z1) + 1) / 10))
         setSurfaceRect(x0, x1, z0, z1, m)
     }
 
-    /// Bâtiment simple : murs périmètre avec ouvertures au sud,
-    /// toit plat, baies vitrées, sol intérieur. Coordonnées voxel.
+    /// Bâtiment architecture d'abord : réservation, coque
+    /// 2 voxels, dalles, porte/fenêtres, escalier si étage,
+    /// validation, puis seulement l'appelant pose l'intérieur.
     func building(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
                   height: Int, wall: UInt8, roof: UInt8,
-                  doorX: Int? = nil, windows: Bool = true) {
+                  doorX: Int? = nil, windows: Bool = true,
+                  name: String? = nil) {
         let y0 = g + 1, y1 = g + height
+        let dx = doorX ?? (x0 + x1) / 2
+        let label = name ?? "Bâtiment \(x0 / 10),\(z0 / 10)"
+        declareBuildingArchitecture(
+            name: label,
+            footprint: MapRect(minX: Float(x0) / 10,
+                               maxX: Float(x1 + 1) / 10,
+                               minZ: Float(z0) / 10,
+                               maxZ: Float(z1 + 1) / 10),
+            door: SIMD3(Float(dx) / 10, World.groundMeters,
+                        Float(z1 + 8) / 10),
+            floors: height >= 56 ? 2 : 1)
         setSurfaceRect(x0, x1, z0, z1, Mat.concrete)
         perimeterWalls(x0, x1, z0, z1, y0, y1, wall)
-        // Porte sud 1,2×2,2 m.
-        let dx = doorX ?? (x0 + x1) / 2
-        fill(dx - 6, dx + 5, y0, g + 22, z1, z1, Mat.air)
+        perimeterWalls(x0 + 1, x1 - 1, z0 + 1, z1 - 1,
+                       y0, y1, wall)
+        // Porte sud 1,2×2,2 m à travers les deux épaisseurs.
+        fill(dx - 6, dx + 5, y0, g + 22, z1 - 1, z1, Mat.air)
         if windows && height >= 34 {
-            var wx = x0 + 24
-            while wx < x1 - 24 {
-                if abs(wx - dx) > 18 {
-                    windowZ(wx, wx + 14, g + 14, g + 26, z1, z1)
-                    windowZ(wx, wx + 14, g + 14, g + 26, z0, z0)
+            var wx = x0 + 18
+            while wx < x1 - 18 {
+                if abs(wx + 7 - dx) > 18 {
+                    windowZ(wx, wx + 14, g + 14, g + 26,
+                            z1 - 1, z1)
+                    windowZ(wx, wx + 14, g + 14, g + 26,
+                            z0, z0 + 1)
                 }
                 wx += 36
             }
+            var wz = z0 + 18
+            while wz < z1 - 18 {
+                windowX(wz, wz + 14, g + 14, g + 26, x0, x0 + 1)
+                windowX(wz, wz + 14, g + 14, g + 26, x1 - 1, x1)
+                wz += 36
+            }
+        }
+        // Étage réel quand la hauteur le permet : dalle, trémie
+        // et escalier droit le long du mur ouest, palier libre.
+        if height >= 56 && x1 - x0 >= 100 && z1 - z0 >= 130 {
+            let slabY = g + 31
+            fill(x0 + 2, x1 - 2, slabY, slabY,
+                 z0 + 2, z1 - 2, Mat.wood)
+            let sx0 = x0 + 8, sx1 = x0 + 25
+            let sz0 = z0 + 18, sz1 = min(z1 - 24, z0 + 98)
+            fill(sx0, sx1, slabY, slabY, sz0, sz1, Mat.air)
+            let steps = 16
+            for i in 0..<steps {
+                let za = sz0 + (sz1 - sz0) * i / steps
+                let zb = sz0 + (sz1 - sz0) * (i + 1) / steps - 1
+                let top = g + 2 + (slabY - g - 1) * (i + 1) / steps
+                fill(sx0, sx1, g + 1, top, za, zb, Mat.woodDark)
+            }
+            // Garde-corps côté vide de la trémie.
+            fill(sx1 + 1, sx1 + 2, slabY + 1, slabY + 9,
+                 sz0, sz1 - 12, Mat.metal)
+            declareStairArchitecture(
+                name: "\(label) escalier",
+                start: SIMD3(Float(sx0 + 8) / 10,
+                             World.groundMeters,
+                             Float(sz0 - 8) / 10),
+                end: SIMD3(Float(sx0 + 8) / 10,
+                           Float(slabY + 1) / 10,
+                           Float(sz1 + 8) / 10),
+                widthMeters: 1.8)
         }
         fill(x0 - 2, x1 + 2, y1 + 1, y1 + 2, z0 - 2, z1 + 2, roof)
         perimeterWalls(x0 - 2, x1 + 2, z0 - 2, z1 + 2,
                        y1 + 3, y1 + 6, Mat.concrete)
+        setArchitecturePhase(.interior)
     }
 
     func fence(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
                gateX: (Int, Int)? = nil, gateZ: (Int, Int)? = nil) {
         perimeterWalls(x0, x1, z0, z1, g + 1, g + 9, Mat.hedge)
+        // Portail d'un seul côté : sud pour gateX, est pour
+        // gateZ. Plus de trou de sécurité opposé.
         if let gate = gateX {
             fill(gate.0, gate.1, g + 1, g + 9, z1, z1, Mat.air)
-            fill(gate.0, gate.1, g + 1, g + 9, z0, z0, Mat.air)
+            registerProtectedRect(MapRect(
+                minX: Float(gate.0) / 10 - 2,
+                maxX: Float(gate.1) / 10 + 2,
+                minZ: Float(z1) / 10 - 2,
+                maxZ: Float(z1) / 10 + 7), kind: "portail")
         }
         if let gate = gateZ {
-            fill(x0, x0, g + 1, g + 9, gate.0, gate.1, Mat.air)
             fill(x1, x1, g + 1, g + 9, gate.0, gate.1, Mat.air)
+            registerProtectedRect(MapRect(
+                minX: Float(x1) / 10 - 2,
+                maxX: Float(x1) / 10 + 7,
+                minZ: Float(gate.0) / 10 - 2,
+                maxZ: Float(gate.1) / 10 + 2), kind: "portail")
         }
     }
 
@@ -525,6 +599,19 @@ extension World {
                              name: "Réserve de preuves", value: 4000))
         marker("banque", 128, 3.3, 104)
         marker("preuves", 132, 3.3, 108)
+        // Fosse reliée à la banque : passage nord + escalier
+        // de sortie, plus de piège à chute sans retour.
+        fill(1290, 1330, g + 1, g + 22, 998, 1001, Mat.air)
+        for i in 0..<11 {
+            let za = 962 + i * 3
+            fill(1294, 1326, 10, 12 + i * 2, za, za + 2,
+                 Mat.concrete)
+        }
+        declareStairArchitecture(
+            name: "Banque fosse",
+            start: SIMD3(131, 1.3, 96.5),
+            end: SIMD3(131, World.groundMeters, 100.5),
+            widthMeters: 3.2)
         // Galerie marchande vitrée.
         building(1040, 1200, 1000, 1100, height: 44,
                  wall: Mat.glass, roof: Mat.metal, doorX: 1120)
@@ -540,7 +627,7 @@ extension World {
         building(1320, 1500, 1140, 1240, height: 56,
                  wall: Mat.marble, roof: Mat.roof, doorX: 1410)
         for px in stride(from: 1340, to: 1490, by: 36) {
-            fill(px, px + 10, g + 1, g + 44, 1132, 1142, Mat.marble)
+            fill(px, px + 10, g + 1, g + 44, 1244, 1254, Mat.marble)
         }
         marker("hotel", 140, 3.3, 116)
         // Immeubles HLOD du centre (silhouettes + volumes réels bas).
@@ -584,6 +671,7 @@ extension World {
         marker("villa-hall", 80, 4.1, 47)
         setSpawn(SIMD3(8, World.groundMeters, 41))
         setEscapeCenter(SIMD3(94, 4.3, 114))
+        _ = validateArchitecture()
         _ = compactAllocatedBricks()
         markAllDirty()
     }
@@ -654,17 +742,23 @@ extension World {
         setSurfaceRect(1000, 1500, 1500, 1850, Mat.yellow)
         // Autoroutes et routes de liaison entre quartiers.
         road(0, 6049, 1360, 1440)
-        road(0, 6049, 1880, 1960)
+        road(0, 4819, 1880, 1960)
+        road(5181, 6049, 1880, 1960)
         road(0, 6049, 3000, 3080)
         road(0, 6049, 3800, 3880)
         road(1860, 1940, 0, 4399)
         road(2460, 2540, 0, 4399)
-        road(2960, 3040, 0, 4399)
+        road(2960, 3040, 0, 79)
+        road(2960, 3040, 521, 1499)
+        road(2960, 3040, 1901, 3219)
+        road(2960, 3040, 3721, 4399)
         road(3600, 3680, 0, 4399)
         road(4400, 4480, 0, 4399)
-        road(5200, 5280, 0, 4399)
+        road(5200, 5280, 0, 3919)
+        road(5200, 5280, 4381, 4399)
         road(5800, 5880, 0, 4399)
-        road(1600, 6049, 760, 820)
+        road(1600, 3699, 760, 820)
+        road(4381, 6049, 760, 820)
         road(700, 780, 820, 4399)
         // Collines de l'est : volumes pleins sentinelles en marches.
         fill(2700, 3199, g + 1, g + 28, 80, 520, Mat.stone)
@@ -674,9 +768,9 @@ extension World {
         fill(1900, 2100, g + 21, g + 38, 2040, 2199, Mat.grass)
         // Ferme de la plaine réelle ; village/port/hameau en HLOD
         // pour tenir le plafond 6000 briques (voir landmarks).
-        building(2220, 2400, 1420, 1580, height: 44,
+        building(2220, 2400, 1460, 1620, height: 44,
                  wall: Mat.wood, roof: Mat.roof, doorX: 2310)
-        fill(2220, 2400, g + 1, g + 30, 1600, 1680, Mat.woodDark)
+        fill(2220, 2400, g + 1, g + 30, 1640, 1720, Mat.woodDark)
         marker("ferme", 231, 3.3, 150)
         // Port industriel de l'est.
         setSurfaceRect(2550, 3150, 1500, 1900, Mat.pavement)
@@ -759,7 +853,7 @@ extension World {
         marker("ville-est", 403, 3.3, 92)
         car(4030, 920, g + 1, alongX: true, length: 47, width: 17,
             color: Mat.yellow, name: "Break Ville Est")
-        loot.append(LootItem(pos: SIMD3(403, 4.4, 92),
+        loot.append(LootItem(pos: SIMD3(416, 4.4, 107),
                              name: "Cache Ville Est", value: 1200))
         // --- Port profond Est (x 480-605, z 150-215) ---
         setSurfaceRect(4820, 6040, 1500, 2150, Mat.pavement)
@@ -771,7 +865,7 @@ extension World {
         building(4880, 5120, 1900, 2060, height: 46,
                  wall: Mat.metal, roof: Mat.roof, doorX: 5000)
         marker("port-est", 524, 3.3, 196)
-        loot.append(LootItem(pos: SIMD3(524, 4.4, 196),
+        loot.append(LootItem(pos: SIMD3(500, 4.4, 198),
                              name: "Cache du port Est", value: 1800))
         // --- Lac et forêt du Sud (sentinelles + arbres espacés) ---
         setSurfaceRect(2520, 3080, 3220, 3720, Mat.water)
@@ -795,7 +889,7 @@ extension World {
         marker("village-sud", 404, 3.3, 350)
         car(4040, 3500, g + 1, alongX: true, length: 45, width: 18,
             color: Mat.red, name: "Sportive Village Sud")
-        loot.append(LootItem(pos: SIMD3(404, 4.4, 350),
+        loot.append(LootItem(pos: SIMD3(404, 4.4, 364),
                              name: "Cache Village Sud", value: 1000))
         // --- Station balnéaire Sud-Est (x 500-588, z 390-440) ---
         setSurfaceRect(5020, 5860, 3920, 4380, Mat.pavement)
@@ -806,7 +900,7 @@ extension World {
         marker("station-sud", 540, 3.3, 424)
         car(5400, 4260, g + 1, alongX: true, length: 53, width: 21,
             color: Mat.black, van: true, name: "Van Station Sud")
-        loot.append(LootItem(pos: SIMD3(540, 4.4, 424),
+        loot.append(LootItem(pos: SIMD3(522, 4.4, 409),
                              name: "Cache Station Sud", value: 2200))
         // Champs et silhouettes lointaines de la grande emprise.
         setSurfaceRect(3300, 4300, 1600, 2100, Mat.dirt)

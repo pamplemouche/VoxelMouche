@@ -149,6 +149,117 @@ final class World {
     /// seule). Nil = simulation partout (maps spéciales, sandbox).
     var simulationRect: (minX: Float, maxX: Float,
                          minZ: Float, maxZ: Float)? = nil
+    /// Registres géométriques de génération : routes réelles,
+    /// zones où police/barrages ne doivent jamais se poser, et
+    /// architecture déclarée avant l'intérieur.
+    private(set) var roadRects: [MapRect] = []
+    private(set) var protectedRects: [ProtectedRect] = []
+    private(set) var buildingSpecs: [BuildingArchitectureSpec] = []
+    private(set) var stairSpecs: [StairArchitectureSpec] = []
+    private(set) var architectureViolations: [String] = []
+    private(set) var architecturePhase: ArchitecturePhase = .site
+
+    func registerRoadRect(_ rect: MapRect) {
+        if !roadRects.contains(rect) { roadRects.append(rect) }
+    }
+    func registerProtectedRect(_ rect: MapRect, kind: String) {
+        if !protectedRects.contains(where: {
+            $0.rect == rect && $0.kind == kind
+        }) {
+            protectedRects.append(ProtectedRect(rect: rect, kind: kind))
+        }
+    }
+    func isRoad(x: Float, z: Float) -> Bool {
+        roadRects.contains { $0.contains(x: x, z: z) }
+            || materialAt(SIMD3(x, World.groundMeters - 0.05, z))
+                == Mat.asphalt
+    }
+    func protectedKind(x: Float, z: Float,
+                       margin: Float = 0) -> String? {
+        protectedRects.first {
+            $0.rect.contains(x: x, z: z, margin: margin)
+        }?.kind
+    }
+    func setArchitecturePhase(_ phase: ArchitecturePhase) {
+        architecturePhase = phase
+    }
+    func recordArchitectureViolation(_ label: String) {
+        if !architectureViolations.contains(label) {
+            architectureViolations.append(label)
+        }
+    }
+    /// Déclare un bâtiment avant de poser son intérieur. Une
+    /// emprise qui mord une route déjà réservée est une
+    /// violation nommée, jamais un mur silencieux sur la route.
+    func declareBuildingArchitecture(
+        name: String, footprint: MapRect, door: SIMD3<Float>,
+        enterable: Bool = true, floors: Int = 1) {
+        architecturePhase = .shell
+        let spec = BuildingArchitectureSpec(
+            name: name, footprint: footprint, door: door,
+            enterable: enterable, floors: floors)
+        if !buildingSpecs.contains(where: {
+            $0.name == name && $0.footprint == footprint
+        }) {
+            buildingSpecs.append(spec)
+        }
+        for road in roadRects
+        where footprint.intersects(road, margin: -0.2) {
+            let label = "\(name): emprise sur route"
+            if !architectureViolations.contains(label) {
+                architectureViolations.append(label)
+            }
+        }
+        registerProtectedRect(
+            MapRect(minX: door.x - 3.2, maxX: door.x + 3.2,
+                    minZ: door.z - 3.2, maxZ: door.z + 6.5),
+            kind: "porte \(name)")
+    }
+    func declareStairArchitecture(
+        name: String, start: SIMD3<Float>, end: SIMD3<Float>,
+        widthMeters: Float, headroomMeters: Float = 2.1) {
+        architecturePhase = .circulation
+        let spec = StairArchitectureSpec(
+            name: name, start: start, end: end,
+            widthMeters: widthMeters,
+            headroomMeters: headroomMeters)
+        if !stairSpecs.contains(where: { $0.name == name }) {
+            stairSpecs.append(spec)
+        }
+        let run = simd_length(SIMD3(end.x - start.x, 0,
+                                    end.z - start.z))
+        let rise = abs(end.y - start.y)
+        if widthMeters < 0.9 || headroomMeters < 2.0
+            || (rise > 0.05 && run < rise * 1.35) {
+            let label = "\(name): escalier non conforme"
+            if !architectureViolations.contains(label) {
+                architectureViolations.append(label)
+            }
+        }
+    }
+    /// Validation géométrique légère mais réelle : portes et
+    /// paliers d'escalier doivent avoir de l'air à hauteur corps,
+    /// aucun bâtiment entrable sans porte déclarée.
+    @discardableResult
+    func validateArchitecture() -> [String] {
+        var issues = architectureViolations
+        func blocked(_ p: SIMD3<Float>) -> Bool {
+            isSolidAt(p + SIMD3(0, 0.9, 0))
+                && isSolidAt(p + SIMD3(0, 1.6, 0))
+        }
+        for spec in buildingSpecs where spec.enterable {
+            if blocked(spec.door) {
+                issues.append("\(spec.name): porte bouchée")
+            }
+        }
+        for spec in stairSpecs {
+            if blocked(spec.start) || blocked(spec.end) {
+                issues.append("\(spec.name): palier bouché")
+            }
+        }
+        architectureViolations = Array(Set(issues)).sorted()
+        return architectureViolations
+    }
 
     func inSimulationWindow(_ p: SIMD3<Float>) -> Bool {
         guard let r = simulationRect else { return true }
@@ -187,9 +298,18 @@ final class World {
 
     var burningCount: Int { fireTimers.count }
     var maxAllocatedSlot: Int {
+        // Slots creux après compaction/éviction : la capacité
+        // atlas doit couvrir le slot maximal, pas seulement le
+        // nombre de briques résidentes. Scan borné aux allouées.
         var m = -1
-        for s in brickSlots where s > 0 { m = max(m, Int(s) - 1) }
+        for bi in allocatedBrickSet {
+            m = max(m, Int(brickSlots[bi]) - 1)
+        }
         return m
+    }
+    var hasPendingGPUUpload: Bool {
+        dirtyIndex || dirtyRecipes || !dirtyBrickIndices.isEmpty
+            || !dirtyIndexBricks.isEmpty
     }
     var emptyBrickCount: Int {
         World.brickCount - allocatedBrickCount - sentinelBrickCount
@@ -374,15 +494,26 @@ final class World {
             return x + 1.6 > ring.minX && x < ring.maxX
                 && z + 1.6 > ring.minZ && z < ring.maxZ
         }
+        // Restauration prioritaire près du centre de l'anneau :
+        // les bâtiments regardés reviennent avant les bords.
+        let centerX = (ring.minX + ring.maxX) / 2
+        let centerZ = (ring.minZ + ring.maxZ) / 2
+        func brickDistance2(_ bi: Int) -> Float {
+            let c = brickCoords(bi)
+            let dx = Float(c.0) * 1.6 + 0.8 - centerX
+            let dz = Float(c.2) * 1.6 + 0.8 - centerZ
+            return dx * dx + dz * dz
+        }
         var restored = 0
-        for bi in Array(evictedBricks.keys) {
+        for bi in evictedBricks.keys.filter({ inRing($0) })
+            .sorted(by: { brickDistance2($0) < brickDistance2($1) }) {
             if restored >= restoreBudget { break }
-            guard inRing(bi) else { continue }
             if materializeBrick(bi) != nil { restored += 1 }
         }
         var evicted = 0
         if evictBudget > 0 {
-            for bi in Array(allocatedBrickSet) {
+            for bi in allocatedBrickSet
+                .sorted(by: { brickDistance2($0) > brickDistance2($1) }) {
                 if evicted >= evictBudget { break }
                 guard brickStates[bi]
                         == BrickState.allocated.rawValue,
@@ -699,6 +830,12 @@ final class World {
         campaignMarkers = [:]
         campaignLandmarks = []
         simulationRect = nil
+        roadRects = []
+        protectedRects = []
+        buildingSpecs = []
+        stairSpecs = []
+        architectureViolations = []
+        architecturePhase = .site
     }
 
     /// Déchargement complet avant chargement d'une autre map
@@ -2137,6 +2274,60 @@ final class World {
             hashes[bi] = h
         }
         return hashes
+    }
+
+    /// Réparation ciblée : recopie les briques d'une zone depuis
+    /// un monde pristine, sans toucher au reste de la ville.
+    @discardableResult
+    func copyRegion(from other: World, rect: MapRect) -> Int {
+        let bx0 = max(0, Int(rect.minX / 1.6))
+        let bx1 = min(World.brickWidth - 1,
+                      Int(rect.maxX / 1.6))
+        let bz0 = max(0, Int(rect.minZ / 1.6))
+        let bz1 = min(World.brickDepth - 1,
+                      Int(rect.maxZ / 1.6))
+        var copied = 0
+        for by in 0..<World.brickHeight {
+            for bz in bz0...bz1 {
+                for bx in bx0...bx1 {
+                    let bi = brickIndex(bx: bx, by: by, bz: bz)
+                    let sourceState = BrickState(
+                        rawValue: other.brickStates[bi]) ?? .empty
+                    switch sourceState {
+                    case .empty:
+                        if brickStates[bi]
+                            != BrickState.empty.rawValue {
+                            clearBrick(bi); copied += 1
+                        }
+                    case .sentinel:
+                        let rid = Int(other.brickRecipeIDs[bi]) - 1
+                        if rid >= 0 && rid < other.recipes.count {
+                            setSentinelBrick(
+                                bi, recipe: other.recipes[rid])
+                            copied += 1
+                        }
+                    case .allocated, .evicted:
+                        guard let data = other.allocatedBrickData(bi)
+                        else { continue }
+                        if brickStates[bi]
+                            == BrickState.evicted.rawValue {
+                            evictedBricks[bi] = World.encodeBrickRLE(data)
+                            markBrickDirty(bi)
+                            copied += 1
+                        } else if let slot = materializeBrick(bi),
+                                  allocatedData.indices.contains(slot) {
+                            allocatedData[slot] = data
+                            allocatedNonAir[slot] = UInt16(
+                                data.filter { $0 != Mat.air }.count)
+                            markBrickDirty(bi)
+                            copied += 1
+                        }
+                    }
+                }
+            }
+        }
+        markAllDirty()
+        return copied
     }
 
     /// Delta des briques différentes du pristine. Encodage pensé

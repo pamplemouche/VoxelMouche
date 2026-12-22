@@ -146,8 +146,8 @@ check("trimParticles()\n        if isCampaign { raiseAlert" not in gvc,
 rocket = gvc[gvc.index("func updateRockets"):gvc.index("func updatePropaneTanks")]
 check(rocket.index("explode(at:") < rocket.index("raiseAlert(minimum: 2"),
       "alerte après explosion roquette réelle")
-for token in ["policeFootprintFree", "allowed = alertLevel >= 2",
-              "v.exploded || v.health <= 0", "rank >= allowed"]:
+for token in ["policeFootprintFree", "policeVehicleCap",
+              "v.exploded || v.health <= 0", "rank > cap"]:
     check(token in gvc, f"police despawn/spawn libre : {token}")
 # Marqueur bibliothèque devant l'entrée nord, pas près du tableau
 check('marker("bibliotheque", 74, 4.1, 49.4)' in worlds,
@@ -314,7 +314,7 @@ for _ in range(60 * 3):
     d = police_step(d)
 check(d >= 6.8, f"fourgon trop proche recule ({d:.2f} m)")
 check("stopDist" in gvc and "hardMin" in gvc
-      and "marche arrière de repositionnement" in gvc,
+      and "policeLastKnownPos" in gvc,
       "séparation fourgon codée")
 # Boutiques physiques + livraison PC
 for token in ['marker("dealer"', 'marker("armurier"',
@@ -420,6 +420,94 @@ check("Barrage Delorme" in worlds,
       "fourgons statiques Contrat 05 non poursuivants")
 check("temporaryBarrages" in gvc and "suppressNextDeltaSave" in gvc,
       "barrages temporaires + réparation monde verrouillée")
+
+# --- Retours device 2026-12-22 16:22 ---
+# Rendu initial : capacité atlas sur slot max, dirty conservé
+for token in ["maxAllocatedSlot", "pendingAtlasCopy",
+              "hasPendingGPUUpload", "Upload des bâtiments",
+              "allocatedBrickSet"]:
+    check(token in world or token in renderer or token in gvc,
+          f"rendu initial slots creux : {token}")
+check(renderer.count("world.maxAllocatedSlot + 1") >= 2,
+      "capacité atlas >= slot maximal résident (init + upload)")
+check("clearDirty" in renderer and "publishFullIndex" in renderer,
+      "dirty effacé seulement après encodage")
+# Simulation slots creux : 2500 résidentes, slot max 5999
+resident, max_slot = 2500, 5999
+cap_old = ((resident + 511) // 512) * 512
+cap_new = ((max(resident, max_slot + 1) + 511) // 512) * 512
+check(cap_old <= max_slot < cap_new,
+      f"slots creux : ancienne capacité {cap_old} perdait le slot "
+      f"{max_slot}, nouvelle {cap_new} le couvre")
+check("corners.contains" in gvc and "outsideRing" in gvc,
+      "HLOD emprise entière, pas centre seul")
+# Police IA : durées, plafonds, mémoire, recherche, abandon
+for token in ["policeSearchDuration", "policeLastKnownPos",
+              "policeLastContactAge", "updatePolicePerception",
+              "policeSearchTarget", "PoliceAIState",
+              "RECHERCHE", "POURSUITE", "policeRoadSpawn",
+              "preserveAlertOnLoad"]:
+    check(token in gvc or token in types,
+          f"police IA : {token}")
+check("[0, 12, 25, 40, 55, 75]" in gvc,
+      "durées recherche 12/25/40/55/75 s selon étoiles")
+check("[0, 0, 1, 2, 3, 4]" in gvc
+      and "[0, 0, 2, 3, 4, 5]" in gvc,
+      "plafonds fourgons/piétons par étoile bornés")
+police_section = gvc[gvc.index("func updatePoliceUnits"):]
+check("policeLastKnownPos ?? playerPos" in police_section,
+      "police vise dernière position connue, pas GPS permanent")
+check("policeID == nil" in read("VoxelMouche/Vehicles.swift"),
+      "renforts police exclus du delta")
+# Barrages routes seulement, retrait cellules propres
+for token in ["tryPlaceBarrage", "placePoliceBarrageIfNeeded",
+              "restoreBarrage", "clearBarragesTapped",
+              "protectedRects", "roadRects.contains",
+              "Mat.asphalt", "barrageCooldown"]:
+    check(token in gvc, f"barrage route validée : {token}")
+check("previous: UInt8, placed: UInt8" in gvc,
+      "barrage mémorise cellules posées et matériau précédent")
+check("cell.placed" in gvc,
+      "retrait barrage seulement cellules encore intactes")
+# Reset map pause + PC
+for token in ["resetMapTapped", "performMapReset",
+              "repairPropertyTapped", "performPropertyRepair",
+              "safeRespawnPosition", "respawnDealerVehiclesIfMissing",
+              "pauseCampaignStack", "Dégager les barrages",
+              "Réinitialiser la map"]:
+    check(token in gvc, f"reset map : {token}")
+check("onMapAction" in pc and "Réparer la propriété" in pc,
+      "PC Propriétés : barrages/réparation/reset")
+check("cash, propriétés, QG, contrats" in gvc,
+      "confirmation reset nomme les conservés")
+check("copyRegion" in world, "réparation propriété ciblée par zone")
+# Architecture avant intérieur
+estate = read("VoxelMouche/VillaCotiereEstate.swift")
+doors = read("VoxelMouche/Doors.swift")
+for token in ["ArchitecturePhase", "BuildingArchitectureSpec",
+              "StairArchitectureSpec", "validateArchitecture",
+              "declareBuildingArchitecture",
+              "declareStairArchitecture", "recordArchitectureViolation"]:
+    check(token in types or token in world or token in doors,
+          f"architecture : {token}")
+check("architecture d'abord" in worlds
+      and "perimeterWalls(x0 + 1" in worlds,
+      "bâtiments Cap-Saphir coque 2 voxels avant intérieur")
+check("Portail d'un seul côté" in worlds,
+      "clôtures portail un seul côté")
+check("Porte rejetée" in doors,
+      "porte rejetée nommée, jamais silencieuse")
+check(worlds.count("declareStairArchitecture") >= 2
+      and estate.count("declareStairArchitecture") >= 6,
+      "escaliers déclarés énumérés ville + villa")
+check("mezzanine" in estate.lower()
+      and "Sportive exposée" in estate,
+      "mezzanine impossible retirée, sportive exposée statique")
+check("validateArchitecture()" in worlds
+      and "validateArchitecture()" in estate,
+      "validation architecture ville + villa")
+check("architecture %d bâtiment" in gvc,
+      "menu dev compte bâtiments/escaliers/violations")
 
 print()
 if failures:

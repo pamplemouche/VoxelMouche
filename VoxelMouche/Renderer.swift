@@ -97,6 +97,9 @@ final class Renderer {
     private var atlasTexture: MTLTexture
     private let indexTexture: MTLTexture
     private(set) var atlasCapacityBricks = 0
+    /// Copie d'atlas en attente d'encodage réussi : jamais perdue
+    /// si un staging ou l'encodeur blit échoue une frame.
+    private var pendingAtlasCopy: (MTLTexture, Int)? = nil
     private var recipeCapacity = 0
     private var recipeBuffer: MTLBuffer
 
@@ -179,7 +182,8 @@ final class Renderer {
         // Atlas de briques 16^3 : tuiles 32 x 16 par couche,
         // capacité par paliers selon les briques allouées.
         let initialCapacity = Renderer.atlasCapacity(
-            forAllocated: world.allocatedBrickCount)
+            forAllocated: max(world.allocatedBrickCount,
+                              world.maxAllocatedSlot + 1))
         guard let atlasTexture = Renderer.makeAtlasTexture(
                 device: device, capacityBricks: initialCapacity)
         else { return nil }
@@ -284,6 +288,7 @@ final class Renderer {
         for _ in 0..<Renderer.framesInFlight {
             inFlightSemaphore.wait()
         }
+        pendingAtlasCopy = nil
         let minCapacity = Renderer.atlasCapacity(forAllocated: 0)
         if let texture = Renderer.makeAtlasTexture(
                 device: device, capacityBricks: minCapacity) {
@@ -554,42 +559,112 @@ final class Renderer {
     }
 
     /// Upload des briques sales (4 Kio chacune), de l'index si
-    /// nécessaire et des recettes. Recrée l'atlas par palier si le
-    /// nombre de briques allouées dépasse la capacité courante.
+    /// nécessaire et des recettes. Invariant central : la
+    /// capacité atlas couvre le slot maximal résident, même si
+    /// compaction/éviction ont rendu les slots creux. Aucun
+    /// dirty n'est effacé sans encodage réussi.
     private func encodeDirtyUpload(in commandBuffer: MTLCommandBuffer) {
-        // Atlas : croissance par copie GPU de l'ancien atlas, pas
-        // ré-upload complet CPU. Rétrécissement seulement si tous
-        // les slots vivants tiennent dans la nouvelle capacité.
-        var pendingAtlasCopy: (MTLTexture, Int)? = nil
-        let neededCapacity = Renderer.atlasCapacity(
-            forAllocated: world.allocatedBrickCount)
-        if neededCapacity > atlasCapacityBricks
-            || (neededCapacity < atlasCapacityBricks
-                && world.maxAllocatedSlot < neededCapacity) {
-            if let texture = Renderer.makeAtlasTexture(
-                    device: device, capacityBricks: neededCapacity) {
-                pendingAtlasCopy = (atlasTexture,
-                                    min(atlasCapacityBricks,
-                                        neededCapacity))
-                atlasTexture = texture
-                atlasCapacityBricks = neededCapacity
-            }
-        }
+        // Recettes d'abord : si le buffer ne peut pas grandir,
+        // on ne touche ni atlas ni dirty, retry frame suivante.
         if world.recipes.count > recipeCapacity {
             let capacity = max(world.recipes.count, recipeCapacity * 2)
-            if let buffer = device.makeBuffer(
+            guard let buffer = device.makeBuffer(
                     length: capacity
                         * MemoryLayout<VMRecipeGPU>.stride,
-                    options: .storageModeShared) {
-                recipeBuffer = buffer
-                recipeCapacity = capacity
-            }
+                    options: .storageModeShared) else { return }
+            recipeBuffer = buffer
+            recipeCapacity = capacity
+            world.markAllDirty()
         }
-        // Buffer recettes impossible à grandir : ne pas rendre
-        // avec un index pointant hors buffer, réessayer la frame
-        // suivante (dirty conservé).
-        if world.recipes.count > recipeCapacity { return }
+        // Atlas : croissance par copie GPU. Capacité fondée sur
+        // maxAllocatedSlot + 1, pas sur le seul compteur : après
+        // éviction, 2 500 briques peuvent vivre aux slots
+        // 0...5999 et un atlas de 2 560 rendait les bâtiments
+        // invisibles jusqu'au premier dégât.
+        let neededCapacity = Renderer.atlasCapacity(
+            forAllocated: max(world.allocatedBrickCount,
+                              world.maxAllocatedSlot + 1))
+        if neededCapacity > atlasCapacityBricks
+            || (neededCapacity < atlasCapacityBricks
+                && world.maxAllocatedSlot < neededCapacity
+                && pendingAtlasCopy == nil) {
+            guard let texture = Renderer.makeAtlasTexture(
+                    device: device, capacityBricks: neededCapacity)
+            else { return }
+            pendingAtlasCopy = (atlasTexture,
+                                min(atlasCapacityBricks,
+                                    neededCapacity))
+            atlasTexture = texture
+            atlasCapacityBricks = neededCapacity
+            // Nouvel atlas : tout ce qui n'est pas copié doit
+            // être ré-uploadé, index complet republié à la fin.
+            world.markAllDirty()
+        }
         let recipesDone = world.dirtyRecipes
+        let fullIndex = world.dirtyIndex
+        // Budget frame borné même au chargement : 1 024 briques
+        // (4 Mio staging) par frame, allouées prioritaires. Le
+        // pipeline de chargement attend la fin de l'upload.
+        let brickBudget = fullIndex ? 1024 : 384
+        let dirtySorted = world.dirtyBrickIndices.sorted {
+            let a = world.allocatedSlot($0) != nil
+            let b = world.allocatedSlot($1) != nil
+            if a != b { return a && !b }
+            return $0 < $1
+        }
+        let dirtyBricks = Array(dirtySorted.prefix(brickBudget))
+        let budgeted = Set(dirtyBricks)
+        let remainingAllocatedDirty = dirtySorted.dropFirst(
+            dirtyBricks.count).contains {
+                world.allocatedSlot($0) != nil
+            }
+        // Index complet seulement quand toutes les briques
+        // allouées sales sont dans l'atlas ; avant cela, index
+        // partiel des seules briques budgétées/non allouées.
+        let publishFullIndex = fullIndex && !remainingAllocatedDirty
+        let dirtyIndexBricks = publishFullIndex
+            ? world.dirtyIndexBricks
+            : world.dirtyIndexBricks.filter {
+                budgeted.contains($0) || world.allocatedSlot($0) == nil
+            }
+        if dirtyBricks.isEmpty && !fullIndex && dirtyIndexBricks.isEmpty
+            && !recipesDone && pendingAtlasCopy == nil {
+            return
+        }
+        // Stagings alloués avant tout encodage : un échec
+        // conserve dirty + copie atlas pour la frame suivante.
+        var indexStaging: MTLBuffer? = nil
+        var indexCodes: [UInt16] = []
+        if publishFullIndex || dirtyIndexBricks.count > 8192 {
+            indexCodes = [UInt16](repeating: 0, count: World.brickCount)
+            for bi in 0..<World.brickCount {
+                indexCodes[bi] = world.gpuIndexCode(bi)
+            }
+            guard let staging = device.makeBuffer(
+                    length: indexCodes.count * 2,
+                    options: .storageModeShared) else { return }
+            indexStaging = staging
+        } else if !dirtyIndexBricks.isEmpty {
+            guard let staging = device.makeBuffer(
+                    length: dirtyIndexBricks.count * 2,
+                    options: .storageModeShared) else { return }
+            indexStaging = staging
+        }
+        let allocatedDirty = dirtyBricks.filter {
+            world.allocatedSlot($0) != nil
+                && world.allocatedBrickData($0) != nil
+        }
+        var atlasStaging: MTLBuffer? = nil
+        if !allocatedDirty.isEmpty {
+            guard let staging = device.makeBuffer(
+                    length: allocatedDirty.count
+                        * World.brickVoxelCount,
+                    options: .storageModeShared) else { return }
+            atlasStaging = staging
+        }
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            return
+        }
         if recipesDone {
             let pointer = recipeBuffer.contents()
                 .bindMemory(to: VMRecipeGPU.self,
@@ -622,27 +697,6 @@ final class Renderer {
                 }
             }
         }
-        let fullIndex = world.dirtyIndex
-        // Upload briques budgété hors chargement complet : une
-        // destruction massive ne bloque plus une frame entière.
-        let brickBudget = fullIndex ? Int.max : 384
-        let dirtyBricks = Array(world.dirtyBrickIndices.prefix(brickBudget))
-        // Index publié seulement avec sa brique atlas : jamais un
-        // code pointant vers un slot pas encore uploadé. Les
-        // entrées non allouées (vide/sentinelle) partent de suite.
-        let budgeted = Set(dirtyBricks)
-        let dirtyIndexBricks = fullIndex ? world.dirtyIndexBricks
-            : world.dirtyIndexBricks.filter {
-                budgeted.contains($0) || world.allocatedSlot($0) == nil
-            }
-        if dirtyBricks.isEmpty && !fullIndex && dirtyIndexBricks.isEmpty
-            && !recipesDone && pendingAtlasCopy == nil {
-            return
-        }
-        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
-            return
-        }
-        var stagings: [MTLBuffer] = []
         if let (oldAtlas, copyBricks) = pendingAtlasCopy {
             let layers = copyBricks
                 / (World.atlasTilesX * World.atlasTilesZ)
@@ -659,21 +713,14 @@ final class Renderer {
                           destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
             }
         }
-        if fullIndex || dirtyIndexBricks.count > 8192 {
-            var codes = [UInt16](repeating: 0, count: World.brickCount)
-            for bi in 0..<World.brickCount {
-                codes[bi] = world.gpuIndexCode(bi)
-            }
-            if let staging = device.makeBuffer(
-                    length: codes.count * 2,
-                    options: .storageModeShared) {
-                codes.withUnsafeBytes { raw in
+        if let staging = indexStaging {
+            if !indexCodes.isEmpty {
+                indexCodes.withUnsafeBytes { raw in
                     if let base = raw.baseAddress {
                         staging.contents().copyMemory(
-                            from: base, byteCount: codes.count * 2)
+                            from: base, byteCount: indexCodes.count * 2)
                     }
                 }
-                stagings.append(staging)
                 blit.copy(from: staging, sourceOffset: 0,
                           sourceBytesPerRow: World.brickWidth * 2,
                           sourceBytesPerImage: World.brickWidth
@@ -684,20 +731,13 @@ final class Renderer {
                           to: indexTexture, destinationSlice: 0,
                           destinationLevel: 0,
                           destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
-            }
-        } else if !dirtyIndexBricks.isEmpty {
-            // Index partiel : 2 octets par brique modifiée, fini
-            // les 192 Kio à chaque voxel cassé.
-            let list = Array(dirtyIndexBricks)
-            if let staging = device.makeBuffer(
-                    length: list.count * 2,
-                    options: .storageModeShared) {
+            } else {
+                let list = Array(dirtyIndexBricks)
                 let ptr = staging.contents()
                     .bindMemory(to: UInt16.self, capacity: list.count)
                 for (i, bi) in list.enumerated() {
                     ptr[i] = world.gpuIndexCode(bi)
                 }
-                stagings.append(staging)
                 for (i, bi) in list.enumerated() {
                     let c = world.brickCoords(bi)
                     blit.copy(from: staging, sourceOffset: i * 2,
@@ -712,13 +752,7 @@ final class Renderer {
                 }
             }
         }
-        let allocatedDirty = dirtyBricks.filter {
-            world.allocatedSlot($0) != nil
-        }
-        if !allocatedDirty.isEmpty,
-           let staging = device.makeBuffer(
-               length: allocatedDirty.count * World.brickVoxelCount,
-               options: .storageModeShared) {
+        if let staging = atlasStaging {
             var offset = 0
             for bi in allocatedDirty {
                 guard let slot = world.allocatedSlot(bi),
@@ -751,13 +785,14 @@ final class Renderer {
                               z: layer * World.brickSize))
                 offset += World.brickVoxelCount
             }
-            stagings.append(staging)
         }
         blit.endEncoding()
-        _ = stagings
+        pendingAtlasCopy = nil
+        _ = indexStaging
+        _ = atlasStaging
         world.clearDirty(bricks: Set(dirtyBricks),
                          indexBricks: dirtyIndexBricks,
-                         fullIndex: fullIndex,
+                         fullIndex: publishFullIndex,
                          recipesDone: recipesDone)
     }
 
