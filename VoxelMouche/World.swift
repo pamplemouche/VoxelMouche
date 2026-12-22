@@ -124,7 +124,7 @@ final class World {
     /// Index des briques allouées : éviction, compaction et
     /// markAllDirty ne scannent jamais les 1,5 M entrées.
     private(set) var allocatedBrickSet: Set<Int> = []
-    private(set) var evictedBrickCount: Int { evictedBricks.count }
+    var evictedBrickCount: Int { evictedBricks.count }
     var evictedSnapshotBytes: Int {
         evictedBricks.values.reduce(0) { $0 + $1.count }
     }

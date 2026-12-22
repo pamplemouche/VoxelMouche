@@ -813,11 +813,13 @@ extension World {
         setSurfaceRect(3300, 4300, 2300, 2800, Mat.terracotta)
         setSurfaceRect(4600, 5700, 2300, 2800, Mat.yellow)
         setSurfaceRect(600, 1600, 2400, 2900, Mat.dirt)
-        for (lx, lz, lh) in [(403, 77, 12), (524, 180, 13),
+        let distantLandmarks: [(Float, Float, Float)] = [
+                             (403, 77, 12), (524, 180, 13),
                              (404, 336, 9), (540, 409, 13),
                              (209, 123, 8), (171, 20, 8),
                              (470, 90, 15), (300, 420, 10),
-                             (90, 350, 11), (570, 320, 12)] {
+                             (90, 350, 11), (570, 320, 12)]
+        for (lx, lz, lh) in distantLandmarks {
             landmark(lx, lz, 20, lh, 16, SIMD4(0.52, 0.50, 0.48, 1))
         }
         cameras.append(contentsOf: [
