@@ -1716,6 +1716,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let fg = selected ? PlanPalette.ink : PlanPalette.paper
             let accent = selected ? PlanPalette.paper : PlanPalette.orange
             let steel = selected ? PlanPalette.darkSteel : PlanPalette.steel
+            let ink = PlanPalette.ink
+            let darkSteel = selected ? PlanPalette.steel : PlanPalette.darkSteel
 
             func line(_ points: [(CGFloat, CGFloat)], _ color: UIColor,
                       width: CGFloat = 3.2) {
