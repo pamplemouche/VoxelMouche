@@ -196,7 +196,7 @@ extension World {
             LootItem(pos: SIMD3(60.0, 4.3, 90.0), name: "Coupe du kiosque", value: 400),
             LootItem(pos: SIMD3(74.0, 3.6, 76.0), name: "Perles de la piscine", value: 450),
             LootItem(pos: SIMD3(56.0, 4.3, 11.0), name: "Casque du circuit", value: 500),
-            LootItem(pos: SIMD3(90.0, 1.4, 58.0), name: "Lingot de la chambre forte", value: 2000),
+            LootItem(pos: SIMD3(88.9, 1.4, 59.4), name: "Lingot de la chambre forte", value: 2000),
             LootItem(pos: SIMD3(66.0, 8.0, 58.0), name: "Tableau de la galerie", value: 1400),
         ]
         cameras = [

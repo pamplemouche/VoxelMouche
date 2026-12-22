@@ -3429,12 +3429,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 let pos = rockets[i].pos
                 rockets.remove(at: i)
                 explode(at: pos, radiusVoxels: 15, power: 6)
+                if isCampaign {
+                    raiseAlert(minimum: 2, reason: "Explosion")
+                }
             } else {
                 i += 1
             }
         }
         trimParticles()
-        if isCampaign { raiseAlert(minimum: 2, reason: "Explosion") }
     }
 
     /// Bonbonnes de propane du débarras : si le voxel central rouge
@@ -4092,16 +4094,33 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         var boxes: [BoxInstance] = []
         var cones: [ConeMesh] = []
 
-        // Butin scintillant
+        // Butin scintillant. Les objets d'objectif nommés sont
+        // cyan avec un faisceau vertical, distincts du butin orange.
+        let objectiveLoot: Set<String> = [
+            "Disque dur chiffré", "Preuve de cargaison",
+            "Indice Zénith BTP", "Clé des docks",
+            "Serveur comptable", "Réserve de preuves",
+        ]
         for (i, item) in world.loot.enumerated() where !item.taken {
             let bobY = sin(elapsed * 2.2 + Float(i) * 1.3) * 0.07
+            let isObjective = objectiveLoot.contains(item.name)
             boxes.append(BoxInstance(
                 center: item.pos + SIMD3(0, bobY, 0),
-                size: SIMD3(0.44, 0.30, 0.44),
+                size: isObjective ? SIMD3(0.52, 0.36, 0.52)
+                                  : SIMD3(0.44, 0.30, 0.44),
                 yaw: elapsed * 1.3 + Float(i),
                 pitch: 0,
-                color: SIMD4(1, 0.353, 0, 1),
-                emissive: 0.55))
+                color: isObjective ? SIMD4(0, 0.85, 1, 1)
+                                   : SIMD4(1, 0.353, 0, 1),
+                emissive: isObjective ? 0.95 : 0.55))
+            if isObjective {
+                boxes.append(BoxInstance(
+                    center: item.pos + SIMD3(0, 0.85, 0),
+                    size: SIMD3(0.07, 1.7, 0.07),
+                    yaw: 0, pitch: 0,
+                    color: SIMD4(0, 0.85, 1, 1),
+                    emissive: 0.8))
+            }
         }
 
         // Caméras + cônes
@@ -7515,11 +7534,11 @@ extension GameViewController {
                     radius: 10, count: 3),
                 CampaignObjective(id: "c03-bibliotheque",
                     title: "Trouver le passage de la bibliothèque",
-                    kind: .interact, target: SIMD3(66, 4.8, 46),
-                    radius: 4),
+                    kind: .interact, target: SIMD3(74, 4.1, 49.4),
+                    radius: 2.5),
                 CampaignObjective(id: "c03-disque",
                     title: "Prendre le disque dur chiffré",
-                    kind: .collect, target: SIMD3(92.5, 1.4, 58),
+                    kind: .collect, target: SIMD3(88.8, 1.4, 58),
                     radius: 3, lootName: "Disque dur chiffré"),
                 CampaignObjective(id: "c03-fuite",
                     title: "Fuir par le bateau ou le portail",
@@ -7537,7 +7556,7 @@ extension GameViewController {
                     radius: 6, voxel: (837, 40, 547)),
                 CampaignObjective(id: "c04-preuve",
                     title: "Récupérer la preuve de cargaison",
-                    kind: .collect, target: SIMD3(83.7, 4.6, 54.7),
+                    kind: .collect, target: SIMD3(83.7, 4.4, 56.4),
                     radius: 3, lootName: "Preuve de cargaison"),
                 CampaignObjective(id: "c04-fuite",
                     title: "Fuir par la corniche",
@@ -7907,13 +7926,29 @@ extension GameViewController {
             $0.name.hasPrefix("Police") || $0.name.hasPrefix("Fourgon Delorme")
         }.count
         guard policeCount < alertLevel else { return }
-        let angle = Float.random(in: 0...(2 * Float.pi))
-        let px = clampf(playerPos.x + cos(angle) * 34, 8, 152)
-        let pz = clampf(playerPos.z + sin(angle) * 34, 8, 120)
+        // Emplacement libre obligatoire : jamais dans un bâtiment,
+        // un mur ou l'eau. Plusieurs angles/distances essayés.
+        var spawnPos: SIMD3<Float>? = nil
+        var spawnAlongX = false
+        for attempt in 0..<24 {
+            let angle = Float.random(in: 0...(2 * Float.pi))
+            let dist: Float = attempt < 12 ? 34 : 24
+            let px = clampf(playerPos.x + cos(angle) * dist, 8, 152)
+            let pz = clampf(playerPos.z + sin(angle) * dist, 8, 120)
+            let alongX = abs(cos(angle)) > 0.7
+            if policeFootprintFree(x: px, z: pz, alongX: alongX) {
+                spawnPos = SIMD3(px, World.groundMeters, pz)
+                spawnAlongX = alongX
+                break
+            }
+        }
+        guard let pos = spawnPos else { return }
+        let px = pos.x
+        let pz = pos.z
         let before = world.vehicles.count
         world.registerVehicle(
             cx: Int(px * 10), cz: Int(pz * 10),
-            baseY: World.groundY + 1, alongX: abs(cos(angle)) > 0.7,
+            baseY: World.groundY + 1, alongX: spawnAlongX,
             length: 53, width: 21,
             color: alertLevel >= 4 ? Mat.black : Mat.blue,
             van: true,
@@ -7931,24 +7966,117 @@ extension GameViewController {
         }
     }
 
+    /// Empreinte fourgon 5,3 × 2,1 m libre de solide et d'eau.
+    func policeFootprintFree(x: Float, z: Float, alongX: Bool) -> Bool {
+        let halfL: Float = 2.65
+        let halfW: Float = 1.05
+        for a in stride(from: -halfL, through: halfL, by: 0.65) {
+            for b in stride(from: -halfW, through: halfW, by: 0.65) {
+                let px = alongX ? x + a : x + b
+                let pz = alongX ? z + b : z + a
+                for dy: Float in [0.5, 1.5] {
+                    let m = world.materialAt(SIMD3(
+                        px, World.groundMeters + dy, pz))
+                    if m == Mat.water || Mat.isSolid(m) { return false }
+                }
+                if world.materialAt(SIMD3(
+                    px, World.groundMeters - 0.05, pz)) == Mat.water {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    func isPoliceUnit(_ v: VehicleState) -> Bool {
+        v.name.hasPrefix("Police")
+            || v.name.hasPrefix("Fourgon Delorme")
+    }
+
     func updatePoliceUnits(dt: Float) {
+        // Despawn propre : alerte retombée sous 2★, unités en
+        // trop au-dessus du plafond, véhicules détruits/inutilisables.
+        let allowed = alertLevel >= 2 ? alertLevel : 0
+        var policeIdx = world.vehicles.indices.filter {
+            isPoliceUnit(world.vehicles[$0]) && drivingIndex != $0
+        }
+        // Garder les plus proches, retirer le reste.
+        policeIdx.sort {
+            simd_length(world.vehicles[$0].pos - playerPos)
+                < simd_length(world.vehicles[$1].pos - playerPos)
+        }
+        var remove = Set<Int>()
+        for (rank, idx) in policeIdx.enumerated() {
+            let v = world.vehicles[idx]
+            if rank >= allowed || v.exploded || v.health <= 0 {
+                remove.insert(idx)
+            }
+        }
+        if !remove.isEmpty {
+            if let d = drivingIndex {
+                drivingIndex = d - remove.filter { $0 < d }.count
+            }
+            world.vehicles = world.vehicles.enumerated()
+                .filter { !remove.contains($0.offset) }
+                .map { $0.element }
+        }
+        guard alertLevel >= 2 else { return }
         for i in world.vehicles.indices
-        where world.vehicles[i].name.hasPrefix("Police")
-            || world.vehicles[i].name.hasPrefix("Fourgon Delorme") {
+        where isPoliceUnit(world.vehicles[i]) {
             if drivingIndex == i { continue }
             var v = world.vehicles[i]
+            if v.exploded || v.health <= 0 { continue }
             let toPlayer = playerPos - v.pos
             let dist = simd_length(SIMD3(toPlayer.x, 0, toPlayer.z))
-            if dist > 7 && alertLevel > 0 {
-                let dir = SIMD3(toPlayer.x, 0, toPlayer.z) / max(0.1, dist)
-                let speed: Float = alertLevel >= 4 ? 13 : 16
-                v.pos += dir * speed * dt
-                v.pos.y = World.groundMeters
-                v.yaw = atan2(dir.x, -dir.z)
-                v.speed = speed
-                v.cachedBoxes = nil
+            guard dist > 7 else {
+                v.speed = 0
                 world.vehicles[i] = v
+                continue
             }
+            let dir = SIMD3(toPlayer.x, 0, toPlayer.z) / max(0.1, dist)
+            let speed: Float = alertLevel >= 4 ? 13 : 16
+            // Poursuite en sous-pas avec collision : jamais à
+            // travers un mur, glissement le long de l'obstacle.
+            var remaining = speed * dt
+            var moved: Float = 0
+            while remaining > 0.001 {
+                let step = min(0.25, remaining)
+                let candidates = [
+                    dir * step,
+                    SIMD3(dir.x, 0, 0) * step,
+                    SIMD3(0, 0, dir.z) * step
+                ]
+                var advanced = false
+                for delta in candidates where simd_length(delta) > 0.001 {
+                    let next = v.pos + delta
+                    let front = next + dir * 2.9
+                    let side = SIMD3(dir.z, 0, -dir.x)
+                    var blocked = false
+                    for lat: Float in [-0.8, 0, 0.8] {
+                        for dy: Float in [0.6, 1.6] {
+                            let probe = front + side * lat
+                                + SIMD3(0, dy, 0)
+                            let m = world.materialAt(probe)
+                            if m == Mat.water || Mat.isSolid(m) {
+                                blocked = true
+                            }
+                        }
+                    }
+                    if !blocked {
+                        v.pos = next
+                        moved += step
+                        advanced = true
+                        break
+                    }
+                }
+                if !advanced { break }
+                remaining -= step
+            }
+            v.pos.y = World.groundMeters
+            v.yaw = atan2(dir.x, -dir.z)
+            v.speed = dt > 0 ? moved / dt : 0
+            v.cachedBoxes = nil
+            world.vehicles[i] = v
         }
     }
 

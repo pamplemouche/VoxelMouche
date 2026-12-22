@@ -385,9 +385,10 @@ extension World {
         crate(820, g + 1, 540, 14)
         crate(840, g + 1, 540, 14)
         crate(830, g + 15, 540, 14)
-        loot.append(LootItem(pos: SIMD3(83.7, 4.6, 54.7),
+        // Devant les caisses, pas encastrée dans la pile.
+        loot.append(LootItem(pos: SIMD3(83.7, 4.4, 56.4),
                              name: "Preuve de cargaison", value: 800))
-        marker("cargaison", 83.7, 4.6, 54.7)
+        marker("cargaison", 83.7, 4.4, 56.4)
         propaneTanks = [SIMD3(82, 4.2, 58), SIMD3(85, 4.2, 58),
                         SIMD3(83.5, 4.2, 60)]
         for (px, pz) in [(814, 574), (844, 574), (829, 594)] {
@@ -413,10 +414,12 @@ extension World {
     /// chambre forte (sous-sol, près du lingot) + marqueurs campagne.
     func buildContract03Villa() {
         buildVilla(variant: 2)
-        loot.append(LootItem(pos: SIMD3(92.5, 1.4, 58),
+        // Devant la face ouest du bloc métallique de la chambre
+        // forte (x 90–94,1), visible et ramassable, pas dedans.
+        loot.append(LootItem(pos: SIMD3(88.8, 1.4, 58),
                              name: "Disque dur chiffré", value: 0))
-        marker("disque", 92.5, 1.4, 58)
-        marker("bibliotheque", 66, 4.8, 46)
+        marker("disque", 88.8, 1.4, 58)
+        marker("bibliotheque", 74, 4.1, 49.4)
         secretLoot(5, 70, 1.4, 58)
         _ = compactAllocatedBricks()
         markAllDirty()
@@ -450,7 +453,9 @@ extension World {
         marker("peniche", 28, 3.3, 104)
         marker("milo", 18, 3.3, 92)
         fill(164, 196, g + 1, g + 18, 904, 924, Mat.metal)
-        loot.append(LootItem(pos: SIMD3(18, 4.4, 92),
+        // À l'ouest du bloc métallique (x 16,4–19,6, z 90,4–92,4),
+        // pas encastrée dedans.
+        loot.append(LootItem(pos: SIMD3(15.6, 4.4, 91.4),
                              name: "Clé des docks", value: 400))
         // Dépôt carburant.
         for (fx, fz) in [(420, 960), (470, 960), (445, 1000)] {
