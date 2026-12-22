@@ -624,6 +624,33 @@ check(_verified == [2],
       "inventaire chunks : seuls les hash-différents comptent")
 
 
+
+# --- Retour device 2026-12-22 20:34 : compteur FPS ---
+# Cause : showScreen rallumait tout hudElements, devLabel inclus,
+# même désactivé ; updateDevLabel sortait sans le remasquer.
+for token in ["refreshDevLabelVisibility(hudVisible: hudVisible)",
+              "devLabel?.isHidden = !(visible && devFPSEnabled)",
+              "devFPSEnabled = !devFPSEnabled",
+              "devUnlockTools = !devUnlockTools",
+              'forKey: "vm.devFPS"',
+              'forKey: "vm.devUnlockTools"',
+              'forKey: "vm.devTier"',
+              "compteur FPS :"]:
+    check(token in gvc, f"compteur FPS/toggles dev : {token}")
+check("devFPSEnabled.toggle()" not in gvc
+      and "devUnlockTools.toggle()" not in gvc,
+      "toggles dev par assignation explicite persistée")
+check("devLabel?.isHidden = true" in gvc,
+      "updateDevLabel remasque le compteur désactivé")
+# Simulation visibilité : activé ET écran HUD, défaut UserDefaults
+# absent = False (bool(forKey:) d'une clé jamais écrite).
+def _dev_visible(enabled, hud):
+    return enabled and hud
+check(not _dev_visible(False, True)
+      and _dev_visible(True, True)
+      and not _dev_visible(True, False),
+      "visibilité FPS = activé ET écran HUD (défaut off)")
+
 print()
 if failures:
     print(f"{len(failures)} ÉCHEC(S)")

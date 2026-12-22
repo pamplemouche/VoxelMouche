@@ -322,6 +322,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "vm.devTier") }
     }
     private var devLabel: UILabel!
+    private var devMenuButton: UIButton?
     private var devWorstFrame: Float = 0
     private var lastBrickCapRefusals = 0
     private var devFrameWindow: [Float] = []
@@ -966,8 +967,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         row.addArrangedSubview(sandbox)
         row.addArrangedSubview(help)
         stack.addArrangedSubview(row)
-        let dev = makeButton("05 / Dev — compteur FPS", size: 13, align: .left)
+        let dev = makeButton(
+            "05 / Dev — compteur FPS : \(devFPSEnabled ? "oui" : "non")",
+            size: 13, align: .left)
         dev.addTarget(self, action: #selector(devToggleFPS), for: .touchUpInside)
+        devMenuButton = dev
         stack.addArrangedSubview(dev)
         stack.addArrangedSubview(makeRule())
         stack.addArrangedSubview(makeLabel(
@@ -2004,6 +2008,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         let hudVisible = (s == .playing || s == .paused
             || s == .editor || s == .pc || s == .shop)
         hudElements.forEach { $0.isHidden = !hudVisible }
+        // Le rallumage global ci-dessus ne doit jamais rallumer le
+        // compteur FPS désactivé (bug device : impossible à masquer
+        // après reprise, car showScreen(.playing) le réaffichait).
+        refreshDevLabelVisibility(hudVisible: hudVisible)
         toastLabel.isHidden = false   // alpha 0 au repos, visible partout
         if hudVisible {
             // Étiquettes conditionnelles : ne pas les rallumer à vide
@@ -2060,7 +2068,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private func toast(_ text: String) {
         toastLabel.isHidden = false
         view.bringSubviewToFront(toastLabel)
-        if let devLabel = devLabel, devFPSEnabled {
+        if let devLabel = devLabel, devFPSEnabled,
+           !devLabel.isHidden {
             view.bringSubviewToFront(devLabel)
         }
         toastLabel.layer.removeAllAnimations()
@@ -2166,7 +2175,19 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     // MARK: - Menu dev
 
+    /// Source unique de visibilité du compteur : activé ET écran
+    /// HUD. Appelée par showScreen, le toggle et la mise à jour.
+    private func refreshDevLabelVisibility(hudVisible: Bool? = nil) {
+        let visible = hudVisible ?? (screen == .playing
+            || screen == .paused || screen == .editor
+            || screen == .pc || screen == .shop)
+        devLabel?.isHidden = !(visible && devFPSEnabled)
+    }
+
     private func refreshDevButtons() {
+        devMenuButton?.setTitle(planText(
+            "05 / Dev — compteur FPS : \(devFPSEnabled ? "oui" : "non")"),
+            for: .normal)
         guard devButtons.count == 5 else { return }
         let tierName = devForcedTier < 0 ? "auto" : "\(devForcedTier)"
         let titles = ["FPS \(devFPSEnabled ? "oui" : "non")",
@@ -2180,8 +2201,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func devToggleFPS() {
-        devFPSEnabled.toggle()
-        devLabel?.isHidden = !devFPSEnabled
+        // Assignation explicite (pas toggle() sur propriété
+        // calculée UserDefaults) : état immédiat + persistance.
+        devFPSEnabled = !devFPSEnabled
+        refreshDevLabelVisibility()
         refreshDevButtons()
         toast(devFPSEnabled ? "Compteur FPS activé" : "Compteur FPS masqué")
     }
@@ -2195,7 +2218,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func devToggleTools() {
-        devUnlockTools.toggle()
+        devUnlockTools = !devUnlockTools
         rebuildHotbar()
         refreshDevButtons()
         toast(devUnlockTools ? "Outils débloqués (dev)"
@@ -2216,8 +2239,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             lastBrickCapRefusals = world.brickCapRefusals
             toast("Limite de briques : destruction prioritaire")
         }
-        guard devFPSEnabled, let devLabel = devLabel else { return }
-        devLabel.isHidden = false
+        guard devFPSEnabled, let devLabel = devLabel else {
+            devLabel?.isHidden = true
+            return
+        }
+        refreshDevLabelVisibility()
         let fps = dt > 0 ? 1 / dt : 0
         let fpsAvg = frameTimeEMA > 0 ? 1 / frameTimeEMA : 0
         let stats = renderer?.devStats
