@@ -1075,6 +1075,12 @@ check(_doors.count('visite",') == 7
       and "propertyDoorDefinitions" in _doors
       and "buildPropertyDoors()" in worlds,
       "7 portes propriétés visitables avant achat, battants posés")
+# villaCotiereDoorDefinitions est une fonction globale
+# (VillaCotiereEstate.swift), pas un membre de World :
+# l'appel qualifié World. a cassé la compilation (run #39).
+check("World.villaCotiereDoorDefinitions" not in _doors
+      and "villaCotiereDoorDefinitions().map" in _doors,
+      "définitions portes domaine : appel global non qualifié")
 check("!campaign.state.ownsProperty(property.id)" in gvc
       and "Visiter librement" in gvc
       and "confirmBuyProperty" in gvc

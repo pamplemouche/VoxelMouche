@@ -146,7 +146,7 @@ extension World {
     /// construction est actif (villa relocalisée en open world
     /// littéral) ; offset 0 en contrat/sandbox, inchangées.
     func estateDoorDefinitions() -> [Door] {
-        World.villaCotiereDoorDefinitions().map { door in
+        villaCotiereDoorDefinitions().map { door in
             var d = door
             let ox = buildOffsetX != 0 || buildOffsetZ != 0
                 ? buildOffsetX : Int(estateOffsetMeters.x * 10)
