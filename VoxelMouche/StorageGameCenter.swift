@@ -141,6 +141,107 @@ enum UserStorage {
             to: saves.appendingPathComponent(
                 "sandbox-\(slot).bin"))
     }
+    /// Suppression complète d'un emplacement sandbox :
+    /// canonique, archives et ancien fichier racine.
+    static func removeSandbox(slot: Int) {
+        let fm = FileManager.default
+        for url in [saves.appendingPathComponent(
+                        "sandbox-\(slot).bin"),
+                    documents.appendingPathComponent(
+                        "voxelmouche-sandbox-\(slot).bin")] {
+            try? fm.removeItem(at: url)
+            try? fm.removeItem(
+                at: url.appendingPathExtension("migrated"))
+            try? fm.removeItem(
+                at: url.appendingPathExtension("pre-literal"))
+        }
+    }
+    /// Fichiers de persistance de la map officielle présents
+    /// sur cet appareil (deltas, chunks, sandbox), canoniques
+    /// et legacy. Campagne/cash/propriétés n'y vivent pas.
+    static func officialMapFileURLs() -> [URL] {
+        ensureDirectories()
+        let fm = FileManager.default
+        var out: [URL] = []
+        if let names = try? fm.contentsOfDirectory(
+            atPath: saves.path) {
+            for name in names
+            where name.hasPrefix("delta-")
+                || name.hasPrefix("chunk-")
+                || name.hasPrefix("sandbox-") {
+                out.append(saves.appendingPathComponent(name))
+            }
+        }
+        if let names = try? fm.contentsOfDirectory(
+            atPath: documents.path) {
+            for name in names
+            where (name.hasPrefix("voxelmouche-")
+                   && name.contains("-delta.bin"))
+                || name.hasPrefix("voxelmouche-sandbox-") {
+                out.append(documents.appendingPathComponent(name))
+            }
+        }
+        return out
+    }
+    /// Efface la persistance de la map officielle sur cet
+    /// appareil seulement (mode dev map vide). Ne touche ni
+    /// campagne.json (progression, cash, propriétés), ni les
+    /// maps du créateur, ni le brouillon d'agencement.
+    static func removeOfficialMapPersistence() {
+        let fm = FileManager.default
+        for url in officialMapFileURLs() {
+            try? fm.removeItem(at: url)
+        }
+        for slot in 1...3 { removeSandbox(slot: slot) }
+        clearCache()
+    }
+
+    // MARK: État dev map vide (local à cet appareil)
+    //
+    // Sélectionner l'option dev efface la map officielle sur
+    // cet appareil après sauvegarde automatique. L'état et les
+    // noms des sauvegardes vivent en UserDefaults : aucun effet
+    // repo, aucun effet sur d'autres appareils.
+
+    private static let devBlankKey = "vm.devBlankMapActive"
+    private static let devBlankBackupKey = "vm.devBlankBackupFile"
+    private static let devBlankLayoutKey = "vm.devBlankLayoutFile"
+
+    static var devBlankMapActive: Bool {
+        UserDefaults.standard.bool(forKey: devBlankKey)
+    }
+    static var devBlankBackupURL: URL? {
+        guard let name = UserDefaults.standard.string(
+            forKey: devBlankBackupKey),
+              !name.contains("/"), name.hasSuffix(".vmsave")
+        else { return nil }
+        ensureDirectories()
+        return exports.appendingPathComponent(name)
+    }
+    static var devBlankLayoutBackupURL: URL? {
+        guard let name = UserDefaults.standard.string(
+            forKey: devBlankLayoutKey),
+              !name.contains("/"),
+              name.hasSuffix(".vmlayout.json")
+        else { return nil }
+        ensureDirectories()
+        return exports.appendingPathComponent(name)
+    }
+    static func setDevBlankMap(backup: URL, layoutBackup: URL) {
+        UserDefaults.standard.set(true, forKey: devBlankKey)
+        UserDefaults.standard.set(
+            backup.lastPathComponent, forKey: devBlankBackupKey)
+        UserDefaults.standard.set(
+            layoutBackup.lastPathComponent,
+            forKey: devBlankLayoutKey)
+    }
+    static func clearDevBlankMap() {
+        UserDefaults.standard.set(false, forKey: devBlankKey)
+        UserDefaults.standard.removeObject(
+            forKey: devBlankBackupKey)
+        UserDefaults.standard.removeObject(
+            forKey: devBlankLayoutKey)
+    }
     static var mapsDirectory: URL {
         ensureDirectories()
         let legacy = documents.appendingPathComponent(
@@ -264,11 +365,16 @@ enum UserStorage {
         return out
     }
 
-    static func makeExportData() -> Data? {
+    static func makeExportData(strict: Bool = false) -> Data? {
         var payload: [(String, Data)] = []
         for (path, url) in exportableFiles() {
             guard let data = try? Data(contentsOf: url),
-                  data.count <= 64 * 1024 * 1024 else { continue }
+                  data.count <= 64 * 1024 * 1024 else {
+                // Mode strict (sauvegarde avant effacement) :
+                // aucun fichier sauté en silence.
+                if strict { return nil }
+                continue
+            }
             payload.append((path, data))
         }
         let manifest = ExportManifest(
@@ -289,14 +395,153 @@ enum UserStorage {
         return out
     }
 
-    static func writeExportFile() -> URL? {
+    static func writeExportFile(
+        prefix: String = "voxelmouche") -> URL? {
         ensureDirectories()
         guard let data = makeExportData() else { return nil }
-        let stamp = Int(Date().timeIntervalSince1970)
+        let safePrefix = prefix.filter {
+            $0.isLetter || $0.isNumber || $0 == "-"
+        }
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
         let url = exports.appendingPathComponent(
-            "voxelmouche-\(stamp).vmsave")
+            "\(safePrefix.isEmpty ? "voxelmouche" : safePrefix)"
+            + "-\(stamp).vmsave")
         do {
             try data.write(to: url, options: .atomic)
+            return url
+        } catch { return nil }
+    }
+
+    /// Migre les fichiers map legacy racine vers Sauvegardes/
+    /// avant sauvegarde d'effacement, pour qu'ils soient dans
+    /// le .vmsave. Conflit canonique/legacy différent = refus :
+    /// on n'efface jamais un fichier non sauvegardé.
+    private static func prepareLegacyOfficialMapFiles()
+        -> Bool {
+        ensureDirectories()
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(
+            atPath: documents.path) else { return false }
+        for name in names {
+            var archive = ""
+            var base = name
+            for suffix in [".migrated", ".pre-literal"]
+            where base.hasSuffix(suffix) {
+                archive = suffix
+                base = String(base.dropLast(suffix.count))
+            }
+            let canonicalName: String?
+            if base.hasPrefix("voxelmouche-sandbox-"),
+               base.hasSuffix(".bin") {
+                canonicalName = "sandbox-"
+                    + String(base.dropFirst(
+                        "voxelmouche-sandbox-".count)) + archive
+            } else if base.hasPrefix("voxelmouche-"),
+                      base.hasSuffix("-delta.bin") {
+                let kind = String(base
+                    .dropFirst("voxelmouche-".count)
+                    .dropLast("-delta.bin".count))
+                canonicalName = "delta-\(kind).bin" + archive
+            } else {
+                canonicalName = nil
+            }
+            guard let canonicalName else { continue }
+            let legacy = documents.appendingPathComponent(name)
+            let canonical = saves.appendingPathComponent(
+                canonicalName)
+            if fm.fileExists(atPath: canonical.path) {
+                guard let a = try? Data(contentsOf: legacy),
+                      let b = try? Data(contentsOf: canonical),
+                      a == b else { return false }
+            } else {
+                do {
+                    try fm.copyItem(at: legacy, to: canonical)
+                } catch { return false }
+            }
+        }
+        return true
+    }
+
+    /// Vérifie un conteneur .vmsave en mémoire : manifeste,
+    /// sommes, entrées valides et présence de tous les
+    /// chemins requis.
+    private static func verifyExportData(
+        _ data: Data, requiredPaths: Set<String>) -> Bool {
+        guard data.count >= 8,
+              Array(data.prefix(4)) == [0x56, 0x4D, 0x53, 0x31]
+        else { return false }
+        let manifestLength = data.withUnsafeBytes {
+            Int(UInt32(littleEndian:
+                $0.loadUnaligned(fromByteOffset: 4,
+                                 as: UInt32.self)))
+        }
+        guard manifestLength > 0, manifestLength < 1_000_000,
+              8 + manifestLength <= data.count,
+              let manifest = try? JSONDecoder().decode(
+                ExportManifest.self,
+                from: data.subdata(in: 8..<(8 + manifestLength))),
+              manifest.format == "VoxelMoucheSave",
+              manifest.version == 1,
+              manifest.entries.count <= 512
+        else { return false }
+        var offset = 8 + manifestLength
+        var paths = Set<String>()
+        for entry in manifest.entries {
+            guard allowedImportPath(entry.path),
+                  entry.size >= 0,
+                  entry.size <= 64 * 1024 * 1024,
+                  offset + entry.size <= data.count
+            else { return false }
+            let slice = data.subdata(
+                in: offset..<(offset + entry.size))
+            guard String(checksum(slice), radix: 16)
+                    == entry.checksum,
+                  validateEntry(path: entry.path, data: slice)
+            else { return false }
+            paths.insert(entry.path)
+            offset += entry.size
+        }
+        return offset == data.count
+            && requiredPaths.isSubset(of: paths)
+    }
+
+    /// Sauvegarde vérifiée complète avant effacement dev :
+    /// legacy migrés, aucun fichier sauté, contenu relu et
+    /// contrôlé, présence de toute la persistance map
+    /// officielle et de la campagne exigée. Nil = ne pas
+    /// effacer.
+    static func writeVerifiedExportFile(prefix: String) -> URL? {
+        ensureDirectories()
+        guard prepareLegacyOfficialMapFiles() else { return nil }
+        var required = Set<String>()
+        for url in officialMapFileURLs()
+        where url.deletingLastPathComponent().path == saves.path {
+            required.insert(
+                "Sauvegardes/\(url.lastPathComponent)")
+        }
+        if FileManager.default.fileExists(
+            atPath: campaignURL.path) {
+            required.insert("Sauvegardes/campagne.json")
+        }
+        guard let data = makeExportData(strict: true),
+              verifyExportData(data, requiredPaths: required)
+        else { return nil }
+        let safePrefix = prefix.filter {
+            $0.isLetter || $0.isNumber || $0 == "-"
+        }
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let url = exports.appendingPathComponent(
+            "\(safePrefix.isEmpty ? "voxelmouche" : safePrefix)"
+            + "-\(stamp).vmsave")
+        do {
+            try data.write(to: url, options: .atomic)
+            guard let written = try? Data(contentsOf: url),
+                  verifyExportData(
+                    written, requiredPaths: required)
+            else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
             return url
         } catch { return nil }
     }
@@ -313,7 +558,9 @@ enum UserStorage {
             let name = String(path.dropFirst("Sauvegardes/".count))
             return !name.contains("/")
                 && (name.hasSuffix(".json")
-                    || name.hasSuffix(".bin"))
+                    || name.hasSuffix(".bin")
+                    || name.hasSuffix(".bin.migrated")
+                    || name.hasSuffix(".bin.pre-literal"))
         }
         if path.hasPrefix("Maps/") {
             let name = String(path.dropFirst("Maps/".count))
@@ -345,10 +592,35 @@ enum UserStorage {
         return true
     }
 
+    /// Entrée de map restaurable sans toucher à la progression :
+    /// deltas, chunks et sandbox. campagne.json est exclu.
+    private static func isMapEntry(_ path: String) -> Bool {
+        // Maps/ du créateur exclu : l'effacement ne les supprime
+        // pas, la restauration ne doit pas les revertir.
+        path.hasPrefix("Sauvegardes/delta-")
+            || path.hasPrefix("Sauvegardes/chunk-")
+            || path.hasPrefix("Sauvegardes/sandbox-")
+    }
+
+    /// Restauration sélective de la map depuis une sauvegarde
+    /// d'avant effacement dev : seuls les fichiers map sont
+    /// réécrits, la progression/cash/propriétés actuels sont
+    /// préservés. Retourne le nombre de fichiers map restaurés
+    /// (0 = map officielle pristine, valide), ou lève sans
+    /// avoir désactivé quoi que ce soit.
+    @discardableResult
+    static func restoreMapBackupData(_ data: Data) throws -> Int {
+        try importExportData(data, mapOnly: true)
+    }
+
     /// Import validé puis appliqué. Retourne le nombre de
     /// fichiers restaurés, ou lève sans rien avoir touché.
+    /// En mode mapOnly, la persistance officielle actuelle est
+    /// d'abord retirée puis remplacée par celle de la
+    /// sauvegarde, avec retour arrière complet en cas d'échec.
     @discardableResult
-    static func importExportData(_ data: Data) throws -> Int {
+    static func importExportData(_ data: Data,
+                                 mapOnly: Bool = false) throws -> Int {
         ensureDirectories()
         guard data.count >= 8,
               Array(data.prefix(4)) == [0x56, 0x4D, 0x53, 0x31]
@@ -386,28 +658,53 @@ enum UserStorage {
                 throw ImportError.invalid(
                     "entrée corrompue : \(entry.path)")
             }
-            staged.append((entry.path, slice))
+            if !mapOnly || isMapEntry(entry.path) {
+                staged.append((entry.path, slice))
+            }
             offset += entry.size
         }
         guard offset == data.count else {
             throw ImportError.invalid("taille incohérente")
         }
-        // Secours de l'état actuel avant écrasement.
-        _ = writeExportFile()
+        // Secours de l'état actuel avant écrasement (import
+        // complet seulement : la restauration map a déjà son
+        // extraction d'agencement automatique côté appelant).
+        if !mapOnly { _ = writeExportFile() }
         var previous: [(URL, Data?)] = []
         do {
+            if mapOnly {
+                for url in officialMapFileURLs() {
+                    previous.append(
+                        (url, try? Data(contentsOf: url)))
+                }
+                for (path, _) in staged {
+                    let target = root.appendingPathComponent(path)
+                    if !previous.contains(
+                        where: { $0.0.path == target.path }) {
+                        previous.append(
+                            (target, try? Data(contentsOf: target)))
+                    }
+                }
+                removeOfficialMapPersistence()
+            }
             for (path, slice) in staged {
                 let target = root.appendingPathComponent(path)
                 try FileManager.default.createDirectory(
                     at: target.deletingLastPathComponent(),
                     withIntermediateDirectories: true)
-                previous.append((target,
-                                 try? Data(contentsOf: target)))
+                if !mapOnly {
+                    previous.append((target,
+                                     try? Data(contentsOf: target)))
+                }
                 try slice.write(to: target, options: .atomic)
             }
         } catch {
+            if mapOnly { removeOfficialMapPersistence() }
             for (target, old) in previous.reversed() {
                 if let old = old {
+                    try? FileManager.default.createDirectory(
+                        at: target.deletingLastPathComponent(),
+                        withIntermediateDirectories: true)
                     try? old.write(to: target, options: .atomic)
                 } else {
                     try? FileManager.default.removeItem(at: target)
@@ -415,6 +712,7 @@ enum UserStorage {
             }
             throw ImportError.invalid("écriture impossible")
         }
+        if mapOnly { clearCache() }
         return staged.count
     }
 }

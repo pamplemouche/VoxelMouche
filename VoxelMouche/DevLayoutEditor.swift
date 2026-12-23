@@ -6,17 +6,22 @@ import simd
 //
 // Noam agence des morceaux prêts (meubles, bâtiments, props,
 // véhicules, bateaux, butins, portes, lumières, végétation,
-// routes, ponts) — aucune construction voxel libre ici. Le
-// bouton « Extraire » produit un fichier .vmlayout.json versionné,
-// lisible par l'agent, qui décrit chaque pièce posée (type,
-// position en mètres, rotation, couche, échelle, métadonnées)
-// pour intégration exacte dans la map officielle, sans
-// régénération ni déplacement des choix de Noam.
+// routes, ponts) — aucune construction voxel libre ici. Tout
+// est posé sur une grille fixe de cases de 2 m : emprise en
+// cases entières, rotations par quarts de tour, échelles
+// discrètes. Le bouton « Extraire » produit un fichier
+// .vmlayout.json versionné, lisible par l'agent, qui décrit
+// chaque pièce posée (type, case min, dimensions en cases,
+// position dérivée exacte, rotation, couche, échelle,
+// métadonnées) pour intégration exacte dans la map officielle,
+// sans régénération ni déplacement des choix de Noam.
 //
 // Le brouillon vit dans Documents/VoxelMouche/Exports (visible
 // dans Fichiers, exclu du conteneur .vmsave). L'import valide
 // tout avant d'appliquer ; l'aller-retour extraction → réimport
 // est identique (encodage canonique trié, dates préservées).
+// Les anciens brouillons v1 (positions libres) sont migrés sur
+// la grille fixe à la lecture, puis réécrits en v2.
 
 struct DevLayoutPiece: Codable, Equatable, Identifiable {
     var id: String
@@ -28,11 +33,19 @@ struct DevLayoutPiece: Codable, Equatable, Identifiable {
     var layer: Int              // 0 sol, 1 étage, 2 toit, 3 sous-sol
     var scale: Float
     var metadata: [String: String]
+    // Grille fixe v2 : case minimale occupée + emprise entière.
+    // Optionnels pour relire les brouillons v1, toujours écrits
+    // après normalisation.
+    var gridX: Int? = nil
+    var gridZ: Int? = nil
+    var gridWidth: Int? = nil
+    var gridDepth: Int? = nil
+    var rotationQuarterTurns: Int? = nil
 }
 
 struct DevLayoutDocument: Codable, Equatable {
     var format: String = "VoxelMoucheDevLayout"
-    var version: Int = 1
+    var version: Int = 2
     var builderVersion: Int
     var createdAt: Double
     var modifiedAt: Double
@@ -44,27 +57,42 @@ struct DevLayoutDocument: Codable, Equatable {
     var pieces: [DevLayoutPiece]
     var validation: [String]
     var integrationNotes: String
+    // Grille fixe v2. Optionnels pour relire la v1.
+    var gridCellMeters: Float? = DevLayoutGrid.cellMeters
+    var gridColumns: Int? = nil
+    var gridRows: Int? = nil
+    var gridOrigin: String? = DevLayoutGrid.origin
 
-    static func empty(mapName: String = "Cap-Saphir — agencement Noam")
+    static func empty(mapName: String = "Cap-Saphir — map dev vide Noam")
         -> DevLayoutDocument {
         let now = Date().timeIntervalSince1970
+        let width = Float(World.width) * World.voxelSize
+        let depth = Float(World.depth) * World.voxelSize
         return DevLayoutDocument(
             builderVersion: UserStorage.builderVersion,
             createdAt: now, modifiedAt: now, mapName: mapName,
-            mapWidthMeters: Float(World.width) * World.voxelSize,
-            mapDepthMeters: Float(World.depth) * World.voxelSize,
+            mapWidthMeters: width,
+            mapDepthMeters: depth,
             voxelSizeMeters: World.voxelSize,
             origin: "x est, z sud, y haut ; position = centre au sol",
             pieces: [], validation: [],
             integrationNotes: "Intégrer chaque pièce exactement à "
-                + "sa position/rotation/couche/échelle, sans "
+                + "sa case gridX/gridZ, son emprise "
+                + "gridWidth/gridDepth, sa rotation par quart de "
+                + "tour, sa couche et son échelle, sans "
                 + "régénérer ni déplacer. kind = morceau du "
-                + "catalogue DevLayoutCatalog.")
+                + "catalogue DevLayoutCatalog.",
+            gridCellMeters: DevLayoutGrid.cellMeters,
+            gridColumns: DevLayoutGrid.columns(widthMeters: width),
+            gridRows: DevLayoutGrid.rows(depthMeters: depth),
+            gridOrigin: DevLayoutGrid.origin)
     }
 
-    /// Encodage canonique : clés triées, lisible, stable.
+    /// Encodage canonique : clés triées, lisible, stable. La
+    /// normalisation grille est appliquée avant écriture, donc
+    /// une extraction est toujours exactement sur cases.
     func encoded() -> Data? {
-        var copy = self
+        var copy = DevLayoutGrid.normalized(self)
         copy.validation = DevLayoutCatalog.validate(copy)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
@@ -72,18 +100,22 @@ struct DevLayoutDocument: Codable, Equatable {
     }
 
     /// Décodage validé : format, version, bornes, types connus,
-    /// identifiants uniques. Refus propre, jamais de crash.
+    /// identifiants uniques. La v1 libre est migrée sur la
+    /// grille ; une v2 incohérente avec sa grille est refusée.
+    /// Refus propre, jamais de crash.
     static func decoded(_ data: Data) -> DevLayoutDocument? {
         guard data.count < 8 * 1024 * 1024,
               let doc = try? JSONDecoder().decode(
                 DevLayoutDocument.self, from: data),
               doc.format == "VoxelMoucheDevLayout",
-              doc.version == 1,
+              doc.version == 1 || doc.version == 2,
               doc.mapWidthMeters > 0, doc.mapDepthMeters > 0,
               doc.pieces.count <= 4000 else { return nil }
         var ids = Set<String>()
         for piece in doc.pieces {
-            guard DevLayoutCatalog.definition(kind: piece.kind) != nil,
+            guard let definition = DevLayoutCatalog.definition(
+                    kind: piece.kind),
+                  piece.category == definition.category,
                   !ids.contains(piece.id),
                   piece.position.x >= -20,
                   piece.position.x <= doc.mapWidthMeters + 20,
@@ -95,7 +127,138 @@ struct DevLayoutDocument: Codable, Equatable {
             else { return nil }
             ids.insert(piece.id)
         }
-        return doc
+        var normalized = DevLayoutGrid.normalized(doc)
+        normalized.validation = DevLayoutCatalog.validate(normalized)
+        if doc.version == 2 {
+            guard doc.mapWidthMeters
+                    == Float(World.width) * World.voxelSize,
+                  doc.mapDepthMeters
+                    == Float(World.depth) * World.voxelSize,
+                  doc.voxelSizeMeters == World.voxelSize,
+                  doc.gridCellMeters == DevLayoutGrid.cellMeters,
+                  doc.gridColumns == normalized.gridColumns,
+                  doc.gridRows == normalized.gridRows,
+                  doc.gridOrigin == DevLayoutGrid.origin,
+                  doc.pieces.count == normalized.pieces.count
+            else { return nil }
+            for (raw, exact) in zip(doc.pieces, normalized.pieces) {
+                guard raw.gridX == exact.gridX,
+                      raw.gridZ == exact.gridZ,
+                      raw.gridWidth == exact.gridWidth,
+                      raw.gridDepth == exact.gridDepth,
+                      raw.rotationQuarterTurns
+                        == exact.rotationQuarterTurns,
+                      abs(raw.position.x - exact.position.x) < 0.001,
+                      abs(raw.position.y - exact.position.y) < 0.001,
+                      abs(raw.position.z - exact.position.z) < 0.001,
+                      abs(raw.rotationY - exact.rotationY) < 0.001,
+                      abs(raw.scale - exact.scale) < 0.001
+                else { return nil }
+            }
+        }
+        return normalized
+    }
+}
+
+/// Grille fixe de l'éditeur dev : cases de 2 m alignées sur
+/// l'origine nord-ouest de la map (960 × 768 cases sur
+/// 1920 × 1536 m, soit 16 × 16 cases par macro-chunk de 32 m).
+/// Une pièce occupe un rectangle de cases entières ; sa
+/// position en mètres est dérivée du rectangle, jamais libre.
+enum DevLayoutGrid {
+    static let cellMeters: Float = 2
+    static let origin =
+        "case (0,0) au coin nord-ouest ; gridX vers l'est, "
+        + "gridZ vers le sud ; 1 case = 2 m"
+    static let scaleSteps: [Float] = [0.5, 1, 1.5, 2, 2.5, 3]
+
+    static func columns(widthMeters: Float) -> Int {
+        max(1, Int((widthMeters / cellMeters).rounded()))
+    }
+    static func rows(depthMeters: Float) -> Int {
+        max(1, Int((depthMeters / cellMeters).rounded()))
+    }
+    static func snappedScale(_ scale: Float) -> Float {
+        scaleSteps.min { abs($0 - scale) < abs($1 - scale) } ?? 1
+    }
+    static func quarterTurns(rotationY: Float) -> Int {
+        let turns = Int((rotationY / (Float.pi / 2)).rounded())
+        return ((turns % 4) + 4) % 4
+    }
+    /// Emprise en cases entières d'un morceau, rotation incluse.
+    static func footprintCells(
+        definition def: DevLayoutDefinition, scale: Float,
+        quarterTurns: Int) -> (width: Int, depth: Int) {
+        let swapped = quarterTurns % 2 == 1
+        let w = (swapped ? def.footprint.y : def.footprint.x)
+            * snappedScale(scale)
+        let d = (swapped ? def.footprint.x : def.footprint.y)
+            * snappedScale(scale)
+        return (max(1, Int(ceil(w / cellMeters))),
+                max(1, Int(ceil(d / cellMeters))))
+    }
+    /// Rectangle de cases occupées (case min + dimensions).
+    static func cellRect(of piece: DevLayoutPiece)
+        -> (x: Int, z: Int, width: Int, depth: Int) {
+        (piece.gridX ?? 0, piece.gridZ ?? 0,
+         max(1, piece.gridWidth ?? 1),
+         max(1, piece.gridDepth ?? 1))
+    }
+    /// Normalise une pièce sur la grille : rotation par quart
+    /// de tour, échelle discrète, emprise entière, case min
+    /// clampée dans la map, position dérivée du rectangle.
+    static func normalized(
+        _ piece: DevLayoutPiece, widthMeters: Float,
+        depthMeters: Float) -> DevLayoutPiece {
+        guard let def = DevLayoutCatalog.definition(
+            kind: piece.kind) else { return piece }
+        var out = piece
+        let quarter = quarterTurns(rotationY: piece.rotationY)
+        out.rotationQuarterTurns = quarter
+        out.rotationY = Float(quarter) * Float.pi / 2
+        out.scale = snappedScale(piece.scale)
+        let cells = footprintCells(
+            definition: def, scale: out.scale,
+            quarterTurns: quarter)
+        out.gridWidth = cells.width
+        out.gridDepth = cells.depth
+        let maxX = max(0, columns(widthMeters: widthMeters)
+                       - cells.width)
+        let maxZ = max(0, rows(depthMeters: depthMeters)
+                       - cells.depth)
+        // Case min existante (v2 / déplacement) ou dérivée du
+        // centre libre (migration v1), puis clampée.
+        let rawX = piece.gridX ?? Int(floor(
+            (piece.position.x
+             - Float(cells.width) * cellMeters / 2) / cellMeters))
+        let rawZ = piece.gridZ ?? Int(floor(
+            (piece.position.z
+             - Float(cells.depth) * cellMeters / 2) / cellMeters))
+        out.gridX = min(maxX, max(0, rawX))
+        out.gridZ = min(maxZ, max(0, rawZ))
+        out.position.x = (Float(out.gridX ?? 0)
+                          + Float(cells.width) / 2) * cellMeters
+        out.position.z = (Float(out.gridZ ?? 0)
+                          + Float(cells.depth) / 2) * cellMeters
+        out.position.y = min(24, max(-4,
+            (piece.position.y * 10).rounded() / 10))
+        out.layer = min(3, max(0, piece.layer))
+        return out
+    }
+    /// Document entier ramené sur la grille fixe v2.
+    static func normalized(
+        _ doc: DevLayoutDocument) -> DevLayoutDocument {
+        var out = doc
+        out.version = 2
+        out.gridCellMeters = cellMeters
+        out.gridColumns = columns(widthMeters: doc.mapWidthMeters)
+        out.gridRows = rows(depthMeters: doc.mapDepthMeters)
+        out.gridOrigin = origin
+        out.pieces = doc.pieces.map {
+            normalized($0, widthMeters: doc.mapWidthMeters,
+                       depthMeters: doc.mapDepthMeters)
+        }
+        return out
     }
 }
 
@@ -190,34 +353,32 @@ enum DevLayoutCatalog {
         all.first { $0.kind == kind }
     }
 
-    /// Emprise orientée approchée en AABB (rotation incluse).
+    /// Bornes au sol = rectangle de cases occupées, en mètres.
     static func bounds(of piece: DevLayoutPiece,
                        inflate: Float = 0) -> MapRect {
-        guard let def = definition(kind: piece.kind) else {
-            return MapRect(minX: piece.position.x, maxX: piece.position.x,
-                           minZ: piece.position.z, maxZ: piece.position.z)
-        }
-        let w = def.footprint.x * piece.scale
-        let d = def.footprint.y * piece.scale
-        let c = abs(cos(piece.rotationY))
-        let s = abs(sin(piece.rotationY))
-        let hw = (w * c + d * s) / 2 + inflate
-        let hd = (w * s + d * c) / 2 + inflate
-        return MapRect(minX: piece.position.x - hw,
-                       maxX: piece.position.x + hw,
-                       minZ: piece.position.z - hd,
-                       maxZ: piece.position.z + hd)
+        let rect = DevLayoutGrid.cellRect(of: piece)
+        let cell = DevLayoutGrid.cellMeters
+        return MapRect(
+            minX: Float(rect.x) * cell - inflate,
+            maxX: Float(rect.x + rect.width) * cell + inflate,
+            minZ: Float(rect.z) * cell - inflate,
+            maxZ: Float(rect.z + rect.depth) * cell + inflate)
     }
 
-    /// Validation d'agencement : bornes, chevauchements solides
-    /// même couche, dégagement des portes (circulation 1,2 m).
+    /// Validation d'agencement sur grille fixe : hors map en
+    /// cases, chevauchements de rectangles de cases de solides
+    /// même couche, dégagement des portes (1 case libre autour).
     static func validate(_ doc: DevLayoutDocument) -> [String] {
         var issues: [String] = []
+        let cols = DevLayoutGrid.columns(
+            widthMeters: doc.mapWidthMeters)
+        let rows = DevLayoutGrid.rows(
+            depthMeters: doc.mapDepthMeters)
         for piece in doc.pieces {
-            let b = bounds(of: piece)
-            if b.minX < 0 || b.minZ < 0
-                || b.maxX > doc.mapWidthMeters
-                || b.maxZ > doc.mapDepthMeters {
+            let rect = DevLayoutGrid.cellRect(of: piece)
+            if rect.x < 0 || rect.z < 0
+                || rect.x + rect.width > cols
+                || rect.z + rect.depth > rows {
                 issues.append("\(piece.name) : hors map")
             }
         }
@@ -228,22 +389,33 @@ enum DevLayoutCatalog {
                 guard a.layer == b.layer,
                       let da = definition(kind: a.kind),
                       let db = definition(kind: b.kind),
-                      da.solid, db.solid,
-                      bounds(of: a).intersects(bounds(of: b))
+                      da.solid, db.solid
+                else { continue }
+                let ra = DevLayoutGrid.cellRect(of: a)
+                let rb = DevLayoutGrid.cellRect(of: b)
+                guard ra.x < rb.x + rb.width,
+                      ra.x + ra.width > rb.x,
+                      ra.z < rb.z + rb.depth,
+                      ra.z + ra.depth > rb.z
                 else { continue }
                 issues.append("\(a.name) chevauche \(b.name)")
                 if issues.count >= 40 { return issues }
             }
         }
         for door in doc.pieces where door.category == "Portes" {
-            let clear = bounds(of: door, inflate: 1.2)
+            let rd = DevLayoutGrid.cellRect(of: door)
             for other in doc.pieces where other.id != door.id
                 && other.layer == door.layer {
                 guard let def = definition(kind: other.kind),
                       def.solid,
                       other.category != "Routes",
-                      other.category != "Ponts",
-                      clear.intersects(bounds(of: other))
+                      other.category != "Ponts"
+                else { continue }
+                let ro = DevLayoutGrid.cellRect(of: other)
+                guard ro.x < rd.x + rd.width + 1,
+                      ro.x + ro.width > rd.x - 1,
+                      ro.z < rd.z + rd.depth + 1,
+                      ro.z + ro.depth > rd.z - 1
                 else { continue }
                 issues.append(
                     "\(other.name) bloque la circulation de \(door.name)")
@@ -288,6 +460,16 @@ enum DevLayoutCatalog {
             let ink = SIMD4<Float>(0.043, 0.051, 0.055, 1)
             let paper = SIMD4<Float>(0.957, 0.957, 0.941, 1)
             let orange = SIMD4<Float>(1, 0.353, 0, 1)
+            // Socle = rectangle de cases occupées, aligné grille.
+            let rect = DevLayoutGrid.cellRect(of: piece)
+            out.append(BoxInstance(
+                center: base + SIMD3(0, 0.04, 0),
+                size: SIMD3(Float(rect.width)
+                                * DevLayoutGrid.cellMeters,
+                            0.08,
+                            Float(rect.depth)
+                                * DevLayoutGrid.cellMeters),
+                yaw: 0, pitch: 0, color: orange, emissive: 0.25))
             if piece.category == "Butins" {
                 let lootKind: LootModelKind
                 switch piece.kind {
@@ -307,14 +489,15 @@ enum DevLayoutCatalog {
                     kind: lootKind, yaw: piece.rotationY)
                 out.append(contentsOf: LootModels.boxes(
                     item: item, time: 0, isObjective: false))
+                if out.count >= 900 {
+                    return Array(out.prefix(900))
+                }
                 continue
             }
             // Corps principal posé au sol.
             part(0, def.height / 2, 0,
                  def.footprint.x, def.height, def.footprint.y, def.color)
-            // Liseré Plan de casse + face avant orange.
-            part(0, 0.05, 0, def.footprint.x + 0.14, 0.09,
-                 def.footprint.y + 0.14, orange, emissive: 0.25)
+            // Face avant Plan de casse.
             part(0, def.height * 0.62, def.footprint.y / 2 + 0.03,
                  min(def.footprint.x * 0.55, 2.2), def.height * 0.28,
                  0.06, paper, emissive: 0.12)
@@ -384,13 +567,20 @@ enum DevLayoutStore {
         return (try? data.write(to: draftURL, options: .atomic)) != nil
     }
     /// Bouton Extraire : fichier horodaté dans Exports, prêt à
-    /// partager à l'agent tel quel.
-    static func writeExtraction(_ doc: DevLayoutDocument) -> URL? {
+    /// partager à l'agent tel quel. Le préfixe sert aussi aux
+    /// sauvegardes automatiques avant effacement/restauration.
+    static func writeExtraction(
+        _ doc: DevLayoutDocument,
+        prefix: String = "voxelmouche-layout") -> URL? {
         UserStorage.ensureDirectories()
         guard let data = doc.encoded() else { return nil }
-        let stamp = Int(Date().timeIntervalSince1970)
+        let safePrefix = prefix.filter {
+            $0.isLetter || $0.isNumber || $0 == "-"
+        }
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
         let url = UserStorage.exports.appendingPathComponent(
-            "voxelmouche-layout-\(stamp).vmlayout.json")
+            "\(safePrefix.isEmpty ? "voxelmouche-layout" : safePrefix)"
+            + "-\(stamp).vmlayout.json")
         do {
             try data.write(to: url, options: .atomic)
             return url
@@ -403,20 +593,22 @@ enum DevLayoutStore {
 // MARK: - Vue éditeur dev (vue dessus + aperçu 3D)
 
 final class DevLayoutEditorView: UIView {
-    var onClose: (() -> Void)?
+    var onClose: ((Bool) -> Void)?
     var onExtract: ((DevLayoutDocument) -> Void)?
     var onImportRequest: (() -> Void)?
+    var onRestoreRequest: (() -> Void)?
     var onDocumentChanged: ((DevLayoutDocument) -> Void)?
 
     private(set) var document: DevLayoutDocument
     private var selectedID: String?
     private var paletteKind: String = "table"
-    private var centerMeters = SIMD2<Float>(944, 745)
-    private var pointsPerMeter: CGFloat = 2.2
+    private var centerMeters = SIMD2<Float>(961, 769)
+    private var pointsPerMeter: CGFloat = 4
     private var layerIndex = 0
-    private var snapEnabled = true
     private var undoStack: [DevLayoutDocument] = []
     private var redoStack: [DevLayoutDocument] = []
+    private var lastValidatedDocument: DevLayoutDocument?
+    private var cachedIssues: [String] = []
     private var preview3D = false
 
     private let canvas = DevLayoutCanvasView()
@@ -428,14 +620,17 @@ final class DevLayoutEditorView: UIView {
     private let selectedLabel = UILabel()
     private var paletteButtons: [UIButton] = []
     private var previewButton: UIButton?
+    private var restoreButton: UIButton?
     private var dragPieceID: String?
     private var dragStartCenter = SIMD2<Float>(0, 0)
     private var dragStartPoint = CGPoint.zero
+    private var dragStartCell = (x: 0, z: 0)
+    private var dragStartGrid = (x: 0, z: 0)
     private var dragMoved = false
-    private var pinchStartScale: CGFloat = 2.2
+    private var pinchStartScale: CGFloat = 4
 
     init(document: DevLayoutDocument) {
-        self.document = document
+        self.document = DevLayoutGrid.normalized(document)
         super.init(frame: .zero)
         backgroundColor = .clear
         buildUI()
@@ -458,7 +653,11 @@ final class DevLayoutEditorView: UIView {
     }
 
     func open(centeredAt pos: SIMD3<Float>) {
-        centerMeters = SIMD2(pos.x, pos.z)
+        // Centre de vue aimanté au centre d'une case.
+        let cell = DevLayoutGrid.cellMeters
+        centerMeters = SIMD2(
+            (floor(pos.x / cell) + 0.5) * cell,
+            (floor(pos.z / cell) + 0.5) * cell)
         isHidden = false
         preview3D = false
         applyPreviewMode()
@@ -467,10 +666,28 @@ final class DevLayoutEditorView: UIView {
 
     func setDocument(_ doc: DevLayoutDocument) {
         pushUndo()
-        document = doc
+        document = DevLayoutGrid.normalized(doc)
         selectedID = nil
+        // Import : dates préservées, aller-retour exact.
+        persist(touchModified: false)
+        refresh()
+    }
+
+    /// Remise à vide sans historique (effacement dev confirmé).
+    func resetDocument(_ doc: DevLayoutDocument) {
+        document = DevLayoutGrid.normalized(doc)
+        selectedID = nil
+        undoStack.removeAll()
+        redoStack.removeAll()
+        layerIndex = 0
         persist()
         refresh()
+    }
+
+    /// Bouton restauration visible seulement si une sauvegarde
+    /// d'avant effacement existe sur cet appareil.
+    func setRestoreAvailable(_ available: Bool) {
+        restoreButton?.isHidden = !available
     }
 
     // MARK: Construction UI
@@ -500,7 +717,7 @@ final class DevLayoutEditorView: UIView {
         topBar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(topBar)
         let title = UILabel()
-        title.text = "ÉDITEUR DEV — AGENCEMENT"
+        title.text = "ÉDITEUR DEV — GRILLE FIXE 2 M"
         title.font = .monospacedSystemFont(ofSize: 14, weight: .black)
         title.textColor = .white
         statusLabel.font = .monospacedSystemFont(ofSize: 10, weight: .bold)
@@ -522,8 +739,13 @@ final class DevLayoutEditorView: UIView {
         let extract = makeButton("Extraire", primary: true)
         extract.addTarget(self, action: #selector(extractTapped),
                           for: .touchUpInside)
+        let restore = makeButton("Restaurer map")
+        restore.addTarget(self, action: #selector(restoreTapped),
+                          for: .touchUpInside)
+        restore.isHidden = true
+        restoreButton = restore
         let topRow = UIStackView(arrangedSubviews: [
-            topStack, preview, importButton, extract, close])
+            topStack, preview, restore, importButton, extract, close])
         topRow.axis = .horizontal
         topRow.spacing = 7
         topRow.alignment = .center
@@ -638,7 +860,7 @@ final class DevLayoutEditorView: UIView {
             ("Couche", #selector(layerTapped)),
             ("Taille +", #selector(scaleUpTapped)),
             ("Taille −", #selector(scaleDownTapped)),
-            ("Aimant", #selector(snapTapped)),
+            ("Centrer", #selector(centerTapped)),
             ("Zoom +", #selector(zoomInTapped)),
             ("Zoom −", #selector(zoomOutTapped)),
         ]
@@ -688,11 +910,27 @@ final class DevLayoutEditorView: UIView {
         if undoStack.count > 50 { undoStack.removeFirst() }
         redoStack.removeAll()
     }
-    private func persist() {
-        document.modifiedAt = Date().timeIntervalSince1970
-        document.validation = DevLayoutCatalog.validate(document)
-        DevLayoutStore.saveDraft(document)
+    @discardableResult
+    private func persist(touchModified: Bool = true) -> Bool {
+        document = DevLayoutGrid.normalized(document)
+        if touchModified {
+            document.modifiedAt = Date().timeIntervalSince1970
+        }
+        document.validation = validationIssues()
+        let saved = DevLayoutStore.saveDraft(document)
         onDocumentChanged?(document)
+        return saved
+    }
+    /// Validation mise en cache : pas de O(n²) à chaque
+    /// événement de glisser si le document n'a pas changé.
+    private func validationIssues() -> [String] {
+        if lastValidatedDocument == document {
+            return cachedIssues
+        }
+        let issues = DevLayoutCatalog.validate(document)
+        lastValidatedDocument = document
+        cachedIssues = issues
+        return issues
     }
     private func mutate(_ change: () -> Void) {
         pushUndo()
@@ -710,22 +948,24 @@ final class DevLayoutEditorView: UIView {
         canvas.selectedID = selectedID
         canvas.layerFilter = layerIndex
         canvas.setNeedsDisplay()
-        let issues = DevLayoutCatalog.validate(document)
+        let issues = validationIssues()
         statusLabel.text = "\(document.pieces.count) pièce(s) · "
-            + "couche \(layerIndex) · aimant \(snapEnabled ? "oui" : "non") · "
+            + "couche \(layerIndex) · grille fixe 2 m · "
             + (issues.isEmpty ? "validation OK"
                : "\(issues.count) alerte(s) : \(issues.first ?? "")")
         if let piece = selectedPiece,
            let def = DevLayoutCatalog.definition(kind: piece.kind) {
+            let rect = DevLayoutGrid.cellRect(of: piece)
             selectedLabel.text = "\(piece.name)\n\(def.category) · "
-                + "x \(Int(piece.position.x)) z \(Int(piece.position.z)) "
+                + "case \(rect.x),\(rect.z) · "
+                + "\(rect.width)×\(rect.depth) cases · "
                 + "y \(String(format: "%.1f", piece.position.y)) · "
-                + "\(Int(piece.rotationY * 180 / .pi))° · "
-                + "échelle \(String(format: "%.2f", piece.scale))"
+                + "\((piece.rotationQuarterTurns ?? 0) * 90)° · "
+                + "échelle \(String(format: "%.1f", piece.scale))"
         } else {
             let def = DevLayoutCatalog.definition(kind: paletteKind)
             selectedLabel.text = "Palette : \(def?.title ?? paletteKind)\n"
-                + "Toucher le plan pour poser · glisser pour déplacer"
+                + "Toucher une case pour poser · glisser case par case"
         }
         for button in paletteButtons {
             let active = DevLayoutCatalog.all.indices
@@ -749,25 +989,31 @@ final class DevLayoutEditorView: UIView {
         }
     }
 
-    // MARK: Coordonnées plan
+    // MARK: Coordonnées plan (grille fixe)
 
     private func worldPoint(from viewPoint: CGPoint) -> SIMD2<Float> {
         let dx = Float((viewPoint.x - canvas.bounds.midX)
                        / pointsPerMeter)
         let dz = Float((viewPoint.y - canvas.bounds.midY)
                        / pointsPerMeter)
-        var p = SIMD2(centerMeters.x + dx, centerMeters.y + dz)
-        if snapEnabled {
-            p.x = (p.x * 2).rounded() / 2
-            p.y = (p.y * 2).rounded() / 2
-        }
-        return p
+        return SIMD2(centerMeters.x + dx, centerMeters.y + dz)
     }
-    private func piece(at p: SIMD2<Float>) -> DevLayoutPiece? {
-        document.pieces.reversed().first {
-            $0.layer == layerIndex
-                && DevLayoutCatalog.bounds(of: $0, inflate: 0.35)
-                    .contains(x: p.x, z: p.y)
+    /// Case touchée : toujours une case entière de la grille.
+    private func cellPoint(from viewPoint: CGPoint)
+        -> (x: Int, z: Int) {
+        let p = worldPoint(from: viewPoint)
+        let cell = DevLayoutGrid.cellMeters
+        return (Int(floor(p.x / cell)), Int(floor(p.y / cell)))
+    }
+    private func piece(atCell cell: (x: Int, z: Int))
+        -> DevLayoutPiece? {
+        document.pieces.reversed().first { piece in
+            guard piece.layer == layerIndex else { return false }
+            let rect = DevLayoutGrid.cellRect(of: piece)
+            return cell.x >= rect.x
+                && cell.x < rect.x + rect.width
+                && cell.z >= rect.z
+                && cell.z < rect.z + rect.depth
         }
     }
     private func defaultY(for def: DevLayoutDefinition) -> Float {
@@ -776,7 +1022,9 @@ final class DevLayoutEditorView: UIView {
         }
         return World.groundMeters
     }
-    private func place(kind: String, at p: SIMD2<Float>) {
+    /// Pose la pièce avec sa case minimale sur la case touchée,
+    /// clampée dans la map par la normalisation grille.
+    private func place(kind: String, atCell cell: (x: Int, z: Int)) {
         guard let def = DevLayoutCatalog.definition(kind: kind)
         else { return }
         let count = document.pieces.filter { $0.kind == kind }.count + 1
@@ -792,26 +1040,52 @@ final class DevLayoutEditorView: UIView {
         if def.category == "Portes" {
             metadata["openable"] = "true"
         }
-        let piece = DevLayoutPiece(
+        var piece = DevLayoutPiece(
             id: UUID().uuidString, kind: kind, category: def.category,
             name: "\(def.title) \(count)",
-            position: Vec3Data(SIMD3(p.x, defaultY(for: def), p.y)),
-            rotationY: 0, layer: layerIndex, scale: 1, metadata: metadata)
+            position: Vec3Data(SIMD3(0, defaultY(for: def), 0)),
+            rotationY: 0, layer: layerIndex, scale: 1,
+            metadata: metadata)
+        piece.gridX = cell.x
+        piece.gridZ = cell.z
+        piece = DevLayoutGrid.normalized(
+            piece, widthMeters: document.mapWidthMeters,
+            depthMeters: document.mapDepthMeters)
         mutate {
             document.pieces.append(piece)
             selectedID = piece.id
         }
     }
+    /// Recentrage grille après rotation/échelle : le centre en
+    /// cases est conservé au plus près, l'emprise recalculée.
+    private func recentered(_ piece: DevLayoutPiece)
+        -> DevLayoutPiece {
+        guard let def = DevLayoutCatalog.definition(
+            kind: piece.kind) else { return piece }
+        let old = DevLayoutGrid.cellRect(of: piece)
+        let centerX = Float(old.x) + Float(old.width) / 2
+        let centerZ = Float(old.z) + Float(old.depth) / 2
+        var out = piece
+        let cells = DevLayoutGrid.footprintCells(
+            definition: def, scale: out.scale,
+            quarterTurns: DevLayoutGrid.quarterTurns(
+                rotationY: out.rotationY))
+        out.gridX = Int((centerX - Float(cells.width) / 2).rounded())
+        out.gridZ = Int((centerZ - Float(cells.depth) / 2).rounded())
+        return DevLayoutGrid.normalized(
+            out, widthMeters: document.mapWidthMeters,
+            depthMeters: document.mapDepthMeters)
+    }
 
     // MARK: Gestes canvas
 
     @objc private func canvasTapped(_ gesture: UITapGestureRecognizer) {
-        let p = worldPoint(from: gesture.location(in: canvas))
-        if let hit = piece(at: p) {
+        let cell = cellPoint(from: gesture.location(in: canvas))
+        if let hit = piece(atCell: cell) {
             selectedID = hit.id
             refresh()
         } else {
-            place(kind: paletteKind, at: p)
+            place(kind: paletteKind, atCell: cell)
         }
     }
     @objc private func canvasPanned(_ gesture: UIPanGestureRecognizer) {
@@ -821,10 +1095,12 @@ final class DevLayoutEditorView: UIView {
             dragMoved = false
             dragStartPoint = point
             dragStartCenter = centerMeters
-            let p = worldPoint(from: point)
-            if let hit = piece(at: p) {
+            dragStartCell = cellPoint(from: point)
+            if let hit = piece(atCell: dragStartCell) {
                 selectedID = hit.id
                 dragPieceID = hit.id
+                let rect = DevLayoutGrid.cellRect(of: hit)
+                dragStartGrid = (rect.x, rect.z)
                 pushUndo()
             } else {
                 dragPieceID = nil
@@ -834,9 +1110,17 @@ final class DevLayoutEditorView: UIView {
             if let id = dragPieceID,
                let index = document.pieces.firstIndex(
                 where: { $0.id == id }) {
-                let p = worldPoint(from: point)
-                document.pieces[index].position.x = p.x
-                document.pieces[index].position.z = p.y
+                // Déplacement case par case depuis la case de
+                // départ : aucun saut sous le doigt.
+                let cell = cellPoint(from: point)
+                var piece = document.pieces[index]
+                piece.gridX = dragStartGrid.x
+                    + (cell.x - dragStartCell.x)
+                piece.gridZ = dragStartGrid.z
+                    + (cell.z - dragStartCell.z)
+                document.pieces[index] = DevLayoutGrid.normalized(
+                    piece, widthMeters: document.mapWidthMeters,
+                    depthMeters: document.mapDepthMeters)
                 refresh()
             } else {
                 let dx = Float((point.x - dragStartPoint.x)
@@ -865,7 +1149,7 @@ final class DevLayoutEditorView: UIView {
         if gesture.state == .began {
             pinchStartScale = pointsPerMeter
         }
-        pointsPerMeter = min(14, max(0.18,
+        pointsPerMeter = min(20, max(0.18,
                                      pinchStartScale * gesture.scale))
         refresh()
     }
@@ -880,17 +1164,21 @@ final class DevLayoutEditorView: UIView {
         refresh()
     }
     @objc private func closeTapped() {
-        persist()
+        let saved = persist(touchModified: false)
         isHidden = true
-        onClose?()
+        onClose?(saved)
     }
     @objc private func previewTapped() {
         preview3D = !preview3D
         applyPreviewMode()
     }
     @objc private func importTapped() { onImportRequest?() }
+    @objc private func restoreTapped() {
+        persist(touchModified: false)
+        onRestoreRequest?()
+    }
     @objc private func extractTapped() {
-        persist()
+        persist(touchModified: false)
         onExtract?(document)
     }
     @objc private func undoTapped() {
@@ -909,15 +1197,18 @@ final class DevLayoutEditorView: UIView {
         persist()
         refresh()
     }
+    /// Rotation par quart de tour seulement : l'emprise en
+    /// cases échange largeur/profondeur et se recentre.
     @objc private func rotateTapped() {
         guard let id = selectedID else { return }
         mutate {
             if let i = document.pieces.firstIndex(
                 where: { $0.id == id }) {
-                document.pieces[i].rotationY += Float.pi / 12
-                if document.pieces[i].rotationY > Float.pi * 2 {
-                    document.pieces[i].rotationY -= Float.pi * 2
-                }
+                var piece = document.pieces[i]
+                let quarter = (DevLayoutGrid.quarterTurns(
+                    rotationY: piece.rotationY) + 1) % 4
+                piece.rotationY = Float(quarter) * Float.pi / 2
+                document.pieces[i] = recentered(piece)
             }
         }
     }
@@ -926,8 +1217,19 @@ final class DevLayoutEditorView: UIView {
         var copy = piece
         copy.id = UUID().uuidString
         copy.name = piece.name + " copie"
-        copy.position.x += 2
-        copy.position.z += 2
+        let rect = DevLayoutGrid.cellRect(of: piece)
+        // Décalage d'au moins l'emprise + 1 case, repli au bord.
+        copy.gridX = rect.x + rect.width + 1
+        copy.gridZ = rect.z
+        copy = DevLayoutGrid.normalized(
+            copy, widthMeters: document.mapWidthMeters,
+            depthMeters: document.mapDepthMeters)
+        if copy.gridX == rect.x {
+            copy.gridX = max(0, rect.x - rect.width - 1)
+            copy = DevLayoutGrid.normalized(
+                copy, widthMeters: document.mapWidthMeters,
+                depthMeters: document.mapDepthMeters)
+        }
         mutate {
             document.pieces.append(copy)
             selectedID = copy.id
@@ -965,24 +1267,36 @@ final class DevLayoutEditorView: UIView {
             refresh()
         }
     }
-    @objc private func scaleUpTapped() { adjustScale(1.1) }
-    @objc private func scaleDownTapped() { adjustScale(0.9) }
-    private func adjustScale(_ factor: Float) {
+    @objc private func scaleUpTapped() { adjustScale(step: 1) }
+    @objc private func scaleDownTapped() { adjustScale(step: -1) }
+    /// Échelles discrètes seulement, emprise recalculée.
+    private func adjustScale(step: Int) {
         guard let id = selectedID else { return }
         mutate {
             if let i = document.pieces.firstIndex(
                 where: { $0.id == id }) {
-                document.pieces[i].scale = min(
-                    3, max(0.4, document.pieces[i].scale * factor))
+                var piece = document.pieces[i]
+                let steps = DevLayoutGrid.scaleSteps
+                let current = steps.firstIndex(
+                    of: DevLayoutGrid.snappedScale(piece.scale)) ?? 1
+                let next = min(steps.count - 1,
+                               max(0, current + step))
+                piece.scale = steps[next]
+                document.pieces[i] = recentered(piece)
             }
         }
     }
-    @objc private func snapTapped() {
-        snapEnabled = !snapEnabled
+    @objc private func centerTapped() {
+        if let piece = selectedPiece {
+            centerMeters = SIMD2(piece.position.x, piece.position.z)
+        } else {
+            centerMeters = SIMD2(document.mapWidthMeters / 2 + 1,
+                                 document.mapDepthMeters / 2 + 1)
+        }
         refresh()
     }
     @objc private func zoomInTapped() {
-        pointsPerMeter = min(14, pointsPerMeter * 1.35)
+        pointsPerMeter = min(20, pointsPerMeter * 1.35)
         refresh()
     }
     @objc private func zoomOutTapped() {
@@ -991,11 +1305,12 @@ final class DevLayoutEditorView: UIView {
     }
 }
 
-/// Plan vue dessus : grille 10 m, bornes map, pièces orientées.
+/// Plan vue dessus : cases fixes de 2 m, lignes majeures
+/// 10 m / 50 m, bornes map, emprises occupées en cases.
 final class DevLayoutCanvasView: UIView {
     var document: DevLayoutDocument?
-    var centerMeters = SIMD2<Float>(944, 745)
-    var pointsPerMeter: CGFloat = 2.2
+    var centerMeters = SIMD2<Float>(961, 769)
+    var pointsPerMeter: CGFloat = 4
     var selectedID: String?
     var layerFilter = 0
 
@@ -1010,34 +1325,77 @@ final class DevLayoutCanvasView: UIView {
         ctx.setFillColor(UIColor(
             red: 0.07, green: 0.10, blue: 0.09, alpha: 1).cgColor)
         ctx.fill(bounds)
-        // Grille 10 m / 50 m.
         let minX = centerMeters.x - Float(bounds.width / pointsPerMeter) / 2
         let maxX = centerMeters.x + Float(bounds.width / pointsPerMeter) / 2
         let minZ = centerMeters.y - Float(bounds.height / pointsPerMeter) / 2
         let maxZ = centerMeters.y + Float(bounds.height / pointsPerMeter) / 2
+        // Cases de 2 m dès qu'elles sont lisibles, puis lignes
+        // majeures 10 m et 50 m par-dessus.
+        let cell = DevLayoutGrid.cellMeters
+        if pointsPerMeter * CGFloat(cell) >= 5 {
+            ctx.setStrokeColor(UIColor(white: 1, alpha: 0.10).cgColor)
+            ctx.setLineWidth(0.6)
+            var gx = (minX / cell).rounded(.down) * cell
+            while gx <= maxX {
+                let a = point(x: gx, z: minZ)
+                let b = point(x: gx, z: maxZ)
+                ctx.move(to: a)
+                ctx.addLine(to: b)
+                gx += cell
+            }
+            var gz = (minZ / cell).rounded(.down) * cell
+            while gz <= maxZ {
+                let a = point(x: minX, z: gz)
+                let b = point(x: maxX, z: gz)
+                ctx.move(to: a)
+                ctx.addLine(to: b)
+                gz += cell
+            }
+            ctx.strokePath()
+        }
         for gx in stride(from: (minX / 10).rounded(.down) * 10,
                          through: maxX, by: 10) {
             let major = Int(gx).isMultiple(of: 50)
             ctx.setStrokeColor(UIColor(
-                white: 1, alpha: major ? 0.20 : 0.07).cgColor)
-            ctx.setLineWidth(major ? 1.2 : 0.6)
+                white: 1, alpha: major ? 0.28 : 0.16).cgColor)
+            ctx.setLineWidth(major ? 1.4 : 0.9)
             let a = point(x: gx, z: minZ)
             let b = point(x: gx, z: maxZ)
             ctx.move(to: a)
             ctx.addLine(to: b)
             ctx.strokePath()
+            if major, pointsPerMeter > 0.7 {
+                ("\(Int(gx))" as NSString).draw(
+                    at: CGPoint(x: a.x + 3, y: 4),
+                    withAttributes: [
+                        .font: UIFont.monospacedSystemFont(
+                            ofSize: 8, weight: .bold),
+                        .foregroundColor: UIColor(
+                            white: 1, alpha: 0.55),
+                    ])
+            }
         }
         for gz in stride(from: (minZ / 10).rounded(.down) * 10,
                          through: maxZ, by: 10) {
             let major = Int(gz).isMultiple(of: 50)
             ctx.setStrokeColor(UIColor(
-                white: 1, alpha: major ? 0.20 : 0.07).cgColor)
-            ctx.setLineWidth(major ? 1.2 : 0.6)
+                white: 1, alpha: major ? 0.28 : 0.16).cgColor)
+            ctx.setLineWidth(major ? 1.4 : 0.9)
             let a = point(x: minX, z: gz)
             let b = point(x: maxX, z: gz)
             ctx.move(to: a)
             ctx.addLine(to: b)
             ctx.strokePath()
+            if major, pointsPerMeter > 0.7 {
+                ("\(Int(gz))" as NSString).draw(
+                    at: CGPoint(x: 4, y: a.y + 3),
+                    withAttributes: [
+                        .font: UIFont.monospacedSystemFont(
+                            ofSize: 8, weight: .bold),
+                        .foregroundColor: UIColor(
+                            white: 1, alpha: 0.55),
+                    ])
+            }
         }
         guard let document = document else { return }
         // Bornes de la map.
@@ -1049,11 +1407,31 @@ final class DevLayoutCanvasView: UIView {
             red: 1, green: 0.353, blue: 0, alpha: 0.8).cgColor)
         ctx.setLineWidth(2)
         ctx.stroke(mapRect)
-        // Pièces de la couche active (autres couches en fantôme).
+        // Pièces : rectangle de cases occupées + emprise réelle
+        // centrée dedans (autres couches en fantôme).
         for piece in document.pieces {
             guard let def = DevLayoutCatalog.definition(kind: piece.kind)
             else { continue }
             let active = piece.layer == layerFilter
+            let selected = piece.id == selectedID
+            let cellRect = DevLayoutGrid.cellRect(of: piece)
+            let occupied = CGRect(
+                x: point(x: Float(cellRect.x) * cell, z: 0).x,
+                y: point(x: 0, z: Float(cellRect.z) * cell).y,
+                width: CGFloat(Float(cellRect.width) * cell)
+                    * pointsPerMeter,
+                height: CGFloat(Float(cellRect.depth) * cell)
+                    * pointsPerMeter)
+            ctx.setFillColor(UIColor(
+                red: 1, green: 0.353, blue: 0,
+                alpha: selected ? 0.30 : (active ? 0.12 : 0.05)).cgColor)
+            ctx.fill(occupied)
+            ctx.setStrokeColor((selected
+                ? UIColor(red: 1, green: 0.353, blue: 0, alpha: 1)
+                : UIColor.white.withAlphaComponent(
+                    active ? 0.65 : 0.22)).cgColor)
+            ctx.setLineWidth(selected ? 3 : 1.2)
+            ctx.stroke(occupied)
             let w = def.footprint.x * piece.scale / 2
             let d = def.footprint.y * piece.scale / 2
             let corners: [(Float, Float)] = [
@@ -1076,12 +1454,9 @@ final class DevLayoutCanvasView: UIView {
                 alpha: active ? 0.88 : 0.22)
             color.setFill()
             path.fill()
-            let selected = piece.id == selectedID
-            (selected
-                ? UIColor(red: 1, green: 0.353, blue: 0, alpha: 1)
-                : UIColor.white.withAlphaComponent(active ? 0.75 : 0.25))
-                .setStroke()
-            path.lineWidth = selected ? 3 : 1.2
+            UIColor.white.withAlphaComponent(
+                active ? 0.75 : 0.25).setStroke()
+            path.lineWidth = 1.2
             path.stroke()
             // Flèche d'orientation + nom si assez grand.
             let front = point(
@@ -1106,7 +1481,7 @@ final class DevLayoutCanvasView: UIView {
                     ])
             }
         }
-        // Croix du centre + nord.
+        // Croix du centre + nord + échelle de case.
         ctx.setStrokeColor(UIColor(
             red: 1, green: 0.353, blue: 0, alpha: 0.9).cgColor)
         ctx.setLineWidth(1.4)
@@ -1121,6 +1496,14 @@ final class DevLayoutCanvasView: UIView {
                 .font: UIFont.monospacedSystemFont(
                     ofSize: 13, weight: .black),
                 .foregroundColor: UIColor.white,
+            ])
+        ("1 case = 2 m" as NSString).draw(
+            at: CGPoint(x: bounds.maxX - 92, y: bounds.maxY - 22),
+            withAttributes: [
+                .font: UIFont.monospacedSystemFont(
+                    ofSize: 10, weight: .bold),
+                .foregroundColor: UIColor(
+                    red: 1, green: 0.353, blue: 0, alpha: 1),
             ])
     }
 }

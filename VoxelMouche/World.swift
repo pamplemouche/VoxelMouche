@@ -1864,6 +1864,30 @@ final class World {
         markAllDirty()
     }
 
+    /// Map dev complètement vide (effacement local confirmé) :
+    /// sol plan sentinelle sur toute l'emprise, aucun bâtiment,
+    /// butin, véhicule, porte, marqueur, route ou landmark.
+    /// La grille fixe 2 m est dessinée en surimpression bornée
+    /// autour du joueur par le contrôleur, sans allouer de
+    /// briques. Spawn au centre d'une case centrale.
+    func buildDevBlankMap() {
+        alarmPanels = []
+        doors = []
+        loot = []
+        cameras = []
+        propaneTanks = []
+        vehicles = []
+        resetSparseWorld()
+        fireTimers.removeAll()
+        fireAccumulator = 0
+        disturbanceSeeds.removeAll()
+        rngState = 0x2545F491
+        installGroundSentinels(surface: Mat.pavement)
+        spawn = SIMD3(961, World.groundMeters, 769)
+        escapeCenter = spawn
+        markAllDirty()
+    }
+
     /// Sol/sous-sol sentinelles sur toute l'emprise : roche y0,
     /// terre y1, surface y2 en strates (top local 0). Aucune brique
     /// allouée, quelle que soit la surface.

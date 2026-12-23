@@ -343,6 +343,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var devLayoutView: DevLayoutEditorView!
     private var devLayoutDocument = DevLayoutStore.loadDraft()
     private var devLayoutImportPending = false
+    private var devLayoutMenuButton: UIButton?
+    private var devLayoutPauseButton: UIButton?
+    /// Map dev vide active sur cet appareil seulement :
+    /// sélection dev confirmée = map officielle effacée après
+    /// sauvegarde automatique, jusqu'à restauration explicite.
+    private var devBlankMapActive: Bool {
+        UserStorage.devBlankMapActive
+    }
     private var miniMapView: MiniMapView!
     private var miniMapTimer: Float = 1
     private var miniMapRadius: Float = 140
@@ -683,6 +691,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         buildCampaignUI()
         buildDevLayoutEditor()
         UserStorage.ensureDirectories()
+        if devBlankMapActive {
+            // Map vide persistante : même le fond du menu ne
+            // fait pas réapparaître la map officielle.
+            world.buildDevBlankMap()
+            playerPos = world.spawn
+            daylight = 0.78
+        }
+        refreshDevLayoutButtons()
         showScreen(.menu)
         // Game Center gracieux : échec silencieux sans
         // capability/compte, jamais de blocage du menu.
@@ -1000,10 +1016,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         devMenuButton = dev
         stack.addArrangedSubview(dev)
         let devLayout = makeButton(
-            "06 / Dev — éditeur d'agencement + Extraire",
+            "06 / Dev — effacer map + grille fixe",
             size: 13, align: .left)
         devLayout.addTarget(self, action: #selector(openDevLayoutEditor),
                             for: .touchUpInside)
+        devLayoutMenuButton = devLayout
         stack.addArrangedSubview(devLayout)
         stack.addArrangedSubview(makeRule())
         stack.addArrangedSubview(makeLabel(
@@ -1243,8 +1260,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         devLayoutRow.spacing = 7
         devLayoutRow.distribution = .fillEqually
         let devLayoutButton = makeButton(
-            "Éditeur dev — agencement", size: 12, marker: false,
+            "Dev — effacer map + grille", size: 12, marker: false,
             minHeight: 38)
+        devLayoutPauseButton = devLayoutButton
         devLayoutButton.addTarget(
             self, action: #selector(openDevLayoutEditor),
             for: .touchUpInside)
@@ -2036,6 +2054,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// Mission avec alarme/chrono/fuite : histoire ou test d'une map
     /// joueur. Tout le gameplay mission passe par ce prédicat.
     private var isMission: Bool {
+        if devBlankMapActive && !isCustom { return false }
         switch mode {
         case .story, .customMission, .contract: return true
         case .sandbox, .customSandbox, .hub, .openWorld,
@@ -2066,7 +2085,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     /// en open world ; seul l'objectif diffère (PC au QG,
     /// actes en open world).
     private var isUnifiedWorld: Bool {
-        mode == .hub || mode == .openWorld
+        !devBlankMapActive
+            && (mode == .hub || mode == .openWorld)
     }
 
     private func showScreen(_ s: Screen) {
@@ -2209,7 +2229,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         mode = .sandbox
         mission = nil
         sound.startAmbience()
-        world.buildVilla(variant: 0)
+        if devBlankMapActive {
+            world.buildDevBlankMap()
+            playerPos = world.spawn
+            objectiveOverride =
+                "Map dev vide · grille fixe 2 m · restauration dans l'éditeur dev"
+        } else {
+            world.buildVilla(variant: 0)
+        }
         daylight = 0.78 // lever du soleil, heure par défaut de la Villa Côtière
         interiorFactor = 0; interiorTarget = 0; fireLevel = 0
         particles.removeAll(); charges.removeAll(); rockets.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll(); people.removeAll()
@@ -2313,8 +2340,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             devLayoutView.bottomAnchor.constraint(
                 equalTo: view.bottomAnchor),
         ])
-        devLayoutView.onClose = { [weak self] in
-            self?.toast("Brouillon d'agencement sauvegardé")
+        devLayoutView.onClose = { [weak self] saved in
+            self?.toast(saved
+                ? "Retour au jeu — brouillon grille sauvegardé"
+                : "Retour au jeu — brouillon NON sauvegardé")
         }
         devLayoutView.onDocumentChanged = { [weak self] doc in
             self?.devLayoutDocument = doc
@@ -2325,14 +2354,283 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         devLayoutView.onImportRequest = { [weak self] in
             self?.importDevLayoutTapped()
         }
+        devLayoutView.onRestoreRequest = { [weak self] in
+            self?.confirmRestoreDevBlankMap()
+        }
+        refreshDevLayoutButtons()
     }
 
+    /// Libellés dev selon l'état local : avant effacement,
+    /// l'option annonce l'effacement ; après, la grille vide
+    /// et la restauration disponible dans l'éditeur.
+    private func refreshDevLayoutButtons() {
+        let menuTitle = devBlankMapActive
+            ? "06 / Dev — grille fixe · map vide"
+            : "06 / Dev — effacer map + grille fixe"
+        devLayoutMenuButton?.setTitle(
+            planText(menuTitle), for: .normal)
+        let pauseTitle = devBlankMapActive
+            ? "Éditeur dev — grille fixe"
+            : "Dev — effacer map + grille"
+        devLayoutPauseButton?.setTitle(
+            planText(pauseTitle), for: .normal)
+        devLayoutView?.setRestoreAvailable(devBlankMapActive)
+    }
+
+    /// Sélection de l'option dev : si la map vide est déjà
+    /// active, ouvrir directement la grille. Sinon confirmation
+    /// explicite, sauvegarde automatique, puis effacement
+    /// complet de la map officielle sur cet appareil seulement.
     @objc private func openDevLayoutEditor() {
-        if screen == .paused { showScreen(.playing) }
+        sound.play("click", volume: 0.7)
+        if devBlankMapActive {
+            presentDevLayoutEditor()
+            toast("Map dev vide — grille fixe 2 m")
+            return
+        }
+        var message = "Sur cet appareil seulement, la map "
+            + "officielle complète et les 3 emplacements "
+            + "sandbox seront effacés pour partir d'une map "
+            + "vide à agencer sur grille fixe 2 m. Avant "
+            + "l'effacement, une sauvegarde complète vérifiée "
+            + "(.vmsave) et l'extraction de l'agencement "
+            + "actuel sont écrites automatiquement dans "
+            + "Exports ; si la sauvegarde n'est pas complète, "
+            + "rien n'est effacé. Progression, cash, "
+            + "propriétés et maps du créateur sont conservés. "
+            + "Aucun effet sur le repo ni sur d'autres "
+            + "appareils. Restauration ensuite par le bouton "
+            + "« Restaurer map » de l'éditeur."
+        if currentContract != nil {
+            message += " Le contrat en cours sera abandonné "
+                + "avant la sauvegarde."
+        }
+        let alert = UIAlertController(
+            title: "Effacer la map du jeu ?",
+            message: message,
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(
+            title: "Annuler", style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: "Sauvegarder et effacer",
+            style: .destructive) { [weak self] _ in
+            self?.performDevMapErase()
+        })
+        present(alert, animated: true)
+    }
+
+    private func presentDevLayoutEditor() {
+        if screen == .paused || screen == .menu {
+            showScreen(.playing)
+        }
         devLayoutDocument = devLayoutView.document
+        refreshDevLayoutButtons()
         view.bringSubviewToFront(devLayoutView)
         devLayoutView.open(centeredAt: playerPos)
-        toast("Éditeur dev : pose des morceaux, puis Extraire")
+    }
+
+    /// Effacement dev : sauvegarde d'abord, effacement
+    /// seulement si les deux fichiers sont écrits. Annulation
+    /// ou échec de sauvegarde = rien n'est effacé.
+    private func performDevMapErase() {
+        // État campagne à jour dans la sauvegarde : contrat en
+        // cours abandonné proprement, delta et munitions sauvés.
+        if isCampaign && currentContract != nil {
+            settleContract(success: false, reason: "abandon")
+            currentContract = nil
+        }
+        if isCampaign {
+            syncAmmoToInventory()
+            saveCampaignDelta()
+        }
+        campaign.save()
+        DevLayoutStore.saveDraft(devLayoutView.document)
+        guard let backup = UserStorage.writeVerifiedExportFile(
+                prefix: "sauvegarde-avant-effacement-dev"),
+              let layoutBackup = DevLayoutStore.writeExtraction(
+                devLayoutView.document,
+                prefix: "sauvegarde-agencement-avant-effacement-dev"),
+              let layoutData = try? Data(contentsOf: layoutBackup),
+              DevLayoutDocument.decoded(layoutData) != nil
+        else {
+            toast("Sauvegarde automatique impossible — "
+                  + "effacement annulé, map intacte")
+            sound.play("empty", volume: 0.7)
+            return
+        }
+        // Sauvegardes écrites : effacement local seulement.
+        UserStorage.setDevBlankMap(
+            backup: backup, layoutBackup: layoutBackup)
+        UserStorage.removeOfficialMapPersistence()
+        let empty = DevLayoutDocument.empty()
+        devLayoutDocument = empty
+        devLayoutView.resetDocument(empty)
+        enterDevBlankWorld()
+        refreshDevLayoutButtons()
+        presentDevLayoutEditor()
+        sound.play("success", volume: 0.8)
+        toast("Map effacée sur cet appareil — sauvegarde : "
+              + backup.lastPathComponent)
+    }
+
+    /// Monde vide jouable : aucun système officiel ne doit
+    /// régénérer l'ancienne map tant que l'état dev est actif.
+    private func enterDevBlankWorld() {
+        exitVehicleState()
+        charges.removeAll(); rockets.removeAll()
+        particles.removeAll(); rubbleChunks.removeAll()
+        pendingDeposits.removeAll(); voxelBodies.removeAll()
+        bloodTrail.removeAll(); people.removeAll()
+        temporaryBarrages.removeAll()
+        currentContract = nil
+        contractObjectives = []
+        objectiveIndex = 0
+        mission = nil
+        alarmTriggered = false
+        detection = 0
+        alertLevel = 0; alertHeat = 0
+        policeLastKnownPos = nil
+        policeLastContactAge = 999
+        policeSearchTimer = 0
+        pristineKind = ""
+        pristineHashes = []
+        pristineCacheKind = ""
+        pristineSnapshotForCache = nil
+        persistedStreamChunks = []
+        mode = .hub
+        daylight = 0.78
+        objectiveOverride =
+            "Map dev vide · grille fixe 2 m · Pause = éditeur dev"
+        world.buildDevBlankMap()
+        renderer?.unloadWorldGPU()
+        playerPos = world.spawn
+        playerVel = SIMD3(0, 0, 0)
+        yaw = 0; pitch = 0
+        // Hotbar campagne sans matériaux : l'agencement se
+        // fait dans l'éditeur dev, pas en construction libre.
+        // Munitions = inventaire, jamais illimitées ici, pour
+        // ne pas écraser la progression à la resynchronisation.
+        slots = [.sledge, .torch, .knife, .pistol, .revolver,
+                 .autoPistol, .charge, .rocket]
+        chargeAmmo = campaign.state.inventory["charge"] ?? 0
+        rocketAmmo = campaign.state.inventory["rocket"] ?? 0
+        bulletAmmo = campaign.state.inventory["bullet"] ?? 24
+        rebuildHotbar()
+        updateObjectiveLabel()
+        refreshCampaignHUD()
+        showScreen(.playing)
+    }
+
+    /// Restauration claire : confirmation, extraction
+    /// automatique de l'agencement courant, restauration
+    /// sélective de la map sauvegardée. La progression
+    /// actuelle n'est jamais écrasée par l'ancienne.
+    private func confirmRestoreDevBlankMap() {
+        guard devBlankMapActive else { return }
+        guard let backup = UserStorage.devBlankBackupURL,
+              FileManager.default.fileExists(
+                atPath: backup.path) else {
+            // Sauvegarde supprimée/illisible : jamais coincé.
+            // Sortie explicite possible vers la map officielle
+            // pristine, progression conservée, ancienne map
+            // perdue seulement si la sauvegarde l'est vraiment.
+            let alert = UIAlertController(
+                title: "Sauvegarde introuvable",
+                message: "La sauvegarde d'avant effacement est "
+                    + "absente de cet appareil : la map vide "
+                    + "est conservée. Tu peux aussi sortir de "
+                    + "la map vide sans restaurer : la map "
+                    + "officielle repartira pristine, "
+                    + "progression, cash et propriétés "
+                    + "conservés, dégâts et slots sandbox "
+                    + "d'avant effacement perdus.",
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(
+                title: "Garder la map vide", style: .cancel))
+            alert.addAction(UIAlertAction(
+                title: "Sortir sans restaurer",
+                style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                _ = DevLayoutStore.writeExtraction(
+                    self.devLayoutView.document,
+                    prefix: "agencement-avant-sortie-dev")
+                UserStorage.clearDevBlankMap()
+                self.devLayoutView.isHidden = true
+                self.refreshDevLayoutButtons()
+                self.startCampaign(
+                    mode: .hub,
+                    title: self.loadingTitleFor(.hub),
+                    objective: "Map officielle pristine — "
+                        + "progression conservée")
+            })
+            present(alert, animated: true)
+            return
+        }
+        let layoutMissing = UserStorage.devBlankLayoutBackupURL
+            .map { !FileManager.default.fileExists(atPath: $0.path) }
+            ?? true
+        var message = "L'agencement actuel est d'abord extrait "
+            + "automatiquement dans Exports, puis la map "
+            + "sauvegardée avant effacement ("
+            + backup.lastPathComponent
+            + ") est restaurée sur cet appareil. "
+            + "Progression, cash, propriétés actuels et maps "
+            + "du créateur sont conservés."
+        message += layoutMissing
+            ? " L'ancien brouillon d'agencement est introuvable : "
+                + "il ne sera pas restauré."
+            : " L'ancien brouillon d'agencement est aussi restauré."
+        let alert = UIAlertController(
+            title: "Restaurer la map sauvegardée ?",
+            message: message,
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(
+            title: "Annuler", style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: "Extraire et restaurer",
+            style: .default) { [weak self] _ in
+            self?.performDevMapRestore(backup: backup)
+        })
+        present(alert, animated: true)
+    }
+
+    private func performDevMapRestore(backup: URL) {
+        guard let currentExtraction =
+                DevLayoutStore.writeExtraction(
+                    devLayoutView.document,
+                    prefix: "agencement-avant-restauration-dev")
+        else {
+            toast("Extraction de l'agencement impossible — "
+                  + "restauration annulée")
+            return
+        }
+        guard let data = try? Data(contentsOf: backup) else {
+            toast("Sauvegarde illisible — map vide conservée")
+            return
+        }
+        do {
+            _ = try UserStorage.restoreMapBackupData(data)
+        } catch {
+            toast("Sauvegarde invalide — map vide conservée, "
+                  + "rien n'a été restauré")
+            return
+        }
+        // Ancien brouillon d'agencement, s'il est lisible.
+        if let layoutURL = UserStorage.devBlankLayoutBackupURL,
+           let layoutData = try? Data(contentsOf: layoutURL),
+           let doc = DevLayoutDocument.decoded(layoutData) {
+            devLayoutDocument = doc
+            devLayoutView.resetDocument(doc)
+        }
+        UserStorage.clearDevBlankMap()
+        devLayoutView.isHidden = true
+        refreshDevLayoutButtons()
+        sound.play("success", volume: 0.8)
+        toast("Map restaurée — agencement extrait : "
+              + currentExtraction.lastPathComponent)
+        startCampaign(mode: .hub, title: loadingTitleFor(.hub),
+                      objective: "Map restaurée — progression "
+                          + "actuelle conservée")
     }
 
     @objc private func extractDevLayoutTapped() {
@@ -2350,8 +2648,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             activityItems: [url], applicationActivities: nil)
         share.popoverPresentationController?.sourceView = view
         present(share, animated: true)
-        toast("Map extraite : \(doc.pieces.count) pièce(s), "
-              + "\(url.lastPathComponent)")
+        toast("Map extraite grille 2 m : \(doc.pieces.count) "
+              + "pièce(s), \(url.lastPathComponent)")
     }
 
     private func importDevLayoutTapped() {
@@ -2450,6 +2748,18 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 pos: vehicle.pos,
                 kind: vehicle.policeID != nil ? .police : .vehicle,
                 label: vehicle.name))
+        }
+        if devBlankMapActive {
+            miniMapView.snapshot = MiniMapSnapshot(
+                playerPos: playerPos, yaw: yaw,
+                radiusMeters: radius,
+                roads: [], buildings: [], waterRects: [],
+                districts: [MiniMapDistrict(
+                    title: "Map dev vide — grille 2 m",
+                    rect: MapRect(minX: 0, maxX: 1920,
+                                  minZ: 0, maxZ: 1536))],
+                points: [], alertLevel: 0)
+            return
         }
         var districts = StreamWorld.districts.map {
             MiniMapDistrict(
@@ -2629,6 +2939,19 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func resetVillaTapped() {
+        if devBlankMapActive {
+            world.buildDevBlankMap()
+            charges.removeAll(); rockets.removeAll()
+            particles.removeAll(); rubbleChunks.removeAll()
+            pendingDeposits.removeAll(); voxelBodies.removeAll()
+            bloodTrail.removeAll(); people.removeAll()
+            playerPos = world.spawn
+            playerVel = SIMD3(0, 0, 0)
+            yaw = 0; pitch = 0
+            toast("Map dev vide déjà effacée")
+            showScreen(.playing)
+            return
+        }
         world.buildVilla(variant: 0)
         charges.removeAll(); rockets.removeAll(); particles.removeAll(); rubbleChunks.removeAll(); pendingDeposits.removeAll()
         voxelBodies.removeAll(); bloodTrail.removeAll()
@@ -2645,6 +2968,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func saveSlotTapped(_ sender: UIButton) {
+        guard !devBlankMapActive else {
+            toast("Map dev vide : slots sandbox effacés, "
+                  + "restaure la map sauvegardée d'abord")
+            return
+        }
         let data = world.encodeSave()
         do {
             try data.write(to: slotFileURL(sender.tag), options: .atomic)
@@ -2657,6 +2985,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     @objc private func loadSlotTapped(_ sender: UIButton) {
+        guard !devBlankMapActive else {
+            toast("Map dev vide : slots sandbox effacés, "
+                  + "restaure la map sauvegardée d'abord")
+            return
+        }
         guard let data = try? Data(contentsOf: slotFileURL(sender.tag)) else {
             toast("Emplacement \(sender.tag) vide")
             return
@@ -2781,14 +3114,25 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         switch newMode {
         case .story(let m):
             let def = missions[m - 1]
-            mission = def
-            daylight = def.daylight
-            world.buildVilla(variant: def.variant)
-            // Ne garder que les caméras de la mission
-            for i in world.cameras.indices where i >= def.cameraCount {
-                world.cameras[i].alive = false
+            if devBlankMapActive {
+                mission = nil
+                daylight = 0.78
+                world.buildDevBlankMap()
+                timeLeft = 0
+                objectiveOverride =
+                    "Map dev vide · grille fixe 2 m"
+            } else {
+                mission = def
+                objectiveOverride = nil
+                daylight = def.daylight
+                world.buildVilla(variant: def.variant)
+                // Ne garder que les caméras de la mission
+                for i in world.cameras.indices
+                where i >= def.cameraCount {
+                    world.cameras[i].alive = false
+                }
+                timeLeft = def.timeLimit
             }
-            timeLeft = def.timeLimit
             // Tous les outils visibles ; charge/roquette portent un
             // cadenas tant que leur mission de déblocage n'est pas faite.
             slots = [.sledge, .torch, .knife, .pistol, .charge, .rocket]
@@ -2798,8 +3142,17 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         case .sandbox:
             mission = nil
             daylight = 0.78 // lever du soleil
-            world.buildVilla(variant: 0)
-            for i in world.cameras.indices { world.cameras[i].alive = false }
+            if devBlankMapActive {
+                world.buildDevBlankMap()
+                objectiveOverride =
+                    "Map dev vide · grille fixe 2 m"
+            } else {
+                objectiveOverride = nil
+                world.buildVilla(variant: 0)
+                for i in world.cameras.indices {
+                    world.cameras[i].alive = false
+                }
+            }
             timeLeft = 0
             slots = [.sledge, .torch, .knife, .pistol, .revolver,
                      .autoPistol, .charge, .rocket,
@@ -2808,6 +3161,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             rocketAmmo = -1
             bulletAmmo = -1
         case .customMission, .customSandbox:
+            objectiveOverride = nil
             // Recharger l'instantané pré-test : chaque test (et chaque
             // recommencer) repart de la map intacte, objets compris.
             if let snapshot = editorSnapshotData {
@@ -4866,10 +5220,55 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 isObjective: isObjective))
         }
         // Agencement dev : pièces posées par Noam, visibles en
-        // aperçu 3D comme en jeu (brouillon local).
-        if devLayoutView != nil, !devLayoutView.isHidden {
+        // aperçu 3D et, en map vide, directement dans le jeu
+        // après fermeture de l'éditeur (retour au jeu).
+        if (devBlankMapActive && !isCustom
+                && screen != .editor && screen != .mapList)
+            || (devLayoutView != nil && !devLayoutView.isHidden) {
             boxes.append(contentsOf: DevLayoutCatalog.boxes(
                 document: devLayoutDocument, cameraPos: cameraPos))
+        }
+        // Grille fixe 2 m en 3D, bornée autour du joueur :
+        // lignes exactes sur les frontières de cases, majeures
+        // orange tous les 10 m, aucune brique allouée.
+        if devBlankMapActive && screen != .menu {
+            let cell = DevLayoutGrid.cellMeters
+            let radius: Float = 64
+            let minCellX = max(0, Int(floor(
+                (playerPos.x - radius) / cell)))
+            let maxCellX = min(960, Int(ceil(
+                (playerPos.x + radius) / cell)))
+            let minCellZ = max(0, Int(floor(
+                (playerPos.z - radius) / cell)))
+            let maxCellZ = min(768, Int(ceil(
+                (playerPos.z + radius) / cell)))
+            let ground = World.groundMeters + 0.03
+            for gx in minCellX...maxCellX {
+                let x = Float(gx) * cell
+                let major = gx.isMultiple(of: 5)
+                boxes.append(BoxInstance(
+                    center: SIMD3(x, ground, playerPos.z),
+                    size: SIMD3(major ? 0.14 : 0.06, 0.05,
+                                radius * 2),
+                    yaw: 0, pitch: 0,
+                    color: major
+                        ? SIMD4(1, 0.353, 0, 0.85)
+                        : SIMD4(0.957, 0.957, 0.941, 0.45),
+                    emissive: major ? 0.35 : 0.08))
+            }
+            for gz in minCellZ...maxCellZ {
+                let z = Float(gz) * cell
+                let major = gz.isMultiple(of: 5)
+                boxes.append(BoxInstance(
+                    center: SIMD3(playerPos.x, ground, z),
+                    size: SIMD3(radius * 2, 0.05,
+                                major ? 0.14 : 0.06),
+                    yaw: 0, pitch: 0,
+                    color: major
+                        ? SIMD4(1, 0.353, 0, 0.85)
+                        : SIMD4(0.957, 0.957, 0.941, 0.45),
+                    emissive: major ? 0.35 : 0.08))
+            }
         }
 
         // Caméras + cônes
@@ -6132,6 +6531,11 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
 
     private func createMap(source: String) {
+        if devBlankMapActive && source != "vide" {
+            toast("Map dev vide : copie du domaine bloquée, "
+                  + "restaure la map sauvegardée d'abord")
+            return
+        }
         guard MapStore.list().count < MapStore.maxMaps else {
             toast("Maximum \(MapStore.maxMaps) maps — supprimes-en une")
             return
@@ -8120,7 +8524,12 @@ extension GameViewController {
             self.objectiveOverride = nil
             self.mode = .sandbox
             self.mission = nil
-            self.world.buildVilla(variant: 0)
+            if self.devBlankMapActive {
+                self.world.buildDevBlankMap()
+                self.playerPos = self.world.spawn
+            } else {
+                self.world.buildVilla(variant: 0)
+            }
             self.daylight = 0.78
             self.showScreen(.mapList)
         }
@@ -8180,6 +8589,10 @@ extension GameViewController {
     }
 
     func campaignBriefingToast() -> String {
+        if devBlankMapActive {
+            return "Map dev vide — grille fixe 2 m, "
+                + "restauration dans l'éditeur dev"
+        }
         switch mode {
         case .hub:
             let unread = CampaignCatalog.visibleMails(
@@ -8343,13 +8756,15 @@ extension GameViewController {
     /// paie la génération, les suivants lisent les hashes et
     /// la réparation par chunk lit le cache.
     func schedulePristineCacheWrite() {
-        guard let snapshot = pristineSnapshotForCache,
+        guard !devBlankMapActive,
+              let snapshot = pristineSnapshotForCache,
               !pristineCacheKind.isEmpty else { return }
         pristineSnapshotForCache = nil
         let kind = pristineCacheKind
         let trophies = campaign.state.trophies
         let hashes = pristineHashes
         DispatchQueue.global(qos: .utility).async {
+            guard !UserStorage.devBlankMapActive else { return }
             let cacheURL = UserStorage.pristineCacheURL(
                 kind: kind, trophies: trophies)
             if !FileManager.default.fileExists(
@@ -8555,6 +8970,32 @@ extension GameViewController {
         temporaryBarrages.removeAll()
         barrageCooldown = 0
         pendingSpawnYaw = 0
+        if devBlankMapActive {
+            // Aucun mode officiel ne régénère l'ancienne map :
+            // hub, contrat, open world et transition tombent
+            // tous sur la map vide locale. Aucune tentative de
+            // contrat n'est comptée, progression intacte.
+            currentContract = nil
+            mission = nil
+            contractObjectives = []
+            objectiveIndex = 0
+            alertLevel = 0; alertHeat = 0
+            alarmTriggered = false
+            daylight = 0.78
+            // Slots/munitions campagne déjà posés ci-dessus :
+            // aucun matériau, aucun illimité en mode campagne.
+            pristineKind = ""
+            pristineHashes = []
+            pristineCacheKind = ""
+            pristineSnapshotForCache = nil
+            persistedStreamChunks = []
+            world.buildDevBlankMap()
+            world.simulationRect = nil
+            chunkWindow.recenter(player: world.spawn)
+            objectiveOverride =
+                "Map dev vide · grille fixe 2 m · Pause = éditeur dev"
+            return
+        }
         switch newMode {
         case .hub:
             currentContract = nil
@@ -8804,6 +9245,8 @@ extension GameViewController {
     }
 
     func saveCampaignDelta() {
+        // Map dev vide : aucun delta officiel recréé.
+        guard !devBlankMapActive else { return }
         if suppressNextDeltaSave {
             suppressNextDeltaSave = false
             return
@@ -8831,7 +9274,7 @@ extension GameViewController {
     /// mémoire. Budget frame : un chunk par tick, jamais la
     /// ville entière, le HLOD couvre l'attente.
     func updateStreamChunks() {
-        guard isUnifiedWorld,
+        guard !devBlankMapActive, isUnifiedWorld,
               pristineHashes.count == World.brickCount else { return }
         let ring = chunkWindow.ringRect
         let wanted = world.streamChunks(in: ring)
@@ -9243,6 +9686,10 @@ extension GameViewController {
     }
 
     func updateCampaign(dt: Float) {
+        if devBlankMapActive {
+            alertLevel = 0; alertHeat = 0
+            return
+        }
         updateAlert(dt: dt)
         if isUnifiedWorld {
             if chunkWindow.update(player: playerPos) {
@@ -9360,7 +9807,7 @@ extension GameViewController {
     func raiseAlert(minimum: Int, reason: String,
                     at pos: SIMD3<Float>? = nil,
                     witnessed: Bool = true) {
-        guard isCampaign else { return }
+        guard isCampaign, !devBlankMapActive else { return }
         // Chez soi hors contrat : pas d'alerte pour la sécurité
         // de sa propre propriété. Un crime contre la police
         // reste signalé par l'unité témoin elle-même.
@@ -10120,6 +10567,10 @@ extension GameViewController {
     }
 
     func buyProperty(_ property: PropertyDef) {
+        guard !devBlankMapActive else {
+            toast("Map dev vide : achat bloqué, restaure d'abord")
+            return
+        }
         let owned = campaign.state.ownsProperty(property.id)
         guard campaign.state.activeHQ != property.id else { return }
         guard owned || campaign.state.cash >= property.price else {
@@ -10322,6 +10773,11 @@ extension GameViewController {
     }
 
     @objc func repairPropertyTapped() {
+        guard !devBlankMapActive else {
+            toast("Map dev vide : aucune propriété à réparer, "
+                  + "cash conservé")
+            return
+        }
         guard isCampaign, currentContract == nil else {
             toast("Réparation impossible pendant un contrat")
             return
@@ -10349,7 +10805,8 @@ extension GameViewController {
     }
 
     func performPropertyRepair(price: Int) {
-        guard campaign.state.cash >= price else { return }
+        guard !devBlankMapActive,
+              campaign.state.cash >= price else { return }
         removeTemporaryBarrages()
         // Monde unifié : propriété possédée contenant le
         // joueur, sinon QG actif, toujours dans la même map.
@@ -10406,6 +10863,11 @@ extension GameViewController {
 
     @objc func resetMapTapped() {
         guard isCampaign else { return }
+        guard !devBlankMapActive else {
+            toast("Map dev vide déjà effacée — restauration "
+                  + "dans l'éditeur dev")
+            return
+        }
         let alert = UIAlertController(
             title: "Réinitialiser la map ?",
             message: "Conservés : cash, propriétés, QG, contrats, "
@@ -10436,6 +10898,7 @@ extension GameViewController {
     }
 
     func performMapReset(city: Bool, hubs: Bool) {
+        guard !devBlankMapActive else { return }
         if currentContract != nil {
             _ = settleContract(success: false,
                                reason: "Réinitialisation")
@@ -10563,6 +11026,10 @@ extension GameViewController {
     /// choisis redeviennent pristine ; butins de ces chunks
     /// restaurés, véhicules préservés sur place.
     @objc func repairChunksTapped() {
+        guard !devBlankMapActive else {
+            toast("Map dev vide : aucun chunk officiel à réparer")
+            return
+        }
         guard isCampaign, currentContract == nil,
               !pristineKind.isEmpty else {
             toast("Réparation par chunk : campagne libre seulement")
@@ -10668,7 +11135,8 @@ extension GameViewController {
 
     func performChunkRepair(chunks: Set<World.ChunkCoord>,
                             price: Int) {
-        guard campaign.state.cash >= price else {
+        guard !devBlankMapActive,
+              campaign.state.cash >= price else {
             toast("Cash insuffisant : \(price) €")
             return
         }
@@ -10798,6 +11266,8 @@ extension GameViewController {
             [weak self] ok in
             guard let self = self else { return }
             if ok {
+                UserStorage.clearDevBlankMap()
+                self.refreshDevLayoutButtons()
                 self.campaign.reload()
                 self.toast("Sauvegarde cloud restaurée")
                 self.startCampaign(
@@ -10815,6 +11285,11 @@ extension GameViewController {
     }
 
     func orderCampaignItemOnline(_ item: ShopItem) {
+        guard !devBlankMapActive else {
+            toast("Map dev vide : commandes bloquées, "
+                  + "restaure d'abord")
+            return
+        }
         // Réparations : service Milo immédiat, pas un colis.
         if item.id == "repair-vehicle" || item.id == "repair-world" {
             buyCampaignItem(item)
@@ -10834,7 +11309,7 @@ extension GameViewController {
     /// Vérifie les livraisons arrivées : toast + mail implicite
     /// via le badge commandes du PC, colis récupérable au QG.
     func updateDeliveries(dt: Float) {
-        guard isCampaign else { return }
+        guard isCampaign, !devBlankMapActive else { return }
         deliveryTimer -= dt
         guard deliveryTimer <= 0 else { return }
         deliveryTimer = 1
@@ -10879,6 +11354,10 @@ extension GameViewController {
     }
 
     func buyDealerVehicle(_ vehicle: VehicleDef) {
+        guard !devBlankMapActive else {
+            toast("Map dev vide : achat bloqué, restaure d'abord")
+            return
+        }
         guard campaign.state.cash >= vehicle.price else {
             toast("Cash insuffisant pour \(vehicle.title)")
             sound.play("empty", volume: 0.7)
@@ -11503,6 +11982,7 @@ extension GameViewController {
 
     func spawnPeopleForMode() {
         people.removeAll()
+        if devBlankMapActive && !isCustom { return }
         let civilianShirts: [SIMD4<Float>] = [
             SIMD4(0.75, 0.30, 0.22, 1), SIMD4(0.25, 0.45, 0.75, 1),
             SIMD4(0.30, 0.62, 0.35, 1), SIMD4(0.85, 0.70, 0.25, 1),
@@ -11722,7 +12202,8 @@ extension GameViewController {
         }
         // Police à pied : renforts bornés par étoile, sur routes.
         peopleSpawnTimer -= dt
-        if isCampaign && alertLevel >= 2 && peopleSpawnTimer <= 0
+        if isCampaign && !devBlankMapActive
+            && alertLevel >= 2 && peopleSpawnTimer <= 0
             && !ownerSecurityExempt(at: playerPos) {
             peopleSpawnTimer = 7
             let footPolice = people.filter {
@@ -12148,6 +12629,8 @@ extension GameViewController: UIDocumentPickerDelegate {
         }
         do {
             let count = try UserStorage.importExportData(data)
+            UserStorage.clearDevBlankMap()
+            refreshDevLayoutButtons()
             campaign.reload()
             sound.play("success", volume: 0.8)
             toast("Sauvegarde importée : \(count) fichiers")
