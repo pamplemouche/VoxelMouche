@@ -278,11 +278,14 @@ extension World {
              size: SIMD3(w, h, d), color: color))
     }
 
+    /// y = ancien centre ; le coffret secret est posé sur son
+    /// support (sol 3,3 ou sous-sol 0,9), jamais flottant.
     func secretLoot(_ index: Int, _ x: Float, _ y: Float, _ z: Float) {
+        let centerY = y < 2 ? 1.26 : y - 0.64
         loot.append(LootItem(
-            pos: SIMD3(x, y, z),
+            pos: SIMD3(x, centerY, z),
             name: "Secret Cap-Saphir \(index)",
-            value: 300 + index * 25))
+            value: 300 + index * 25, kind: .secret, yaw: 0))
     }
 
     // MARK: - Hub Hangar Côtier
@@ -346,7 +349,8 @@ extension World {
         marker("ponton", 48.0, 3.6, 112.0)
         marker("disque", 38.0, 4.4, 45.0)
         loot.append(LootItem(pos: SIMD3(38, 4.4, 45),
-                             name: "Disque dur chiffré", value: 0))
+                             name: "Disque dur chiffré", value: 0,
+                             kind: .drive, yaw: 0))
         secretLoot(1, 64, 4.4, 32)
         for (tx, tz) in [(260, 300), (720, 280), (260, 700), (720, 700)] {
             tree(tx, tz)
@@ -400,8 +404,9 @@ extension World {
         fill(668, 692, g + 13, g + 15, 548, 568, Mat.gold)
         marker("coffre", 68.0, 4.2, 55.8)
         marker("cabane", 68.0, 4.2, 64.0)
-        loot.append(LootItem(pos: SIMD3(68, 4.6, 58),
-                             name: "Indice Zénith BTP", value: 500))
+        loot.append(LootItem(pos: SIMD3(68, 5.05, 55.8),
+                             name: "Indice Zénith BTP", value: 500,
+                             kind: .evidence, yaw: 0))
         crate(560, g + 1, 500, 12)
         crate(800, g + 1, 520, 12)
         propaneTanks = [SIMD3(62, 4.2, 62)]
@@ -435,10 +440,12 @@ extension World {
         }
         crate(580, g + 1, 460, 14)
         crate(800, g + 1, 560, 14)
-        loot.append(LootItem(pos: SIMD3(58.7, 4.6, 46.7),
-                             name: "Caisse du dépôt 1", value: 900))
-        loot.append(LootItem(pos: SIMD3(80.7, 4.6, 56.7),
-                             name: "Caisse du dépôt 2", value: 900))
+        loot.append(LootItem(pos: SIMD3(58.7, 5.1, 46.7),
+                             name: "Caisse du dépôt 1", value: 900,
+                             kind: .crate, yaw: 0.4))
+        loot.append(LootItem(pos: SIMD3(80.7, 5.1, 56.7),
+                             name: "Caisse du dépôt 2", value: 900,
+                             kind: .crate, yaw: -0.3))
         alarmPanelZ(686, g + 12, 679)
         alarmPanels = [AlarmPanel(pos: SIMD3(68.7, 5.0, 67.9), yaw: Float.pi)]
         marker("alarme", 68.7, 5.0, 67.9)
@@ -478,9 +485,10 @@ extension World {
         crate(840, g + 1, 540, 14)
         crate(830, g + 15, 540, 14)
         // Devant les caisses, pas encastrée dans la pile.
-        loot.append(LootItem(pos: SIMD3(83.7, 4.4, 56.4),
-                             name: "Preuve de cargaison", value: 800))
-        marker("cargaison", 83.7, 4.4, 56.4)
+        loot.append(LootItem(pos: SIMD3(83.7, 3.65, 56.4),
+                             name: "Preuve de cargaison", value: 800,
+                             kind: .evidence, yaw: 0))
+        marker("cargaison", 83.7, 3.65, 56.4)
         propaneTanks = [SIMD3(82, 4.2, 58), SIMD3(85, 4.2, 58),
                         SIMD3(83.5, 4.2, 60)]
         for (px, pz) in [(814, 574), (844, 574), (829, 594)] {
@@ -508,9 +516,10 @@ extension World {
         buildVilla(variant: 2)
         // Devant la face ouest du bloc métallique de la chambre
         // forte (x 90–94,1), visible et ramassable, pas dedans.
-        loot.append(LootItem(pos: SIMD3(88.8, 1.4, 58),
-                             name: "Disque dur chiffré", value: 0))
-        marker("disque", 88.8, 1.4, 58)
+        loot.append(LootItem(pos: SIMD3(88.8, 1.2, 58),
+                             name: "Disque dur chiffré", value: 0,
+                             kind: .drive, yaw: -Float.pi / 2))
+        marker("disque", 88.8, 1.2, 58)
         marker("bibliotheque", 74, 4.1, 49.4)
         secretLoot(5, 70, 1.4, 58)
         _ = compactAllocatedBricks()
@@ -564,8 +573,9 @@ extension World {
             fill(164, 196, g + 1, g + 18, 904, 924, Mat.metal)
             // À l'ouest du bloc métallique (x 16,4–19,6, z 90,4–92,4),
             // pas encastrée dedans.
-            loot.append(LootItem(pos: SIMD3(15.6, 4.4, 91.4),
-                                 name: "Clé des docks", value: 400))
+            loot.append(LootItem(pos: SIMD3(15.6, 3.65, 91.4),
+                                 name: "Clé des docks", value: 400,
+                                 kind: .key, yaw: -Float.pi / 2))
             // Dépôt carburant.
             for (fx, fz) in [(420, 960), (470, 960), (445, 1000)] {
                 fill(fx, fx + 34, g + 1, g + 30, fz, fz + 34, Mat.white)
@@ -618,8 +628,9 @@ extension World {
             // Serveur comptable Varenne.
             building(1340, 1480, 840, 960, height: 44,
                      wall: Mat.metal, roof: Mat.roof, doorX: 1410)
-            loot.append(LootItem(pos: SIMD3(140, 4.4, 92),
-                                 name: "Serveur comptable", value: 2500))
+            loot.append(LootItem(pos: SIMD3(140, 3.95, 92),
+                                 name: "Serveur comptable", value: 2500,
+                                 kind: .server, yaw: Float.pi))
             marker("serveur", 140, 3.3, 92)
             _ = compactAllocatedBricks()
         }
@@ -633,8 +644,9 @@ extension World {
                      wall: Mat.marble, roof: Mat.roof, doorX: 1310)
             fill(1260, 1360, g - 20, g - 1, 960, 1000, Mat.air)
             fill(1260, 1360, g - 22, g - 21, 960, 1000, Mat.concrete)
-            loot.append(LootItem(pos: SIMD3(132, 4.4, 108),
-                                 name: "Réserve de preuves", value: 4000))
+            loot.append(LootItem(pos: SIMD3(132, 3.75, 108),
+                                 name: "Réserve de preuves", value: 4000,
+                                 kind: .reserve, yaw: Float.pi))
             marker("banque", 128, 3.3, 104)
             marker("preuves", 132, 3.3, 108)
             // Fosse reliée à la banque : passage nord + escalier
@@ -693,7 +705,7 @@ extension World {
                 (152, 4.4, 28), (124, 4.4, 44), (148, 4.4, 72),
                 (112, 4.4, 108), (149, 4.4, 90), (136, 4.4, 86),
                 (60, 4.4, 96), (96, 4.4, 74), (80, 4.8, 48),
-                (31, 4.4, 52), (70, 1.4, 58), (15, 4.4, 90),
+                (31, 4.4, 52), (70, 4.4, 58), (15, 4.4, 90),
                 (110, 4.4, 94), (56, 4.3, 11)
             ]
             for (i, spot) in secretSpots.enumerated() {
@@ -855,8 +867,9 @@ extension World {
             marker("ville-est", 403, 3.3, 92)
             car(4030, 920, g + 1, alongX: true, length: 47, width: 17,
                 color: Mat.yellow, name: "Break Ville Est")
-            loot.append(LootItem(pos: SIMD3(416, 4.4, 107),
-                                 name: "Cache Ville Est", value: 1200))
+            loot.append(LootItem(pos: SIMD3(416, 3.75, 107),
+                                 name: "Cache Ville Est", value: 1200,
+                                 kind: .crate, yaw: 0))
         }
         // Port profond, front de mer du Centre-Ville
         withBuildOffset(dxMeters: 1216, dzMeters: 640) {
@@ -869,8 +882,9 @@ extension World {
             building(4880, 5120, 1900, 2060, height: 46,
                      wall: Mat.metal, roof: Mat.roof, doorX: 5000)
             marker("port-est", 524, 3.3, 196)
-            loot.append(LootItem(pos: SIMD3(500, 4.4, 198),
-                                 name: "Cache du port Est", value: 1800))
+            loot.append(LootItem(pos: SIMD3(500, 3.75, 198),
+                                 name: "Cache du port Est", value: 1800,
+                                 kind: .crate, yaw: 0))
         }
         // Lac et forêt, ouest
         withBuildOffset(dxMeters: 32, dzMeters: 416) {
@@ -895,8 +909,9 @@ extension World {
             marker("village-sud", 404, 3.3, 350)
             car(4040, 3500, g + 1, alongX: true, length: 45, width: 18,
                 color: Mat.red, name: "Sportive Village Sud")
-            loot.append(LootItem(pos: SIMD3(404, 4.4, 364),
-                                 name: "Cache Village Sud", value: 1000))
+            loot.append(LootItem(pos: SIMD3(404, 3.75, 364),
+                                 name: "Cache Village Sud", value: 1000,
+                                 kind: .crate, yaw: 0))
         }
         // Station balnéaire, front de mer est sud
         withBuildOffset(dxMeters: 1216, dzMeters: 608) {
@@ -909,8 +924,9 @@ extension World {
             marker("station-sud", 540, 3.3, 424)
             car(5400, 4260, g + 1, alongX: true, length: 53, width: 21,
                 color: Mat.black, van: true, name: "Van Station Sud")
-            loot.append(LootItem(pos: SIMD3(522, 4.4, 409),
-                                 name: "Cache Station Sud", value: 2200))
+            loot.append(LootItem(pos: SIMD3(522, 3.75, 409),
+                                 name: "Cache Station Sud", value: 2200,
+                                 kind: .crate, yaw: 0))
         }
         cameras.append(contentsOf: [
             CameraUnit(pos: SIMD3(1489, 8, 1029), baseYaw: Float.pi,

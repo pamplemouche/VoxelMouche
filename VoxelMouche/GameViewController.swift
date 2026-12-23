@@ -340,6 +340,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var devFrameWindow: [Float] = []
     private var devLabelTimer = 0
     private var devButtons: [UIButton] = []
+    private var devLayoutView: DevLayoutEditorView!
+    private var devLayoutDocument = DevLayoutStore.loadDraft()
+    private var devLayoutImportPending = false
     private var miniMapView: MiniMapView!
     private var miniMapTimer: Float = 1
     private var miniMapRadius: Float = 140
@@ -678,6 +681,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         buildMapList()
         buildEditor()
         buildCampaignUI()
+        buildDevLayoutEditor()
         UserStorage.ensureDirectories()
         showScreen(.menu)
         // Game Center gracieux : échec silencieux sans
@@ -995,6 +999,12 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         dev.addTarget(self, action: #selector(devToggleFPS), for: .touchUpInside)
         devMenuButton = dev
         stack.addArrangedSubview(dev)
+        let devLayout = makeButton(
+            "06 / Dev — éditeur d'agencement + Extraire",
+            size: 13, align: .left)
+        devLayout.addTarget(self, action: #selector(openDevLayoutEditor),
+                            for: .touchUpInside)
+        stack.addArrangedSubview(devLayout)
         stack.addArrangedSubview(makeRule())
         stack.addArrangedSubview(makeLabel(
             "Réf. VM-0.1.0  |  5 contrats  |  Open world  |  Créateur",
@@ -1228,6 +1238,25 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             devRow.addArrangedSubview(b)
         }
         stack.addArrangedSubview(devRow)
+        let devLayoutRow = UIStackView()
+        devLayoutRow.axis = .horizontal
+        devLayoutRow.spacing = 7
+        devLayoutRow.distribution = .fillEqually
+        let devLayoutButton = makeButton(
+            "Éditeur dev — agencement", size: 12, marker: false,
+            minHeight: 38)
+        devLayoutButton.addTarget(
+            self, action: #selector(openDevLayoutEditor),
+            for: .touchUpInside)
+        let devExtractButton = makeButton(
+            "Extraire la map", size: 12, primary: true,
+            marker: false, minHeight: 38)
+        devExtractButton.addTarget(
+            self, action: #selector(extractDevLayoutTapped),
+            for: .touchUpInside)
+        devLayoutRow.addArrangedSubview(devLayoutButton)
+        devLayoutRow.addArrangedSubview(devExtractButton)
+        stack.addArrangedSubview(devLayoutRow)
         refreshDevButtons()
     }
 
@@ -2268,6 +2297,70 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         refreshDevButtons()
         toast(devMiniMapEnabled ? "Mini-map affichée"
                                 : "Mini-map masquée")
+    }
+
+    private func buildDevLayoutEditor() {
+        devLayoutView = DevLayoutEditorView(document: devLayoutDocument)
+        devLayoutView.isHidden = true
+        devLayoutView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(devLayoutView)
+        NSLayoutConstraint.activate([
+            devLayoutView.leadingAnchor.constraint(
+                equalTo: view.leadingAnchor),
+            devLayoutView.trailingAnchor.constraint(
+                equalTo: view.trailingAnchor),
+            devLayoutView.topAnchor.constraint(equalTo: view.topAnchor),
+            devLayoutView.bottomAnchor.constraint(
+                equalTo: view.bottomAnchor),
+        ])
+        devLayoutView.onClose = { [weak self] in
+            self?.toast("Brouillon d'agencement sauvegardé")
+        }
+        devLayoutView.onDocumentChanged = { [weak self] doc in
+            self?.devLayoutDocument = doc
+        }
+        devLayoutView.onExtract = { [weak self] doc in
+            self?.shareDevLayoutExtraction(doc)
+        }
+        devLayoutView.onImportRequest = { [weak self] in
+            self?.importDevLayoutTapped()
+        }
+    }
+
+    @objc private func openDevLayoutEditor() {
+        if screen == .paused { showScreen(.playing) }
+        devLayoutDocument = devLayoutView.document
+        view.bringSubviewToFront(devLayoutView)
+        devLayoutView.open(centeredAt: playerPos)
+        toast("Éditeur dev : pose des morceaux, puis Extraire")
+    }
+
+    @objc private func extractDevLayoutTapped() {
+        shareDevLayoutExtraction(devLayoutView.document)
+    }
+
+    private func shareDevLayoutExtraction(_ doc: DevLayoutDocument) {
+        devLayoutDocument = doc
+        DevLayoutStore.saveDraft(doc)
+        guard let url = DevLayoutStore.writeExtraction(doc) else {
+            toast("Extraction impossible")
+            return
+        }
+        let share = UIActivityViewController(
+            activityItems: [url], applicationActivities: nil)
+        share.popoverPresentationController?.sourceView = view
+        present(share, animated: true)
+        toast("Map extraite : \(doc.pieces.count) pièce(s), "
+              + "\(url.lastPathComponent)")
+    }
+
+    private func importDevLayoutTapped() {
+        devLayoutImportPending = true
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.json, .data], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        present(picker, animated: true)
     }
 
     /// Source unique de visibilité mini-map : activée ET en jeu
@@ -4439,53 +4532,70 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         updateObjectiveLabel()
     }
 
-    private func updateLootAndEscape(dt: Float) {
-        let center = playerPos + SIMD3(0, 0.8, 0)
+    /// Butin le plus proche ramassable au prompt (2,4 m du
+    /// centre du modèle, à pied). Aucun ramassage automatique :
+    /// Noam voit le vrai modèle et choisit de le prendre.
+    private func nearbyLootIndex() -> Int? {
+        guard screen == .playing, drivingIndex == nil else { return nil }
+        let center = playerPos + SIMD3(0, 0.9, 0)
+        var best: (Int, Float)? = nil
         for i in world.loot.indices where !world.loot[i].taken {
-            if simd_length(world.loot[i].pos - center) < 1.3 {
-                world.loot[i].taken = true
-                lootTaken += 1
-                money += world.loot[i].value
-                if isCampaign && currentContract == nil
-                    && !world.loot[i].name.hasPrefix("Secret Cap-Saphir") {
-                    // Butin libre hub/open world : cash immédiat,
-                    // jamais perdu au rechargement.
-                    let value = world.loot[i].value
-                    campaign.update { state in
-                        state.cash += value
-                        state.totalEarned += value
-                    }
-                    money -= value
-                }
-                if isCampaign
-                    && world.loot[i].name.hasPrefix("Secret Cap-Saphir") {
-                    let secretName = world.loot[i].name
-                    let secretValue = world.loot[i].value
-                    campaign.update { state in
-                        if !state.secrets.contains(secretName) {
-                            state.secrets.append(secretName)
-                            state.cash += secretValue
-                            state.totalEarned += secretValue
-                        }
-                    }
-                }
-                if isCampaign {
-                    GameCenterService.shared.syncProgress(
-                        state: campaign.state)
-                }
-                sound.play("pickup", volume: 0.9)
-                toast("\(world.loot[i].name) : +\(world.loot[i].value) €")
-                if isMission {
-                    moneyLabel.text = planText("  \(money) €  ")
-                    moneyLabel.isHidden = false
-                    if !alarmTriggered {
-                        triggerAlarm(reason: "Le vol a été détecté !")
-                    }
-                    updateObjectiveLabel()
+            let dist = simd_length(world.loot[i].pos - center)
+            if dist < 2.4, dist < (best?.1 ?? .infinity) {
+                best = (i, dist)
+            }
+        }
+        return best?.0
+    }
+
+    @discardableResult
+    private func collectLoot(at i: Int) -> Bool {
+        guard world.loot.indices.contains(i),
+              !world.loot[i].taken else { return false }
+        world.loot[i].taken = true
+        lootTaken += 1
+        money += world.loot[i].value
+        if isCampaign && currentContract == nil
+            && !world.loot[i].name.hasPrefix("Secret Cap-Saphir") {
+            let value = world.loot[i].value
+            campaign.update { state in
+                state.cash += value
+                state.totalEarned += value
+            }
+            money -= value
+        }
+        if isCampaign
+            && world.loot[i].name.hasPrefix("Secret Cap-Saphir") {
+            let secretName = world.loot[i].name
+            let secretValue = world.loot[i].value
+            campaign.update { state in
+                if !state.secrets.contains(secretName) {
+                    state.secrets.append(secretName)
+                    state.cash += secretValue
+                    state.totalEarned += secretValue
                 }
             }
         }
+        if isCampaign {
+            GameCenterService.shared.syncProgress(
+                state: campaign.state)
+            saveCampaignDelta()
+        }
+        sound.play("pickup", volume: 0.9)
+        toast("\(world.loot[i].name) : +\(world.loot[i].value) €")
+        if isMission {
+            moneyLabel.text = planText("  \(money) €  ")
+            moneyLabel.isHidden = false
+            if !alarmTriggered {
+                triggerAlarm(reason: "Le vol a été détecté !")
+            }
+            updateObjectiveLabel()
+        }
+        refreshCampaignHUD()
+        return true
+    }
 
+    private func updateLootAndEscape(dt: Float) {
         guard let def = mission else { return }
 
         if alarmTriggered {
@@ -4735,42 +4845,31 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         var boxes: [BoxInstance] = []
         var cones: [ConeMesh] = []
 
-        // Butin scintillant. Les objets d'objectif nommés sont
-        // cyan avec un faisceau vertical, distincts du butin orange.
+        // Vrais modèles 3D voxel des objets à voler, posés à
+        // leur emplacement logique (tableau, lingot, disque,
+        // caisse, trophée, preuve, clé, serveur, réserve…).
+        // Objectifs cyan + faisceau, butin ordinaire liseré orange.
         let objectiveLoot: Set<String> = [
             "Disque dur chiffré", "Preuve de cargaison",
             "Indice Zénith BTP", "Clé des docks",
             "Serveur comptable", "Réserve de preuves",
         ]
-        for (i, item) in world.loot.enumerated() where !item.taken {
-            let bobY = sin(elapsed * 2.2 + Float(i) * 1.3) * 0.07
+        for item in world.loot where !item.taken {
             let isObjective = objectiveLoot.contains(item.name)
-            // Culling : la map streamée accumule les butins des
-            // chunks visités, seuls les proches coûtent des boîtes.
-            if !isObjective {
-                let dx = item.pos.x - cameraPos.x
-                let dz = item.pos.z - cameraPos.z
-                guard dx * dx + dz * dz <= 130 * 130 else {
-                    continue
-                }
+            let dx = item.pos.x - cameraPos.x
+            let dz = item.pos.z - cameraPos.z
+            guard dx * dx + dz * dz <= 130 * 130 else {
+                continue
             }
-            boxes.append(BoxInstance(
-                center: item.pos + SIMD3(0, bobY, 0),
-                size: isObjective ? SIMD3(0.52, 0.36, 0.52)
-                                  : SIMD3(0.44, 0.30, 0.44),
-                yaw: elapsed * 1.3 + Float(i),
-                pitch: 0,
-                color: isObjective ? SIMD4(0, 0.85, 1, 1)
-                                   : SIMD4(1, 0.353, 0, 1),
-                emissive: isObjective ? 0.95 : 0.55))
-            if isObjective {
-                boxes.append(BoxInstance(
-                    center: item.pos + SIMD3(0, 0.85, 0),
-                    size: SIMD3(0.07, 1.7, 0.07),
-                    yaw: 0, pitch: 0,
-                    color: SIMD4(0, 0.85, 1, 1),
-                    emissive: 0.8))
-            }
+            boxes.append(contentsOf: LootModels.boxes(
+                item: item, time: elapsed,
+                isObjective: isObjective))
+        }
+        // Agencement dev : pièces posées par Noam, visibles en
+        // aperçu 3D comme en jeu (brouillon local).
+        if devLayoutView != nil, !devLayoutView.isHidden {
+            boxes.append(contentsOf: DevLayoutCatalog.boxes(
+                document: devLayoutDocument, cameraPos: cameraPos))
         }
 
         // Caméras + cônes
@@ -6054,7 +6153,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             // Un butin de départ au centre : la map est testable tout
             // de suite, le joueur construit autour.
             let center = meta.bounds.centerMeters
-            world.loot = [LootItem(pos: center + SIMD3(0, 0.85, 0),
+            world.loot = [LootItem(pos: center + SIMD3(0, 0.45, 0),
                                    name: "Butin 1", value: 1000)]
         } else {
             world.buildVilla(variant: 0)
@@ -6170,7 +6269,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         meta.spawn = Vec3Data(world.spawn)
         meta.escape = Vec3Data(world.escapeCenter)
         meta.loot = world.loot.map {
-            LootData(pos: Vec3Data($0.pos), name: $0.name, value: $0.value)
+            LootData(pos: Vec3Data($0.pos), name: $0.name,
+                     value: $0.value, kind: $0.modelKind.rawValue,
+                     yaw: $0.yaw)
         }
         meta.cameras = world.cameras.map {
             CameraData(pos: Vec3Data($0.pos), baseYaw: $0.baseYaw,
@@ -6191,7 +6292,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
     private func applyMetaToWorld(_ meta: CustomMapMeta) {
         world.loot = meta.loot.map {
-            LootItem(pos: $0.pos.simd, name: $0.name, value: $0.value)
+            LootItem(pos: $0.pos.simd, name: $0.name, value: $0.value,
+                     kind: $0.kind.flatMap(LootModelKind.init(rawValue:)),
+                     yaw: $0.yaw ?? 0)
         }
         world.cameras = meta.cameras.map {
             CameraUnit(pos: $0.pos.simd, baseYaw: $0.baseYaw,
@@ -6227,7 +6330,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             meta.escape = Vec3Data(meta.escape.simd + om)
             meta.loot = meta.loot.map {
                 LootData(pos: Vec3Data($0.pos.simd + om),
-                         name: $0.name, value: $0.value)
+                         name: $0.name, value: $0.value,
+                         kind: $0.kind, yaw: $0.yaw)
             }
             meta.cameras = meta.cameras.map {
                 CameraData(pos: Vec3Data($0.pos.simd + om),
@@ -7392,7 +7496,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             pushEditorUndo(.objects(currentObjectSnapshot()))
             let n = world.loot.count + 1
             world.loot.append(LootItem(pos: pos, name: "Butin \(n)",
-                                       value: 1000))
+                                       value: 1000, kind: .crate,
+                                       yaw: yaw))
             editorSelection = .loot(world.loot.count - 1)
             toast("Butin \(n) placé — 1000 € (Valeur − / +)")
         case .camera:
@@ -8632,7 +8737,7 @@ extension GameViewController {
                     radius: 2.5),
                 CampaignObjective(id: "c03-disque",
                     title: "Prendre le disque dur chiffré",
-                    kind: .collect, target: SIMD3(88.8, 1.4, 58),
+                    kind: .collect, target: SIMD3(88.8, 1.2, 58),
                     radius: 3, lootName: "Disque dur chiffré"),
                 CampaignObjective(id: "c03-fuite",
                     title: "Fuir par le bateau ou le portail",
@@ -8980,6 +9085,10 @@ extension GameViewController {
            objective.kind == .interact,
            simd_length(playerPos - objective.target) < objective.radius + 1 {
             completeCurrentObjective()
+            return
+        }
+        if let lootIndex = nearbyLootIndex() {
+            collectLoot(at: lootIndex)
         }
     }
 
@@ -9036,6 +9145,11 @@ extension GameViewController {
             alertLabel.isHidden = true
         }
         var prompt: String? = nil
+        if screen == .playing && drivingIndex == nil && !isCampaign,
+           let lootIndex = nearbyLootIndex() {
+            let item = world.loot[lootIndex]
+            prompt = "Prendre — \(item.name) (\(item.value) €)"
+        }
         if screen == .playing && drivingIndex == nil && isCampaign {
             if isUnifiedWorld,
                let pc = world.campaignMarkers["pc"],
@@ -9067,6 +9181,9 @@ extension GameViewController {
                       simd_length(playerPos - objective.target)
                         < objective.radius + 1 {
                 prompt = objective.title
+            } else if let lootIndex = nearbyLootIndex() {
+                let item = world.loot[lootIndex]
+                prompt = "Prendre — \(item.name) (\(item.value) €)"
             }
         }
         if let prompt = prompt, vehiclePromptButton.isHidden {
@@ -12011,7 +12128,22 @@ extension GameViewController: UIDocumentPickerDelegate {
         didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first,
               let data = try? Data(contentsOf: url) else {
+            devLayoutImportPending = false
             toast("Fichier illisible")
+            return
+        }
+        if devLayoutImportPending {
+            devLayoutImportPending = false
+            guard let doc = DevLayoutDocument.decoded(data) else {
+                toast("Import agencement refusé : format invalide")
+                return
+            }
+            devLayoutDocument = doc
+            devLayoutView.setDocument(doc)
+            view.bringSubviewToFront(devLayoutView)
+            devLayoutView.open(centeredAt: playerPos)
+            sound.play("success", volume: 0.8)
+            toast("Agencement réimporté : \(doc.pieces.count) pièce(s)")
             return
         }
         do {

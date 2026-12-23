@@ -56,7 +56,7 @@ struct MapBounds: Codable, Equatable {
     }
 }
 
-struct Vec3Data: Codable {
+struct Vec3Data: Codable, Equatable {
     var x: Float
     var y: Float
     var z: Float
@@ -68,6 +68,10 @@ struct LootData: Codable {
     var pos: Vec3Data
     var name: String
     var value: Int
+    /// Modèle 3D et orientation ; optionnels pour relire les
+    /// anciennes maps VMM1 sans ces clés.
+    var kind: String? = nil
+    var yaw: Float? = nil
 }
 
 struct CameraData: Codable {

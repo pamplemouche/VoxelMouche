@@ -682,15 +682,37 @@ extension World {
                                    _ district: StreamDistrict) {
         let cx = Float(chunk.x * 32 + 16)
         let cz = Float(chunk.z * 32 + 16)
+        // Emplacement libre vérifié dans la géométrie générée :
+        // jamais encastré dans un bâtiment, une route ou l'eau.
+        func freeLootPos(_ preferred: SIMD3<Float>) -> SIMD3<Float>? {
+            let offsets: [(Float, Float)] = [
+                (0, 0), (6, 0), (-6, 0), (0, 6), (0, -6),
+                (10, 10), (-10, -10), (10, -10), (-10, 10)]
+            for (ox, oz) in offsets {
+                let pos = preferred + SIMD3(ox, 0, oz)
+                let vx = Int(pos.x * 10)
+                let vz = Int(pos.z * 10)
+                if lotFree(x0: vx - 5, x1: vx + 5,
+                           z0: vz - 5, z1: vz + 5),
+                   !isSolidAt(pos),
+                   !isSolidAt(pos + SIMD3(0, 0.8, 0)) {
+                    return pos
+                }
+            }
+            return nil
+        }
         // Butin nommé par chunk : pris une fois, jamais refarmé,
         // persistance par nom dans le delta global.
-        if StreamWorld.pick(chunk, 1200, 3) != 0 {
+        if StreamWorld.pick(chunk, 1200, 3) != 0,
+           let pos = freeLootPos(SIMD3(
+               cx, World.groundMeters + 0.45, cz + 13)) {
             let name = "Butin \(district.title) \(chunk.x)-\(chunk.z)"
             loot.append(LootItem(
-                pos: SIMD3(cx, World.groundMeters + 1.1, cz + 13),
+                pos: pos,
                 name: name,
                 value: 300 + StreamWorld.pick(chunk, 1201, 900),
-                taken: takenLootNames.contains(name)))
+                taken: takenLootNames.contains(name),
+                kind: .crate, yaw: 0))
         }
         if StreamWorld.pick(chunk, 1300, 3) == 0 {
             cameras.append(CameraUnit(
@@ -706,14 +728,16 @@ extension World {
                  sg + 1, sg + 12, chunk.z * 320 + 286,
                  chunk.z * 320 + 292, Mat.red)
         }
-        if StreamWorld.pick(chunk, 1250, 4) == 0 {
+        if StreamWorld.pick(chunk, 1250, 4) == 0,
+           let pos = freeLootPos(SIMD3(
+               cx - 11, World.groundMeters + 0.45, cz - 12)) {
             let name = "Cache \(district.title) \(chunk.x)-\(chunk.z)"
             loot.append(LootItem(
-                pos: SIMD3(cx - 11, World.groundMeters + 1.1,
-                           cz - 12),
+                pos: pos,
                 name: name,
                 value: 500 + StreamWorld.pick(chunk, 1251, 1400),
-                taken: takenLootNames.contains(name)))
+                taken: takenLootNames.contains(name),
+                kind: .crate, yaw: 0))
         }
         // Véhicule garé sur l'aire du chunk, hors bâtiments :
         // coin sud-est dégagé par les générateurs.

@@ -211,6 +211,7 @@ Varenne tient les docks.
   d'ennemis, juste le chrono et la discrétion.
 - **Audio 100 % procédural** : casse, explosion, roquette, torche, alarme
   et boucle musicale calme sont synthétisés en code (AVAudioEngine).
+- **Butins 3D + éditeur dev d'agencement + Extraire** : voir section dédiée en fin de README.
 - **Créateur de map** : jusqu'à 12 maps du joueur, depuis un terrain
   vide délimité de 36 × 32 m (sol quadrillé façon plan, haie
   périmétrale) ou une copie complète de la Villa Côtière. Édition en vol libre
@@ -500,3 +501,64 @@ l'IPA. Pour activer :
 4. Activer la capability Game Center sur l'App ID, régénérer le
    profil, et ajouter l'entitlement
    `com.apple.developer.game-center = true` à la signature.
+
+## Butins 3D et éditeur dev d'agencement
+
+- **Vrais modèles 3D voxel des trucs à voler** : tableau encadré
+  sur chevalet, pile de lingots, disque dur avec connecteur et
+  voyant, caisse cerclée étiquetée, trophée sur socle, dossier
+  de preuves, clé dorée, baie serveur à voyants, coffret de
+  réserve scellé, sculpture, bouteilles, écrin de bijoux,
+  console, coffret secret. Chaque modèle est posé à son
+  emplacement logique (bureau, coffre, chambre forte, rayonnage,
+  banque, atelier…), orienté, avec un liseré Plan de casse au
+  sol ; les objectifs gardent le faisceau cyan. Ramassage par
+  prompt « Prendre — nom (valeur €) » à pied, plus de ramassage
+  automatique en passant. Sauvegarde inchangée : le nom reste
+  l'identité persistée, type et orientation sont des champs
+  optionnels des maps du créateur (anciennes maps relues).
+- **Éditeur dev d'agencement** (menu principal « 06 / Dev » ou
+  pause dev) : uniquement de l'agencement de morceaux prêts,
+  aucune construction voxel libre. Palette par catégorie —
+  meubles, bâtiments, props, véhicules et bateaux, butins,
+  portes, lumières, végétation, routes, ponts — vue de dessus
+  tactile (poser, sélectionner, glisser pour déplacer, pincer
+  pour zoomer, glisser le fond pour naviguer), aperçu 3D dans
+  le monde, rotation par 15°, dupliquer, supprimer, hauteur,
+  couche (sol/étage/toit/sous-sol), échelle, aimantation à la
+  grille de 0,5 m, annuler/rétablir, propriétés de la pièce
+  sélectionnée, validation collisions/portes/circulation et
+  bornes affichée en continu. Brouillon sauvegardé
+  automatiquement dans `Documents/VoxelMouche/Exports/`.
+- **Bouton Extraire** : écrit
+  `voxelmouche-layout-<horodatage>.vmlayout.json` dans
+  `Exports/` et ouvre le partage iOS. Le fichier est le
+  manifeste exact de l'agencement, à donner tel quel à l'agent
+  pour intégration dans la map officielle **sans régénération
+  ni déplacement**. Bouton Importer pour réimporter un fichier
+  extrait (validation complète avant application ; aller-retour
+  extraction → réimport identique, vérifié par script).
+
+### Format `.vmlayout.json` (version 1)
+
+JSON lisible, clés triées. Champs racine : `format`
+(`VoxelMoucheDevLayout`), `version` (1), `builderVersion`,
+`createdAt`/`modifiedAt` (secondes Unix), `mapName`,
+`mapWidthMeters`/`mapDepthMeters`, `voxelSizeMeters`,
+`origin`, `pieces`, `validation` (alertes au moment de
+l'extraction), `integrationNotes`.
+
+Chaque entrée de `pieces` : `id` (unique), `kind` (morceau du
+catalogue, ex. `table`, `maison`, `bateau`, `butin-tableau`,
+`porte`, `lampadaire`, `arbre`, `route`, `pont`), `category`,
+`name`, `position` `{x, y, z}` en mètres (centre au sol de la
+pièce ; x est, z sud, y haut), `rotationY` en radians
+(0 = face vers +Z), `layer` (0 sol, 1 étage, 2 toit,
+3 sous-sol), `scale`, `metadata` (ex. `value` et `lootKind`
+pour un butin, `drivable` pour un véhicule, `openable` pour
+une porte).
+
+Intégration exacte future : créer chaque pièce du catalogue à
+sa position/rotation/couche/échelle, dans l'ordre du fichier,
+avec ses métadonnées ; ne rien régénérer, ne rien déplacer,
+signaler toute pièce impossible au lieu de la replacer.

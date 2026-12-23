@@ -159,19 +159,19 @@ check('marker("bibliotheque", 66' not in worlds
       and "target: SIMD3(66, 4.8, 46)" not in gvc,
       "ancien marqueur tableau retiré")
 
-# Butins jamais encastrés dans un volume plein, atteignables < 1,3 m
+# Butins jamais encastrés, posés sur support, prompt < 2,4 m
 estate = read("VoxelMouche/VillaCotiereEstate.swift")
-check("SIMD3(88.8, 1.4, 58)" in worlds
-      and 'marker("disque", 88.8, 1.4, 58)' in worlds
-      and "target: SIMD3(88.8, 1.4, 58)" in gvc,
+check("SIMD3(88.8, 1.2, 58)" in worlds
+      and 'marker("disque", 88.8, 1.2, 58)' in worlds
+      and "target: SIMD3(88.8, 1.2, 58)" in gvc,
       "disque chambre forte devant le bloc métal")
 check("92.5, 1.4, 58" not in worlds and "92.5, 1.4, 58" not in gvc,
       "ancienne position disque encastrée retirée")
-check("SIMD3(88.9, 1.4, 59.4)" in estate
+check("SIMD3(88.9, 1.2, 59.4)" in estate
       and "SIMD3(90.0, 1.4, 58.0)" not in estate,
       "lingot hors du bloc métal")
-check("SIMD3(15.6, 4.4, 91.4)" in worlds
-      and "SIMD3(83.7, 4.4, 56.4)" in worlds,
+check("SIMD3(15.6, 3.65, 91.4)" in worlds
+      and "SIMD3(83.7, 3.65, 56.4)" in worlds,
       "clé des docks et preuve hors volumes pleins")
 check("objectiveLoot" in gvc and "0.85, 1" in gvc,
       "visuel cyan distinct objets d'objectif")
@@ -196,22 +196,22 @@ loot_pos = [(float(x), float(y), float(z)) for x, y, z in re.findall(
     r"LootItem\(pos: SIMD3\(([\d.]+), ([\d.]+), ([\d.]+)\)", worlds)]
 loot_pos += [(float(x), float(y), float(z)) for x, y, z in re.findall(
     r"secretLoot\(\d+, ([\d.]+), ([\d.]+), ([\d.]+)\)", worlds)]
-loot_pos += [(88.9, 1.4, 59.4)]  # lingot villa
+loot_pos += [(88.9, 1.2, 59.4)]  # lingot villa
 embedded = [p for p in loot_pos
             if any(inside(*p, vol) for vol in solid_volumes)]
 check(not embedded,
       f"aucun butin contrat/hub/open world encastré ({embedded})")
 unreachable = []
 for (x, y, z) in loot_pos:
-    # Centre joueur ~0,3 m sous le butin, sol libre à 0,9 m :
-    # distance ~0,95 m < rayon de ramassage 1,3 m.
+    # Prompt à pied rayon 2,4 m : sol libre à 1,5 m du centre
+    # du modèle (y compris posé sur coffre/caisse) suffit.
     free = any(not any(inside(x + dx, y - 0.3, z + dz, vol)
                        for vol in solid_volumes)
-               for dx, dz in ((0.9, 0), (-0.9, 0), (0, 0.9), (0, -0.9)))
+               for dx, dz in ((1.5, 0), (-1.5, 0), (0, 1.5), (0, -1.5)))
     if not free:
         unreachable.append((x, y, z))
 check(not unreachable,
-      f"butins atteignables <1,3 m depuis sol libre ({unreachable})")
+      f"butins atteignables au prompt <2,4 m ({unreachable})")
 
 
 # --- Ajouts 2026-12-22 ---

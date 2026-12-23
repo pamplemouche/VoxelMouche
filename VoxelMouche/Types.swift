@@ -174,10 +174,18 @@ enum Mat {
 }
 
 struct LootItem {
-    var pos: SIMD3<Float>      // mètres, centre de l'objet
+    var pos: SIMD3<Float>      // mètres, centre du modèle 3D
     var name: String
     var value: Int             // euros
     var taken: Bool = false
+    /// Modèle 3D explicite ; nil = déduit du nom historique.
+    var kind: LootModelKind? = nil
+    /// Orientation du modèle posé (radians, 0 = face vers +Z).
+    var yaw: Float = 0
+
+    var modelKind: LootModelKind {
+        kind ?? LootModelKind.inferred(fromName: name)
+    }
 }
 
 struct CameraUnit {
