@@ -413,6 +413,90 @@ final class World {
     }
     private(set) var spawn: SIMD3<Float> = SIMD3(8, World.groundMeters, 41)
     private(set) var escapeCenter: SIMD3<Float> = SIMD3(94, 4.0, 112)
+    /// Offset de construction en voxels, actif seulement dans
+    /// `withBuildOffset` : relocalise un bloc builder cohérent
+    /// (domaine villa, docks, ateliers, centre) sur la map
+    /// littérale sans réécrire ses coordonnées locales. Toujours
+    /// multiple de 320 voxels (32 m) en open world, 0 ailleurs
+    /// (contrats et maps spéciales inchangés).
+    private(set) var buildOffsetX = 0
+    private(set) var buildOffsetZ = 0
+    /// Offset du domaine villa dans la map courante (mètres) :
+    /// (864, 704) en open world littéral, (0, 0) en contrat,
+    /// sandbox et maps spéciales. Sert à reconstruire les
+    /// battants depuis la grille après delta.
+    var estateOffsetMeters: (x: Float, z: Float) = (0, 0)
+
+    /// Construit un bloc à l'offset donné : `fill` et
+    /// `setSurfaceRect` écrivent translatés, et toutes les
+    /// entités/registres ajoutés pendant le bloc (butins,
+    /// caméras, alarmes, propane, véhicules, portes, marqueurs,
+    /// landmarks, routes, zones protégées, specs architecture)
+    /// sont translatés du même vecteur. Spawn/fuite posés dans
+    /// le bloc suivent aussi. Restauration garantie de l'offset.
+    func withBuildOffset(dxMeters: Float, dzMeters: Float,
+                         _ work: () -> Void) {
+        let dx = Int((dxMeters * 10).rounded())
+        let dz = Int((dzMeters * 10).rounded())
+        let counts = (loot.count, cameras.count, alarmPanels.count,
+                      propaneTanks.count, vehicles.count, doors.count,
+                      campaignLandmarks.count, roadRects.count,
+                      protectedRects.count, buildingSpecs.count,
+                      stairSpecs.count, roomSpecs.count)
+        let oldViolations = architectureViolations
+        let oldMarkers = campaignMarkers
+        let oldSpawn = spawn, oldEscape = escapeCenter
+        let prevX = buildOffsetX, prevZ = buildOffsetZ
+        buildOffsetX = prevX + dx
+        buildOffsetZ = prevZ + dz
+        work()
+        buildOffsetX = prevX
+        buildOffsetZ = prevZ
+        let d = SIMD3<Float>(dxMeters, 0, dzMeters)
+        func shiftRect(_ r: MapRect) -> MapRect {
+            MapRect(minX: r.minX + dxMeters, maxX: r.maxX + dxMeters,
+                    minZ: r.minZ + dzMeters, maxZ: r.maxZ + dzMeters)
+        }
+        for i in min(counts.0, loot.count)..<loot.count { loot[i].pos += d }
+        for i in min(counts.1, cameras.count)..<cameras.count { cameras[i].pos += d }
+        for i in min(counts.2, alarmPanels.count)..<alarmPanels.count { alarmPanels[i].pos += d }
+        for i in min(counts.3, propaneTanks.count)..<propaneTanks.count { propaneTanks[i] += d }
+        for i in min(counts.4, vehicles.count)..<vehicles.count { vehicles[i].pos += d }
+        // Portes : définitions déjà offset-aware (Doors.swift),
+        // pas de double translation ici.
+        for i in min(counts.6, campaignLandmarks.count)..<campaignLandmarks.count {
+            campaignLandmarks[i].center += d
+        }
+        for i in min(counts.7, roadRects.count)..<roadRects.count {
+            roadRects[i] = shiftRect(roadRects[i])
+        }
+        for i in min(counts.8, protectedRects.count)..<protectedRects.count {
+            protectedRects[i].rect = shiftRect(protectedRects[i].rect)
+        }
+        for i in min(counts.9, buildingSpecs.count)..<buildingSpecs.count {
+            buildingSpecs[i].footprint = shiftRect(buildingSpecs[i].footprint)
+            buildingSpecs[i].door += d
+        }
+        for i in min(counts.10, stairSpecs.count)..<stairSpecs.count {
+            stairSpecs[i].start += d; stairSpecs[i].end += d
+        }
+        for i in min(counts.11, roomSpecs.count)..<roomSpecs.count {
+            roomSpecs[i].center += d
+        }
+        for (id, pos) in campaignMarkers where oldMarkers[id] != pos {
+            campaignMarkers[id] = pos + d
+        }
+        if spawn != oldSpawn { spawn += d }
+        if escapeCenter != oldEscape { escapeCenter += d }
+        // Validation intra-phase en coordonnées locales : seules
+        // les portes rejetées (définitions offset-aware, réelles)
+        // survivent ; le reste est revalidé en fin de builder
+        // sur les specs translatées.
+        architectureViolations = oldViolations
+            + architectureViolations.filter {
+                !oldViolations.contains($0) && $0.contains("Porte")
+            }
+    }
     /// Vrai après le chargement d'une sauvegarde dense ancienne :
     /// le contrôleur relève alors les positions d'objets de
     /// `legacyYOffsetMeters` (ancien sol y=4 -> nouveau y=32).
@@ -428,6 +512,8 @@ final class World {
     /// Focus d'upload : les briques proches du spawn/joueur partent
     /// d'abord, le lointain suit en arrière-plan budgété.
     var uploadFocus: SIMD3<Float> = SIMD3(80, 4, 64)
+    /// Temps d'eau partagé houle/flottabilité (secondes).
+    var waterTime: Float = 0
     var uploadBudgetBricks = 1024
     /// Suivi des briques modifiées depuis le pristine : delta et
     /// réparation par chunk sans rescanner 1,5 M de briques.
@@ -699,6 +785,30 @@ final class World {
             + atlasCapacityBricks * World.brickVoxelCount
             + World.brickCount * 2 + recipes.count * 16
             + evictedSnapshotBytes
+    }
+
+    /// Table de layout littérale (image 1280×1024 ×1,5 =
+    /// 1920×1536 m, origine nord-ouest, z sud). Offsets des
+    /// blocs builders historiques, tous multiples de 32 m :
+    /// villa île centre baie, docks sud-ouest, ateliers/casse
+    /// sud, centre-ville est. Hangar nord-ouest et Cap du
+    /// Phare nord sont paramétrés par origine dans leurs
+    /// builders. Source unique pour objectifs, zones, portes
+    /// propriétés, mini-map et migration des dégâts.
+    enum LiteralLayout {
+        static let villaOffset: (x: Float, z: Float) = (864, 704)
+        static let docksOffset: (x: Float, z: Float) = (128, 1168)
+        static let ateliersOffset: (x: Float, z: Float) = (704, 1216)
+        static let centreOffset: (x: Float, z: Float) = (1472, 512)
+        static let hangarOrigin: (x: Float, z: Float) = (96, 96)
+        static let capPhareOrigin: (x: Float, z: Float) = (1248, 128)
+        static let capLointainOrigin: (x: Float, z: Float) = (1728, 160)
+        static let circuitRect = MapRect(minX: 1408, maxX: 1856,
+                                         minZ: 1120, maxZ: 1472)
+        static let bayRect = MapRect(minX: 608, maxX: 1312,
+                                     minZ: 416, maxZ: 1120)
+        static let islandRect = MapRect(minX: 832, maxX: 1088,
+                                        minZ: 672, maxZ: 864)
     }
 
     init() {
@@ -1232,6 +1342,9 @@ final class World {
         generatedStreamChunks = []
         streamEntityChunks = []
         takenLootNames = []
+        buildOffsetX = 0
+        buildOffsetZ = 0
+        estateOffsetMeters = (0, 0)
     }
 
     /// Déchargement complet avant chargement d'une autre map
@@ -1784,8 +1897,61 @@ final class World {
     /// Peint la couche de surface y=groundY sur un rectangle :
     /// recette sentinelle modifiée si la brique l'est encore
     /// (rectangle local ou surface entière), écriture voxel sinon.
+    /// Eau profonde réelle sans brique allouée : sous chaque
+    /// surface d'eau sentinelle, recettes couches eau/sable
+    /// (rive 0,9 m, large 2,1 m). Sans cela la mer n'avait
+    /// qu'un voxel d'épaisseur et nage/plongée/respiration
+    /// ne se déclenchaient jamais. Idempotent.
+    func finalizeWaterBodies() {
+        func isWaterSurface(bx: Int, bz: Int) -> Bool {
+            guard bx >= 0, bz >= 0, bx < World.brickWidth,
+                  bz < World.brickDepth else { return false }
+            let bi = brickIndex(bx: bx, by: 2, bz: bz)
+            guard brickState(bi) == .sentinel else { return false }
+            let rid = Int(brickRecipeCode(bi)) - 1
+            guard rid >= 0, rid < recipes.count else { return false }
+            let r = recipes[rid]
+            return r.surfaceMat == Mat.water
+                || r.fillMat == Mat.water
+        }
+        let deepLow = BrickRecipe.layers(
+            [UInt8](repeating: Mat.sand, count: 12)
+                + [UInt8](repeating: Mat.water, count: 4))
+        let deepMid = BrickRecipe.uniform(Mat.water)
+        let shallowLow = BrickRecipe.layers(
+            [UInt8](repeating: Mat.sand, count: 16))
+        let shallowMid = BrickRecipe.layers(
+            [UInt8](repeating: Mat.sand, count: 8)
+                + [UInt8](repeating: Mat.water, count: 8))
+        let deepLowID = UInt16(recipeID(deepLow))
+        let deepMidID = UInt16(recipeID(deepMid))
+        let shallowLowID = UInt16(recipeID(shallowLow))
+        let shallowMidID = UInt16(recipeID(shallowMid))
+        for bz in 0..<World.brickDepth {
+            for bx in 0..<World.brickWidth
+            where isWaterSurface(bx: bx, bz: bz) {
+                let shore = !isWaterSurface(bx: bx - 1, bz: bz)
+                    || !isWaterSurface(bx: bx + 1, bz: bz)
+                    || !isWaterSurface(bx: bx, bz: bz - 1)
+                    || !isWaterSurface(bx: bx, bz: bz + 1)
+                for (by, rid) in [(0, shore ? shallowLowID : deepLowID),
+                                  (1, shore ? shallowMidID : deepMidID)] {
+                    let bi = brickIndex(bx: bx, by: by, bz: bz)
+                    if brickState(bi) == .sentinel {
+                        brickCodes[bi] = World.sentinelBrickCodeBase
+                            + rid
+                    }
+                }
+            }
+        }
+        dirtyIndex = true
+        dirtyRecipes = true
+    }
+
     func setSurfaceRect(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
                         _ m: UInt8) {
+        let x0 = x0 + buildOffsetX, x1 = x1 + buildOffsetX
+        let z0 = z0 + buildOffsetZ, z1 = z1 + buildOffsetZ
         let xa = max(0, min(x0, x1)), xb = min(World.width - 1, max(x0, x1))
         let za = max(0, min(z0, z1)), zb = min(World.depth - 1, max(z0, z1))
         if xa > xb || za > zb { return }
@@ -3090,10 +3256,44 @@ final class World {
     /// `mergeVehicles` fusionne le trailer par nom au lieu de
     /// remplacer les véhicules du monde ouvert.
     @discardableResult
+    /// Zones de remap des dégâts pré-plan-littéral : rect
+    /// ancien (mètres) -> offset briques du quartier relocalisé.
+    /// Hors zone (streamé/champs/routes anciennes) : brique non
+    /// réappliquée, delta archivé en .pre-literal par l'appelant.
+    static func literalRemapBrickOffset(oldX: Float, oldZ: Float)
+        -> (x: Int, z: Int)? {
+        // Quadrants du cœur d'abord : ils sont inclus dans
+        // l'emprise historique 160x128 de la villa.
+        let zones: [(Float, Float, Float, Float, Int, Int)] = [
+            (102, 160, 82, 128, 920, 320),       // centre
+            (102, 160, 0, 82, 440, 760),         // ateliers
+            (0, 64, 82, 128, 80, 730),           // docks
+            (0, 160, 0, 128, 540, 440),          // villa
+            (64, 144, 384, 512, -20, -200),      // hangar
+            (218, 246, 140, 172, -20, 280),      // ferme
+            (248, 280, 198, 222, 640, 700),      // villa sud
+            (196, 224, 112, 136, 800, 560),      // concessionnaire
+            (160, 184, 10, 30, 480, 840),        // armurier
+            (360, 448, 60, 128, 760, 300),       // ville est
+            (480, 605, 150, 215, 760, 400),      // port est
+            (248, 312, 318, 372, 20, 260),       // lac
+            (340, 448, 320, 388, 60, 640),       // village
+            (500, 588, 390, 440, 760, 380),      // station
+            (1088, 1120, 784, 848, 100, -420),   // cap phare
+            (1712, 1776, 1248, 1312, 0, -700),   // cap lointain
+        ]
+        for z in zones where oldX >= z.0 && oldX < z.1
+            && oldZ >= z.2 && oldZ < z.3 {
+            return (z.4, z.5)
+        }
+        return nil
+    }
+
     func applyDelta(_ data: Data,
                     brickOffset: (x: Int, z: Int) = (0, 0),
                     mergeVehicles: Bool = false,
-                    accumulateAppliedIndices: Bool = false) -> Bool {
+                    accumulateAppliedIndices: Bool = false,
+                    literalRemap: Bool = false) -> Bool {
         let bytes = [UInt8](data)
         guard bytes.count >= 8, bytes[0] == 0x43, bytes[1] == 0x53,
               bytes[2] == 0x44,
@@ -3130,10 +3330,23 @@ final class World {
             guard pos + 5 <= bytes.count else { return false }
             let oldBI = u32(pos); let kind = bytes[pos + 4]; pos += 5
             guard oldBI < oldBrickCount else { return false }
-            let obx = oldBI % oldBrickWidth + brickOffset.x
+            let rawBx = oldBI % oldBrickWidth
             let otmp = oldBI / oldBrickWidth
-            let obz = otmp % oldBrickDepth + brickOffset.z
-            guard obx >= 0, obx < World.brickWidth,
+            let rawBz = otmp % oldBrickDepth
+            var zoneOffset = brickOffset
+            var dropEntry = false
+            if literalRemap {
+                if let zo = World.literalRemapBrickOffset(
+                    oldX: Float(rawBx) * 1.6 + 0.8,
+                    oldZ: Float(rawBz) * 1.6 + 0.8) {
+                    zoneOffset = zo
+                } else {
+                    dropEntry = true
+                }
+            }
+            let obx = rawBx + zoneOffset.x
+            let obz = rawBz + zoneOffset.z
+            guard !dropEntry, obx >= 0, obx < World.brickWidth,
                   obz >= 0, obz < World.brickDepth else {
                 // Brique d'ancien hub hors emprise après
                 // translation : ignorée, le reste du delta
@@ -3258,6 +3471,20 @@ final class World {
                     } else {
                         vehicles.append(vehicle)
                     }
+                }
+            } else if literalRemap {
+                vehicles = parsedVehicles.map { vehicle in
+                    var v = vehicle
+                    if let zo = World.literalRemapBrickOffset(
+                        oldX: v.pos.x, oldZ: v.pos.z) {
+                        v.pos += SIMD3(Float(zo.x) * 1.6, 0,
+                                       Float(zo.z) * 1.6)
+                    } else {
+                        // Hors zone : garé au concessionnaire,
+                        // jamais perdu ni dans la baie.
+                        v.pos = SIMD3(1489, World.groundMeters, 1036)
+                    }
+                    return v
                 }
             } else {
                 vehicles = parsedVehicles
@@ -3558,6 +3785,8 @@ final class World {
     /// coûtent rien, seuls les détails allouent.
     func fill(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
               _ z0: Int, _ z1: Int, _ m: UInt8) {
+        let x0 = x0 + buildOffsetX, x1 = x1 + buildOffsetX
+        let z0 = z0 + buildOffsetZ, z1 = z1 + buildOffsetZ
         let xa = max(0, min(x0, x1)), xb = min(World.width - 1, max(x0, x1))
         let ya = max(0, min(y0, y1)), yb = min(World.height - 1, max(y0, y1))
         let za = max(0, min(z0, z1)), zb = min(World.depth - 1, max(z0, z1))

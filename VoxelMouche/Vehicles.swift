@@ -21,6 +21,7 @@ enum VehicleKind: UInt8 {
     case sport = 0
     case estate = 1   // break 4,7 x 1,7 m
     case van = 2      // van 5,3 x 2,1 m
+    case boat = 3     // bateau 7,2 x 2,4 m, flottant
 }
 
 struct VehicleInput {
@@ -79,9 +80,11 @@ struct VehicleState {
     /// Œil conducteur (mètres locaux : droite, haut, avant).
     /// Première personne obligatoire : siège gauche, hauteur de
     /// tête, dans l'habitacle, capot visible devant.
+    var isBoat: Bool { kind == .boat }
     var driverEyeLocal: SIMD3<Float> {
         kind == .van ? SIMD3(-0.45, 1.62, 1.45)
-                     : SIMD3(-0.38, 1.22, -0.20)
+            : kind == .boat ? SIMD3(-0.35, 1.55, -0.60)
+            : SIMD3(-0.38, 1.22, -0.20)
     }
 
     var lengthM: Float { Float(lengthVox) * World.voxelSize }
@@ -244,8 +247,94 @@ extension World {
             vehicle.mass = 1.1; vehicle.maxSpeed = 23; vehicle.accel = 8.5
         case .van:
             vehicle.mass = 1.7; vehicle.maxSpeed = 19; vehicle.accel = 6.5
+        case .boat:
+            vehicle.mass = 1.4; vehicle.maxSpeed = 13; vehicle.accel = 3.4
         }
         vehicles.append(vehicle)
+    }
+
+    /// Bateau conduisible voxel : coque effilée, pont, cabine,
+    /// console. Même modèle dynamique destructible que les
+    /// voitures, sauvegarde trailer VMV1 incluse (kind 3).
+    /// cx/cz en voxels monde, baseY = ligne de flottaison basse.
+    func registerBoat(cx: Int, cz: Int, baseY: Int, yaw: Float,
+                      color: UInt8, name: String) {
+        let length = 72, width = 24, height = 20
+        var model = [UInt8](repeating: Mat.air,
+                            count: length * width * height)
+        func idx(_ ix: Int, _ iy: Int, _ iz: Int) -> Int {
+            (iy * length + iz) * width + ix
+        }
+        func fillLocal(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int,
+                       _ z0: Int, _ z1: Int, _ m: UInt8) {
+            let xa = max(0, min(x0, x1)), xb = min(width - 1, max(x0, x1))
+            let ya = max(0, min(y0, y1)), yb = min(height - 1, max(y0, y1))
+            let za = max(0, min(z0, z1)), zb = min(length - 1, max(z0, z1))
+            if xa > xb || ya > yb || za > zb { return }
+            for iy in ya...yb {
+                for iz in za...zb {
+                    for ix in xa...xb { model[idx(ix, iy, iz)] = m }
+                }
+            }
+        }
+        // Coque effilée vers l'avant (z maximal), fond plat.
+        for iz in 0..<length {
+            let taper = iz > length - 18
+                ? (iz - (length - 18)) * 10 / 18 : 0
+            let inset = taper
+            fillLocal(inset, width - 1 - inset, 0, 2, iz, iz,
+                      Mat.woodDark)
+            fillLocal(inset, inset + 1, 3, 8, iz, iz, color)
+            fillLocal(width - 2 - inset, width - 1 - inset,
+                      3, 8, iz, iz, color)
+            if iz < 8 {
+                fillLocal(0, width - 1, 3, 8, iz, iz, color)
+            }
+        }
+        fillLocal(2, width - 3, 6, 6, 6, length - 14, Mat.wood)
+        // Cabine + pare-brise + toit, console conducteur.
+        fillLocal(4, width - 5, 7, 13, 22, 26, Mat.glass)
+        fillLocal(4, 5, 7, 14, 22, 40, color)
+        fillLocal(width - 6, width - 5, 7, 14, 22, 40, color)
+        fillLocal(3, width - 4, 15, 16, 20, 42, Mat.white)
+        fillLocal(7, 12, 7, 11, 38, 42, Mat.black)
+        // Banc arrière, moteur hors-bord, feux de navigation.
+        fillLocal(4, width - 5, 7, 9, 10, 14, Mat.fabric)
+        fillLocal(9, 14, 2, 10, 0, 3, Mat.black)
+        fillLocal(0, 2, 9, 11, length - 10, length - 8, Mat.red)
+        fillLocal(width - 3, width - 1, 9, 11,
+                  length - 10, length - 8, Mat.emerald)
+        var vehicle = VehicleState(
+            name: name, kind: .boat, lengthVox: length,
+            widthVox: width, heightVox: height, model: model,
+            initialSolid: 0,
+            pos: SIMD3((Float(cx) + 0.5) * World.voxelSize,
+                       Float(baseY) * World.voxelSize,
+                       (Float(cz) + 0.5) * World.voxelSize),
+            yaw: yaw)
+        vehicle.initialSolid = vehicle.solidCount
+        vehicle.mass = 1.4; vehicle.maxSpeed = 13
+        vehicle.accel = 3.4
+        vehicles.append(vehicle)
+    }
+
+    /// Hauteur de vague analytique partagée physique/rendu :
+    /// houle douce, jamais assez forte pour noyer un ponton.
+    static func waveHeight(x: Float, z: Float, time: Float) -> Float {
+        0.055 * sin(x * 0.55 + time * 0.9)
+            + 0.045 * sin(z * 0.42 - time * 0.7)
+            + 0.03 * sin((x + z) * 0.23 + time * 0.5)
+    }
+    /// Niveau d'eau de référence (mer/baies/lacs voxel).
+    static var waterSurfaceY: Float { 3.15 }
+    /// Courant de baie : dérive lente vers le large au sud et
+    /// à l'est, nul dans les piscines et lacs fermés proches.
+    static func waterCurrent(at p: SIMD3<Float>) -> SIMD3<Float> {
+        var c = SIMD3<Float>(0, 0, 0)
+        if p.z > 430 { c.z += 0.22 }
+        if p.x > 600 { c.x += 0.18 }
+        if p.z > 1400 { c.z += 0.15 }
+        return c
     }
 
     // MARK: - Rendu (boîtes fusionnées mises en cache)
@@ -320,7 +409,7 @@ extension World {
                                      ix: Int, iy: Int, iz: Int,
                                      material: UInt8) -> Bool {
         if material == Mat.glass { return true }
-        let dashTop = v.kind == .van ? 11 : 8
+        let dashTop = v.kind == .van ? 11 : (v.isBoat ? 10 : 8)
         if iy <= dashTop { return false }
         let pillar = ix <= 1 || ix >= v.widthVox - 2
         let roof = iy >= v.heightVox - 2
@@ -332,6 +421,32 @@ extension World {
     /// coordonnées locales, transformées comme la carrosserie.
     private func cockpitBoxes(_ v: VehicleState) -> [BoxInstance] {
         let eye = v.driverEyeLocal
+        if v.isBoat {
+            // Console bateau première personne : barre, écran,
+            // pare-brise bas, aucun habitacle de voiture.
+            let darkB = SIMD4<Float>(0.10, 0.10, 0.12, 1)
+            let accentB = SIMD4<Float>(1, 0.353, 0, 1)
+            var bb: [BoxInstance] = []
+            func bbox(_ x: Float, _ y: Float, _ z: Float,
+                      _ sx: Float, _ sy: Float, _ sz: Float,
+                      _ c: SIMD4<Float>, e: Float = 0) {
+                bb.append(BoxInstance(center: SIMD3(x, y, z),
+                                      size: SIMD3(sx, sy, sz),
+                                      color: c, emissive: e))
+            }
+            bbox(eye.x, 1.05, eye.z + 0.55, 0.85, 0.55, 0.30, darkB)
+            bbox(eye.x, 1.28, eye.z + 0.48, 0.42, 0.10, 0.04,
+                 accentB, e: 0.7)
+            let wa = v.steerAngle * 2.2
+            for k in 0..<8 {
+                let a = Float(k) * Float.pi / 4 + wa
+                bbox(eye.x + cos(a) * 0.20, 1.18 + sin(a) * 0.20,
+                     eye.z + 0.38, 0.13, 0.05, 0.045, darkB)
+            }
+            bbox(eye.x, 0.72, eye.z - 0.35, 0.60, 0.75, 0.14,
+                 SIMD4(0.22, 0.22, 0.25, 1))
+            return bb
+        }
         let dark = SIMD4<Float>(0.10, 0.10, 0.12, 1)
         let trim = SIMD4<Float>(0.22, 0.22, 0.25, 1)
         let accent = SIMD4<Float>(1, 0.353, 0, 1)
@@ -1017,6 +1132,8 @@ extension World {
         let wheelFactor = clampf(1 - v.wheelDamage * 0.55, 0.35, 1)
         let maxSpeed = v.maxSpeed * engineFactor * wheelFactor
         let inWater = materialAt(v.pos + SIMD3(0, 0.3, 0)) == Mat.water
+            || (v.isBoat && materialAt(
+                v.pos + SIMD3(0, 0.55, 0)) == Mat.water)
 
         // Direction : angle cible borné par la vitesse.
         let speedAbs = abs(v.speed)
@@ -1046,8 +1163,10 @@ extension World {
                     * input.throttle * dt     // marche arrière
             }
         }
-        // Traînée + frein à main + eau.
-        let drag: Float = inWater ? 1.6 : 0.16
+        // Traînée + frein à main + eau. Bateau : glisse longue
+        // sur l'eau, quasi immobile échoué sur le sable.
+        let drag: Float = v.isBoat ? (inWater ? 0.32 : 2.6)
+            : (inWater ? 1.6 : 0.16)
         v.speed -= v.speed * drag * dt
         if input.handbrake {
             v.speed -= v.speed * min(1, 2.4 * dt)
@@ -1055,13 +1174,18 @@ extension World {
         if abs(input.throttle) < 0.05 && speedAbs < 0.25 {
             v.speed = 0
         }
-        v.speed = clampf(v.speed, -7.5, maxSpeed)
-        if inWater {
+        v.speed = clampf(v.speed, v.isBoat ? -4.5 : -7.5, maxSpeed)
+        if inWater && !v.isBoat {
+            // Voiture immergée : flotte mal, moteur noyé.
             v.speed = clampf(v.speed, -2.5, 3.5)
             v.engineDamage = clampf(v.engineDamage + dt * 0.01, 0, 1)
         }
+        if v.isBoat && !inWater {
+            v.speed = clampf(v.speed, -0.6, 0.8)
+        }
         // Adhérence latérale : dérapage seulement au frein à main.
-        let grip: Float = input.handbrake ? 2.0 : 8.5
+        let grip: Float = v.isBoat ? 1.1
+            : (input.handbrake ? 2.0 : 8.5)
         v.lateralSpeed -= v.lateralSpeed * min(1, grip * dt)
         // Tirage si roues abîmées d'un côté : léger, lisible.
         if v.wheelDamage > 0.25 && speedAbs > 3 {
@@ -1078,14 +1202,19 @@ extension World {
         for _ in 0..<substeps {
             // Bicyclette arcade : le cap tourne avec la vitesse.
             let wheelbase = max(1.6, v.lengthM * 0.62)
-            var yawRate = v.speed / wheelbase * tan(v.steerAngle)
+            var yawRate = v.isBoat
+                ? v.steerAngle * clampf(v.speed / 6, -1, 1) * 0.85
+                : v.speed / wheelbase * tan(v.steerAngle)
             if input.handbrake { yawRate *= 1.55 }
             let newYaw = v.yaw + yawRate * subDt
             // Le dérapage naît du changement de cap à vitesse.
             v.lateralSpeed += -yawRate * v.speed * subDt
                 * (input.handbrake ? 0.55 : 0.12)
-            let vel = SIMD3(sin(newYaw), 0, -cos(newYaw)) * v.speed
+            var vel = SIMD3(sin(newYaw), 0, -cos(newYaw)) * v.speed
                 + SIMD3(cos(newYaw), 0, sin(newYaw)) * v.lateralSpeed
+            if v.isBoat && inWater {
+                vel += World.waterCurrent(at: v.pos)
+            }
             var newPos = v.pos + vel * subDt
             newPos.x = clampf(newPos.x, 1.2,
                               Float(World.width) * World.voxelSize - 1.2)
@@ -1275,6 +1404,47 @@ extension World {
             }
         }
 
+        // Flottabilité : bateau sur la houle, voiture immergée
+        // qui flotte bas avant de couler moteur noyé.
+        if v.isBoat && inWater {
+            let wave = World.waveHeight(
+                x: v.pos.x, z: v.pos.z, time: waterTime)
+            let targetY = World.waterSurfaceY - 0.42 + wave
+                + clampf(abs(v.speed) / 13, 0, 1) * 0.10
+            v.pos.y += (targetY - v.pos.y) * min(1, dt * 3.2)
+            v.velY = 0
+            let bow = World.waveHeight(
+                x: v.pos.x + v.forward.x * 2.6,
+                z: v.pos.z + v.forward.z * 2.6, time: waterTime)
+            let stern = World.waveHeight(
+                x: v.pos.x - v.forward.x * 2.6,
+                z: v.pos.z - v.forward.z * 2.6, time: waterTime)
+            let port = World.waveHeight(
+                x: v.pos.x - v.right.x * 1.1,
+                z: v.pos.z - v.right.z * 1.1, time: waterTime)
+            let star = World.waveHeight(
+                x: v.pos.x + v.right.x * 1.1,
+                z: v.pos.z + v.right.z * 1.1, time: waterTime)
+            v.pitch = clampf(atan2(stern - bow, 5.2)
+                             - clampf(v.speed / 13, 0, 1) * 0.045,
+                             -0.22, 0.22)
+            v.roll = clampf(atan2(port - star, 2.2)
+                            - v.steerAngle * clampf(
+                                abs(v.speed) / 13, 0, 1) * 0.35,
+                            -0.28, 0.28)
+            vehicles[index] = v
+            return events
+        }
+        if inWater && !v.isBoat {
+            // Caisse qui flotte à moitié : suit la surface en
+            // s'enfonçant lentement, jamais de conduite normale.
+            let targetY = World.waterSurfaceY - 0.55
+                - v.engineDamage * 0.35
+            if v.pos.y < targetY {
+                v.pos.y += (targetY - v.pos.y) * min(1, dt * 1.6)
+                v.velY = 0
+            }
+        }
         // Sol / pentes / chute : quatre roues échantillonnées.
         let ext = v.solidExtents()
         let wheelLocal: [(Float, Float)] = [
@@ -1501,6 +1671,8 @@ extension World {
                 vehicle.mass = 1.1; vehicle.maxSpeed = 23; vehicle.accel = 8.5
             case .van:
                 vehicle.mass = 1.7; vehicle.maxSpeed = 19; vehicle.accel = 6.5
+            case .boat:
+                vehicle.mass = 1.4; vehicle.maxSpeed = 13; vehicle.accel = 3.4
             }
             result.append(vehicle)
         }

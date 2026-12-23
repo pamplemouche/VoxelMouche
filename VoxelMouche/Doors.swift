@@ -142,8 +142,48 @@ extension World {
 
     /// Définitions des portes de la Villa Côtière 160 x 128 m,
     /// définies avec la géométrie dans VillaCotiereEstate.swift.
-    static func estateDoorDefinitions() -> [Door] {
-        villaCotiereDoorDefinitions()
+    /// Définitions domaine, translatées si un offset de
+    /// construction est actif (villa relocalisée en open world
+    /// littéral) ; offset 0 en contrat/sandbox, inchangées.
+    func estateDoorDefinitions() -> [Door] {
+        World.villaCotiereDoorDefinitions().map { door in
+            var d = door
+            let ox = buildOffsetX != 0 || buildOffsetZ != 0
+                ? buildOffsetX : Int(estateOffsetMeters.x * 10)
+            let oz = buildOffsetX != 0 || buildOffsetZ != 0
+                ? buildOffsetZ : Int(estateOffsetMeters.z * 10)
+            if d.axis == .x {
+                d.span0 += ox; d.span1 += ox
+                d.wall0 += oz; d.wall1 += oz
+            } else {
+                d.span0 += oz; d.span1 += oz
+                d.wall0 += ox; d.wall1 += ox
+            }
+            return d
+        }
+    }
+
+    /// Portes des propriétés hors domaine : ouvertures percées
+    /// par building() (1,2x2,2 m, mur sud), battant interactif
+    /// sans aucun verrou de propriété : visite libre avant
+    /// achat, panneau à côté jamais dans le passage.
+    static func propertyDoorDefinitions() -> [Door] {
+        func d(_ name: String, _ span: Int, _ wall: Int,
+               _ style: DoorStyle) -> Door {
+            Door(name: name, axis: .x, span0: span,
+                 span1: span + 11, wall0: wall, wall1: wall + 1,
+                 baseY: World.groundY + 1, height: 22,
+                 hingeAtStart: true, swingSign: -1, style: style)
+        }
+        return [
+            d("Loft des Docks visite", 1464, 12699, .darkWood),
+            d("Atelier de l'Est visite", 8274, 12459, .darkWood),
+            d("Penthouse Centre-Ville visite", 16024, 6239, .glass),
+            d("Ferme de la plaine visite", 1984, 6099, .wood),
+            d("Villa du Sud visite", 12874, 13359, .glass),
+            d("Villa du Cap du Phare visite", 12529, 1519, .darkWood),
+            d("Villa du Cap Lointain visite", 17329, 1839, .darkWood),
+        ]
     }
 
     private func doorLeafMaterial(_ door: Door, u: Int, v: Int) -> UInt8 {
@@ -522,7 +562,7 @@ extension World {
 
     func buildDoors(placeLeaves: Bool = true) {
         doors = []
-        for definition in World.estateDoorDefinitions() {
+        for definition in estateDoorDefinitions() {
             if placeLeaves || !definition.inLegacyEstate {
                 if let door = fittedDoor(definition) {
                     doors.append(door)
@@ -541,14 +581,34 @@ extension World {
         validateDoorArchitecture()
     }
 
+    /// Battants des propriétés posés après construction des
+    /// bâtiments (jamais avant : building() perce l'air).
+    func buildPropertyDoors() {
+        for definition in World.propertyDoorDefinitions() {
+            if let door = fittedDoor(definition) {
+                doors.append(door)
+                placeDoorLeaf(door, open: false)
+            } else {
+                recordArchitectureViolation(
+                    "Porte propriété rejetée: \(definition.name)")
+            }
+        }
+    }
+
     /// Après chargement d'une grille (sandbox VMW1, map VMM1) :
     /// définitions du domaine et/ou portes placées, état reconstruit
     /// depuis la grille. Aucun format de sauvegarde ne change.
     func reconstructDoorsFromGrid(includeEstate: Bool,
+                                  includeProperties: Bool = false,
                                   custom: [Door]) {
         var result: [Door] = []
         if includeEstate {
-            for definition in World.estateDoorDefinitions() {
+            for definition in estateDoorDefinitions() {
+                result.append(reconstructedDoor(definition))
+            }
+        }
+        if includeProperties {
+            for definition in World.propertyDoorDefinitions() {
                 result.append(reconstructedDoor(definition))
             }
         }

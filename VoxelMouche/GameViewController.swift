@@ -351,6 +351,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var pitch: Float = 0
     private var onGround = false
     private var health: Float = 100
+    /// Respiration sous l'eau : 18 s, dégâts ensuite.
+    private var breath: Float = 18
+    private var wasInWater = false
+    private var splashTimer: Float = 0
     private var bobPhase: Float = 0
     private var shake: Float = 0
     private var menuOrbit: Float = 0
@@ -2324,6 +2328,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     // doublon, les autres propriétés restent
                     // épinglées au bord comme directions.
                     guard campaign.state.activeHQ != propertyID
+                        && !campaign.state.ownsProperty(propertyID)
                     else { continue }
                     points.append(MiniMapPoint(
                         pos: pos, kind: .property,
@@ -2368,46 +2373,39 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         districts.append(contentsOf: [
             MiniMapDistrict(
                 title: "Villa Côtière",
-                rect: MapRect(minX: 0, maxX: 160,
-                              minZ: 0, maxZ: 128)),
-            MiniMapDistrict(
-                title: "Docks de l'Anse",
-                rect: MapRect(minX: 0, maxX: 64,
-                              minZ: 82, maxZ: 112)),
-            MiniMapDistrict(
-                title: "Zone des Ateliers",
-                rect: MapRect(minX: 102, maxX: 160,
-                              minZ: 0, maxZ: 82)),
-            MiniMapDistrict(
-                title: "Centre-Ville",
-                rect: MapRect(minX: 102, maxX: 160,
-                              minZ: 82, maxZ: 128)),
-            MiniMapDistrict(
-                title: "Ville Est",
-                rect: MapRect(minX: 360, maxX: 448,
-                              minZ: 60, maxZ: 128)),
-            MiniMapDistrict(
-                title: "Port Est",
-                rect: MapRect(minX: 480, maxX: 605,
-                              minZ: 150, maxZ: 215)),
-            MiniMapDistrict(
-                title: "Village Sud",
-                rect: MapRect(minX: 340, maxX: 448,
-                              minZ: 320, maxZ: 388)),
-            MiniMapDistrict(
-                title: "Station Sud-Est",
-                rect: MapRect(minX: 500, maxX: 588,
-                              minZ: 390, maxZ: 440)),
+                rect: MapRect(minX: 832, maxX: 1088,
+                              minZ: 672, maxZ: 864)),
             MiniMapDistrict(
                 title: "Hangar Côtier",
-                rect: MapRect(minX: 79, maxX: 136,
-                              minZ: 392, maxZ: 450)),
+                rect: MapRect(minX: 32, maxX: 192,
+                              minZ: 32, maxZ: 192)),
+            MiniMapDistrict(
+                title: "Docks de l'Anse",
+                rect: MapRect(minX: 64, maxX: 512,
+                              minZ: 1152, maxZ: 1472)),
+            MiniMapDistrict(
+                title: "Zone des Ateliers",
+                rect: MapRect(minX: 640, maxX: 1216,
+                              minZ: 1184, maxZ: 1472)),
+            MiniMapDistrict(
+                title: "Centre-Ville",
+                rect: MapRect(minX: 1408, maxX: 1856,
+                              minZ: 384, maxZ: 1024)),
+            MiniMapDistrict(
+                title: "Baie de la Villa",
+                rect: World.LiteralLayout.bayRect),
+            MiniMapDistrict(
+                title: "Circuit Sud-Est",
+                rect: World.LiteralLayout.circuitRect),
         ])
         let waterRects = (StreamWorld.coastWaterRects + [
             MapRect(minX: 0, maxX: 1920, minZ: 1480, maxZ: 1536),
             MapRect(minX: 1880, maxX: 1920, minZ: 0, maxZ: 1536),
             MapRect(minX: 0, maxX: 640, minZ: 450, maxZ: 512),
             MapRect(minX: 615, maxX: 640, minZ: 0, maxZ: 450),
+            MapRect(minX: 0, maxX: 102, minZ: 119, maxZ: 131),
+            MapRect(minX: 161, maxX: 176, minZ: 32, maxZ: 128),
+            MapRect(minX: 0, maxX: 64, minZ: 452, maxZ: 512),
         ]).filter { $0.intersects(viewRect) }
         miniMapView.snapshot = MiniMapSnapshot(
             playerPos: playerPos, yaw: yaw,
@@ -2905,6 +2903,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var inWater: Bool {
         world.materialAt(playerPos + SIMD3(0, 0.35, 0)) == Mat.water
     }
+    private var headUnderwater: Bool {
+        world.materialAt(eyePos) == Mat.water
+    }
     private var currentKind: ToolKind {
         slots[min(selectedSlot, slots.count - 1)]
     }
@@ -2938,6 +2939,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                                  fireLevel: 0, master: 0.5)
         case .playing:
             elapsed += dt
+            world.waterTime = elapsed
             actionCooldown = max(0, actionCooldown - dt)
             swingTimer = max(0, swingTimer - dt)
             equipTimer = max(0, equipTimer - dt)
@@ -3215,9 +3217,25 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         playerVel.z += (wish.z * speed - playerVel.z) * blend
 
         if inWater {
-            playerVel.y -= 7 * dt
-            playerVel.y *= max(0, 1 - 2.2 * dt)
-            playerVel.y = max(playerVel.y, -2.2)
+            // Nage : flottabilité vers la surface, plongée en
+            // regardant vers le bas + joystick, remontée au
+            // bouton saut, courant de baie appliqué.
+            let surfaceY = World.waterSurfaceY - 1.35
+                + World.waveHeight(x: playerPos.x, z: playerPos.z,
+                                   time: elapsed)
+            let dive = pitch < -0.35 && magnitude > 0.2
+            if dive {
+                playerVel.y += (-2.6 - playerVel.y) * min(1, dt * 2.4)
+            } else if playerPos.y < surfaceY {
+                playerVel.y += (1.7 - playerVel.y) * min(1, dt * 2.0)
+            } else {
+                playerVel.y -= 5.5 * dt
+                playerVel.y *= max(0, 1 - 2.6 * dt)
+            }
+            playerVel.y = clampf(playerVel.y, -3.0, 3.8)
+            let current = World.waterCurrent(at: playerPos)
+            playerVel.x += current.x * dt
+            playerVel.z += current.z * dt
         } else {
             playerVel.y = max(playerVel.y - 22 * dt, -32)
         }
@@ -3279,6 +3297,51 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         } else if health > 0 && health < 100 {
             health = min(100, health + 1.6 * dt)
         }
+        // Respiration : tête sous l'eau = compte à rebours,
+        // surface = récupération rapide. HUD via toast rare.
+        if headUnderwater {
+            breath -= dt
+            if breath < 5 && breath + dt >= 5 {
+                toast("Respiration : remonte !")
+            }
+            if breath <= 0 {
+                breath = 0
+                damage(6 * dt, reason: "Noyade")
+            }
+        } else {
+            breath = min(18, breath + dt * 9)
+        }
+        // Éclaboussures entrée/sortie + nage, sons d'eau.
+        splashTimer -= dt
+        if inWater != wasInWater {
+            wasInWater = inWater
+            sound.play("splash", volume: 0.65)
+            spawnSplash(at: playerPos + SIMD3(0, 0.25, 0),
+                        count: 22, speed: 1.6)
+        } else if inWater && hSpeed > 1.4 && splashTimer <= 0 {
+            splashTimer = 0.34
+            sound.play("splash", volume: 0.28)
+            spawnSplash(at: playerPos + SIMD3(0, 0.2, 0),
+                        count: 7, speed: 0.9)
+        }
+    }
+
+    /// Gerbe d'eau voxel (nage, sillage bateau, chute).
+    func spawnSplash(at pos: SIMD3<Float>, count: Int,
+                     speed: Float) {
+        for _ in 0..<count {
+            particles.append(Particle(
+                pos: pos + SIMD3(Float.random(in: -0.35...0.35), 0,
+                                 Float.random(in: -0.35...0.35)),
+                vel: SIMD3(Float.random(in: -0.8...0.8) * speed,
+                           Float.random(in: 1.2...2.6) * speed,
+                           Float.random(in: -0.8...0.8) * speed),
+                life: Float.random(in: 0.35...0.7), maxLife: 0.7,
+                size: Float.random(in: 0.07...0.15),
+                color: SIMD4(0.55, 0.82, 0.95, 0.85),
+                gravity: 9))
+        }
+        trimParticles()
     }
 
     private func damage(_ amount: Float, reason: String) {
@@ -5546,8 +5609,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
            world.vehicles.indices.contains(index) {
             let v = world.vehicles[index]
             vehiclePromptButton.isHidden = false
-            vehiclePromptButton.setTitle(planText("Sortir du véhicule"),
-                                         for: .normal)
+            vehiclePromptButton.setTitle(
+                planText(v.isBoat ? "Débarquer" : "Sortir du véhicule"),
+                for: .normal)
             let kmh = Int(abs(v.speed) * 3.6)
             let state = v.exploded ? "Détruit"
                 : (v.burningTimer >= 0 ? "En feu !"
@@ -5560,8 +5624,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             let v = world.vehicles[index]
             vehiclePromptButton.isHidden = false
             vehiclePromptButton.setTitle(
-                planText(v.usable ? "Conduire — \(v.name)"
-                                  : "\(v.name) inutilisable"),
+                planText(v.usable
+                    ? (v.isBoat ? "Naviguer — \(v.name)"
+                                : "Conduire — \(v.name)")
+                    : "\(v.name) inutilisable"),
                 for: .normal)
             vehicleHUDLabel.isHidden = true
             handbrakeButton.isHidden = true
@@ -5612,7 +5678,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         playerVel = SIMD3(0, 0, 0)
         sound.play("door", volume: 0.8)
         sound.play("engine", volume: 0.55)
-        toast("Première personne · joystick direction · Gaz / Frein")
+        toast(v.isBoat
+            ? "Première personne · barre au joystick · Gaz / marche arrière"
+            : "Première personne · joystick direction · Gaz / Frein")
         refreshVehicleHUDVisibility()
         refreshVehiclePrompt()
     }
@@ -5719,6 +5787,21 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                               + abs(v.speed) / max(1, v.maxSpeed) * 0.5,
                               0, 1)
             sound.play("engine", volume: 0.18 + load * 0.5)
+        }
+        // Sillage + écume de proue du bateau, bornés.
+        if v.isBoat && abs(v.speed) > 2.2 {
+            splashTimer -= dt
+            if splashTimer <= 0 {
+                splashTimer = 0.09
+                let stern = v.pos - v.forward * (v.lengthM / 2)
+                    + SIMD3(0, 0.45, 0)
+                spawnSplash(at: stern,
+                            count: min(10, 3 + Int(abs(v.speed))),
+                            speed: clampf(abs(v.speed) / 7, 0.5, 1.7))
+                if abs(v.speed) > 7 {
+                    sound.play("splash", volume: 0.22)
+                }
+            }
         }
         for event in events {
             handleVehicleEvent(event)
@@ -8209,14 +8292,62 @@ extension GameViewController {
                                       cacheKind: String? = nil) {
         pristineKind = kind
         pristineCacheKind = cacheKind ?? kind
+        world.finalizeWaterBodies()
         pristineSnapshotForCache = world.capturePristineSnapshot()
         pristineHashes = loadPristineHashes(kind: pristineCacheKind)
             ?? world.brickHashes()
         if let delta = loadDelta(kind: kind) {
-            _ = world.applyDelta(delta)
+            if kind == "openworld"
+                && !campaign.state.flags.contains("literal-map-v32") {
+                // Migration plan littéral, une fois : dégâts
+                // remappés par quartier, ancien delta archivé
+                // .pre-literal, deltas chunk streamés archivés
+                // (bâtiments régénérés, noms loot conservés).
+                // Progression/cash/propriétés intacts.
+                if world.applyDelta(delta, literalRemap: true) {
+                    let url = deltaURL(kind: kind)
+                    let archive = url
+                        .appendingPathExtension("pre-literal")
+                    try? FileManager.default.removeItem(at: archive)
+                    try? delta.write(to: archive, options: .atomic)
+                    if let names = try? FileManager.default
+                        .contentsOfDirectory(
+                            atPath: UserStorage.saves.path) {
+                        for name in names
+                        where name.hasPrefix("chunk-openworld-")
+                            && name.hasSuffix(".bin") {
+                            let chunkURL = UserStorage.saves
+                                .appendingPathComponent(name)
+                            let chunkArchive = chunkURL
+                                .appendingPathExtension("pre-literal")
+                            try? FileManager.default
+                                .removeItem(at: chunkArchive)
+                            try? FileManager.default.moveItem(
+                                at: chunkURL, to: chunkArchive)
+                        }
+                    }
+                    campaign.update { state in
+                        if !state.flags.contains("literal-map-v32") {
+                            state.flags.append("literal-map-v32")
+                        }
+                    }
+                }
+            } else {
+                _ = world.applyDelta(delta)
+            }
+        } else if kind == "openworld"
+            && !campaign.state.flags.contains("literal-map-v32") {
+            campaign.update { state in
+                state.flags.append("literal-map-v32")
+            }
         }
         if kind == "openworld" {
             migrateLegacyHubDeltas()
+            // État réel des battants (ouvert/fermé/détruit)
+            // reconstruit depuis la grille après delta.
+            world.reconstructDoorsFromGrid(
+                includeEstate: true, includeProperties: true,
+                custom: [])
         }
         world.beginPristineTracking(
             seed: world.lastAppliedDeltaBrickIndices)
@@ -8405,9 +8536,9 @@ extension GameViewController {
             world.buildCapSaphirOpenWorld(
                 trophies: campaign.state.trophies,
                 hqID: campaign.state.activeHQ)
-            // Entrée open world historique à l'ouest du domaine ;
+            // Entrée open world au portail ouest de l'île villa ;
             // le PC, lui, est au QG actif dans la même map.
-            world.setSpawn(SIMD3(8, World.groundMeters, 41))
+            world.setSpawn(SIMD3(872, World.groundMeters, 745))
             capturePristineAndApplyDelta(
                 kind: "openworld",
                 cacheKind: "openworld-\(campaign.state.activeHQ)")
@@ -8842,7 +8973,7 @@ extension GameViewController {
         }
         if isUnifiedWorld,
            let property = nearbyPropertySign() {
-            buyProperty(property)
+            confirmBuyProperty(property)
             return
         }
         if let objective = currentObjective(),
@@ -8878,7 +9009,7 @@ extension GameViewController {
     func nearbyPropertySign() -> PropertyDef? {
         for property in CampaignCatalog.properties
         where property.id != "hangar"
-            && campaign.state.activeHQ != property.id {
+            && !campaign.state.ownsProperty(property.id) {
             if let marker = world.campaignMarkers[
                 "property-\(property.id)"],
                simd_length(playerPos - marker) < 4.5 {
@@ -8928,9 +9059,9 @@ extension GameViewController {
                 prompt = "\(shop.title) — achat sur place"
             } else if isUnifiedWorld,
                       let property = nearbyPropertySign() {
-                prompt = campaign.state.ownsProperty(property.id)
-                    ? "Déplacer le QG + PC : \(property.title)"
-                    : "Acheter \(property.title) — \(property.price) € · QG + PC ici"
+                prompt = campaign.state.cash >= property.price
+                    ? "Visiter librement · Acheter \(property.title) — \(property.price) € (QG + PC ici)"
+                    : "\(property.title) — \(property.price) € · visite libre, cash insuffisant"
             } else if let objective = currentObjective(),
                       objective.kind == .interact,
                       simd_length(playerPos - objective.target)
@@ -9773,18 +9904,17 @@ extension GameViewController {
                 color: SIMD4(0.72, 0.52, 0.32, 1), emissive: 0.45))
         }
         // Panneaux propriétés à vendre / QG déplaçable.
+        // Panneau à vendre seulement : il disparaît dès
+        // l'achat (et donc au QG), jamais devant une porte.
         for property in CampaignCatalog.properties
-        where property.id != "hangar" {
+        where property.id != "hangar"
+            && !campaign.state.ownsProperty(property.id) {
             guard let marker = world.campaignMarkers[
                 "property-\(property.id)"] else { continue }
-            let active = campaign.state.activeHQ == property.id
-            let owned = campaign.state.ownsProperty(property.id)
             boxes.append(BoxInstance(
                 center: marker + SIMD3(0, 0.8, 0),
                 size: SIMD3(1.5, 1.0, 0.10), yaw: 0, pitch: 0,
-                color: active ? SIMD4(0.15, 0.75, 0.35, 1)
-                    : owned ? SIMD4(0.25, 0.55, 1, 1)
-                    : SIMD4(1, 0.353, 0, 1),
+                color: SIMD4(1, 0.353, 0, 1),
                 emissive: 0.55))
             boxes.append(BoxInstance(
                 center: marker + SIMD3(0, 0.15, 0),
@@ -9847,6 +9977,31 @@ extension GameViewController {
         } ?? CampaignCatalog.properties[0]
     }
 
+    /// Achat depuis le panneau : confirmation explicite,
+    /// visite libre d'abord toujours possible (portes
+    /// ouvertes sans verrou de propriété).
+    func confirmBuyProperty(_ property: PropertyDef) {
+        guard campaign.state.cash >= property.price else {
+            toast("Cash insuffisant pour \(property.title) — visite libre quand même")
+            sound.play("empty", volume: 0.7)
+            return
+        }
+        let alert = UIAlertController(
+            title: "Acheter \(property.title) ?",
+            message: "\(property.price) € — le QG et le PC "
+                + "déménagent ici, sécurité désactivée chez "
+                + "toi, panneau retiré. Tu peux d'abord "
+                + "visiter librement, portes ouvertes.",
+            preferredStyle: .alert)
+        alert.addAction(UIAlertAction(
+            title: "Visiter d'abord", style: .cancel))
+        alert.addAction(UIAlertAction(
+            title: "Acheter", style: .default) { [weak self] _ in
+            self?.buyProperty(property)
+        })
+        present(alert, animated: true)
+    }
+
     func buyProperty(_ property: PropertyDef) {
         let owned = campaign.state.ownsProperty(property.id)
         guard campaign.state.activeHQ != property.id else { return }
@@ -9891,39 +10046,39 @@ extension GameViewController {
             pos.x >= x0 && pos.x <= x1 && pos.z >= z0 && pos.z <= z1
         }
         if s.ownsProperty("hangar")
-            && inZone(79.6, 135.6, 392, 450) {
+            && inZone(47.6, 103.6, 72, 130) {
             return true
         }
         if s.ownsProperty("villa")
-            && (inZone(0, 104, 0, 116) || inZone(104, 132, 8, 40)) {
+            && inZone(864, 1024, 704, 832) {
             return true
         }
-        if s.ownsProperty("maison-amis") && inZone(4, 28, 80, 100) {
+        if s.ownsProperty("maison-amis") && inZone(868, 892, 784, 804) {
             return true
         }
-        if s.ownsProperty("loft-docks") && inZone(8, 36, 88, 112) {
+        if s.ownsProperty("loft-docks") && inZone(136, 164, 1256, 1280) {
             return true
         }
-        if s.ownsProperty("atelier-est") && inZone(108, 140, 8, 36) {
+        if s.ownsProperty("atelier-est") && inZone(812, 844, 1224, 1252) {
             return true
         }
         if s.ownsProperty("penthouse-centre")
-            && inZone(122, 142, 92, 114) {
+            && inZone(1594, 1614, 604, 626) {
             return true
         }
         if s.ownsProperty("ferme-campagne")
-            && inZone(218, 246, 140, 172) {
+            && inZone(186, 214, 588, 620) {
             return true
         }
-        if s.ownsProperty("villa-sud") && inZone(248, 280, 198, 222) {
+        if s.ownsProperty("villa-sud") && inZone(1272, 1304, 1318, 1342) {
             return true
         }
         if s.ownsProperty("villa-cap")
-            && inZone(1072, 1136, 784, 848) {
+            && inZone(1216, 1280, 96, 176) {
             return true
         }
         if s.ownsProperty("villa-cap-lointain")
-            && inZone(1712, 1776, 1248, 1312) {
+            && inZone(1696, 1760, 128, 208) {
             return true
         }
         // Pas de bulle PC générique : seule une propriété
@@ -9960,28 +10115,28 @@ extension GameViewController {
 
     func propertyZoneRect(_ id: String) -> MapRect? {
         switch id {
-        case "hangar": return MapRect(minX: 79.6, maxX: 135.6,
-                                      minZ: 392, maxZ: 450)
-        case "villa": return MapRect(minX: 0, maxX: 104,
-                                     minZ: 0, maxZ: 116)
-        case "maison-amis": return MapRect(minX: 4, maxX: 28,
-                                           minZ: 80, maxZ: 100)
-        case "loft-docks": return MapRect(minX: 8, maxX: 36,
-                                          minZ: 88, maxZ: 112)
-        case "atelier-est": return MapRect(minX: 108, maxX: 140,
-                                           minZ: 8, maxZ: 36)
+        case "hangar": return MapRect(minX: 47.6, maxX: 103.6,
+                                      minZ: 72, maxZ: 130)
+        case "villa": return MapRect(minX: 864, maxX: 1024,
+                                     minZ: 704, maxZ: 832)
+        case "maison-amis": return MapRect(minX: 868, maxX: 892,
+                                           minZ: 784, maxZ: 804)
+        case "loft-docks": return MapRect(minX: 136, maxX: 164,
+                                          minZ: 1256, maxZ: 1280)
+        case "atelier-est": return MapRect(minX: 812, maxX: 844,
+                                           minZ: 1224, maxZ: 1252)
         case "penthouse-centre":
-            return MapRect(minX: 122, maxX: 142, minZ: 92, maxZ: 114)
+            return MapRect(minX: 1594, maxX: 1614, minZ: 604, maxZ: 626)
         case "ferme-campagne":
-            return MapRect(minX: 218, maxX: 246, minZ: 140, maxZ: 172)
+            return MapRect(minX: 186, maxX: 214, minZ: 588, maxZ: 620)
         case "villa-sud":
-            return MapRect(minX: 248, maxX: 280, minZ: 198, maxZ: 222)
+            return MapRect(minX: 1272, maxX: 1304, minZ: 1318, maxZ: 1342)
         case "villa-cap":
-            return MapRect(minX: 1072, maxX: 1136,
-                           minZ: 784, maxZ: 848)
+            return MapRect(minX: 1216, maxX: 1280,
+                           minZ: 96, maxZ: 176)
         case "villa-cap-lointain":
-            return MapRect(minX: 1712, maxX: 1776,
-                           minZ: 1248, maxZ: 1312)
+            return MapRect(minX: 1696, maxX: 1760,
+                           minZ: 128, maxZ: 208)
         default: return nil
         }
     }
@@ -11279,39 +11434,39 @@ extension GameViewController {
         case .hub, .openWorld:
             // Monde unifié : même population, Milo au QG actif.
             let pc = world.campaignMarkers["pc"]
-                ?? SIMD3(80, World.groundMeters, 47)
+                ?? SIMD3(944, World.groundMeters, 751)
             people.append(makePerson(
                 name: "Milo « Le Carrossier »", role: .milo,
                 x: pc.x + 2, z: pc.z + 3,
                 shirt: SIMD4(0.95, 0.45, 0.10, 1), pants: pants))
             people.append(makePerson(
-                name: "Nora Haddad", role: .nora, x: 24, z: 100,
+                name: "Nora Haddad", role: .nora, x: 152, z: 1268,
                 shirt: SIMD4(0.10, 0.55, 0.55, 1), pants: pants))
             people.append(makePerson(
-                name: "Viktor Krol", role: .krol, x: 86, z: 54,
+                name: "Viktor Krol", role: .krol, x: 950, z: 758,
                 shirt: SIMD4(0.10, 0.10, 0.14, 1),
                 pants: SIMD4(0.08, 0.08, 0.10, 1), health: 160))
             people.append(makePerson(
-                name: "Élise Varenne", role: .varenne, x: 138, z: 88,
+                name: "Élise Varenne", role: .varenne, x: 842, z: 1304,
                 shirt: SIMD4(0.65, 0.08, 0.18, 1),
                 pants: SIMD4(0.10, 0.10, 0.12, 1), health: 160))
             people.append(makePerson(
                 name: "Commissaire Marc Delorme", role: .delorme,
-                x: 149, z: 92, shirt: SIMD4(0.08, 0.16, 0.45, 1),
+                x: 1621, z: 604, shirt: SIMD4(0.08, 0.16, 0.45, 1),
                 pants: SIMD4(0.06, 0.08, 0.20, 1), health: 200))
             people.append(makePerson(
                 name: "Vendeur du concessionnaire", role: .civilian,
-                x: 209, z: 130, shirt: SIMD4(0.95, 0.45, 0.10, 1),
+                x: 1489, z: 1026, shirt: SIMD4(0.95, 0.45, 0.10, 1),
                 pants: pants))
             people.append(makePerson(
                 name: "Armurier", role: .civilian,
-                x: 171, z: 27, shirt: SIMD4(0.16, 0.16, 0.18, 1),
+                x: 939, z: 1371, shirt: SIMD4(0.16, 0.16, 0.18, 1),
                 pants: pants))
-            civilians([(70, 66), (96, 84), (30, 90), (52, 96),
-                       (118, 58), (136, 70), (112, 108), (128, 96),
-                       (180, 120), (220, 160), (260, 90), (200, 210),
-                       (403, 92), (404, 350), (540, 424),
-                       (524, 196)])
+            civilians([(934, 770), (960, 788), (158, 1258), (180, 1264),
+                       (822, 1274), (840, 1286), (1584, 620), (1600, 608),
+                       (1489, 1026), (199, 614), (1288, 1340), (67, 110),
+                       (1619, 572), (500, 1374), (1756, 1032),
+                       (1740, 836)])
         case .story, .sandbox, .customMission, .customSandbox:
             civilians([(70, 66), (92, 66), (80, 40), (30, 52)])
         case .transition:

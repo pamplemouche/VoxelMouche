@@ -3,9 +3,11 @@ import simd
 
 // MARK: - Map énorme streamée (1920 x 1536 m)
 //
-// Le cœur historique 640x512 (villa, docks, ateliers, centre,
-// expansion est/sud) est généré au chargement comme avant :
-// spawn instantané, zone proche uploadée d'abord. Au-delà, la
+// Les quartiers historiques relocalisés sur le plan littéral
+// (villa île centre, hangar nord-ouest, cap nord, docks
+// sud-ouest, ateliers sud, circuit sud-est, centre est) sont
+// générés au chargement : spawn instantané, zone proche
+// uploadée d'abord. Au-delà, la
 // terre, les routes, les ponts et les silhouettes HLOD sont posés
 // en sentinelles bon marché, mais les bâtiments, props, butins et
 // véhicules des nouveaux quartiers n'existent qu'en recettes
@@ -34,60 +36,61 @@ struct StreamDistrict {
 enum StreamWorld {
     /// Quartiers streamés, alignés sur la grille des chunks.
     static let districts: [StreamDistrict] = [
+        // Plan littéral : aucun district dans la baie, sur
+        // l'île villa, les ateliers sud ni le circuit sud-est.
         StreamDistrict(id: "port-brumeux", title: "Port Brumeux",
-                       minChunkX: 22, maxChunkX: 26,
-                       minChunkZ: 4, maxChunkZ: 7, kind: "port"),
+                       minChunkX: 2, maxChunkX: 13,
+                       minChunkZ: 36, maxChunkZ: 41, kind: "port"),
         StreamDistrict(id: "ville-haute", title: "Ville Haute",
-                       minChunkX: 28, maxChunkX: 34,
-                       minChunkZ: 2, maxChunkZ: 7, kind: "ville"),
+                       minChunkX: 44, maxChunkX: 49,
+                       minChunkZ: 10, maxChunkZ: 15, kind: "ville"),
         StreamDistrict(id: "foret-observatoire",
                        title: "Forêt de l'Observatoire",
-                       minChunkX: 22, maxChunkX: 27,
-                       minChunkZ: 10, maxChunkZ: 15, kind: "foret"),
+                       minChunkX: 32, maxChunkX: 37,
+                       minChunkZ: 2, maxChunkZ: 7, kind: "foret"),
         StreamDistrict(id: "lac-verger", title: "Lac Verger",
-                       minChunkX: 29, maxChunkX: 36,
-                       minChunkZ: 10, maxChunkZ: 16, kind: "lac"),
+                       minChunkX: 8, maxChunkX: 15,
+                       minChunkZ: 20, maxChunkZ: 26, kind: "lac"),
         StreamDistrict(id: "plaine-sud", title: "Plaine Sud",
-                       minChunkX: 2, maxChunkX: 15,
-                       minChunkZ: 18, maxChunkZ: 23, kind: "plaine"),
+                       minChunkX: 2, maxChunkX: 13,
+                       minChunkZ: 42, maxChunkZ: 47, kind: "plaine"),
         StreamDistrict(id: "station-sud", title: "Station Sud",
-                       minChunkX: 19, maxChunkX: 29,
-                       minChunkZ: 19, maxChunkZ: 27, kind: "station"),
+                       minChunkX: 44, maxChunkX: 49,
+                       minChunkZ: 26, maxChunkZ: 29, kind: "station"),
         StreamDistrict(id: "cap-phare", title: "Cap du Phare",
-                       minChunkX: 31, maxChunkX: 37,
-                       minChunkZ: 20, maxChunkZ: 28, kind: "cap"),
-        // Expansion 1920x1536 : quartiers neufs, pas un étalement.
+                       minChunkX: 38, maxChunkX: 43,
+                       minChunkZ: 1, maxChunkZ: 6, kind: "cap"),
         StreamDistrict(id: "ville-neuve", title: "Ville Neuve",
-                       minChunkX: 38, maxChunkX: 47,
-                       minChunkZ: 2, maxChunkZ: 9, kind: "ville"),
+                       minChunkX: 46, maxChunkX: 53,
+                       minChunkZ: 16, maxChunkZ: 23, kind: "ville"),
         StreamDistrict(id: "quartier-cimes",
                        title: "Quartier des Cimes",
-                       minChunkX: 48, maxChunkX: 57,
-                       minChunkZ: 10, maxChunkZ: 19, kind: "ville"),
+                       minChunkX: 54, maxChunkX: 58,
+                       minChunkZ: 16, maxChunkZ: 23, kind: "ville"),
         StreamDistrict(id: "foret-haute", title: "Forêt Haute",
-                       minChunkX: 38, maxChunkX: 45,
-                       minChunkZ: 12, maxChunkZ: 19, kind: "foret"),
+                       minChunkX: 46, maxChunkX: 51,
+                       minChunkZ: 2, maxChunkZ: 7, kind: "foret"),
         StreamDistrict(id: "lac-miroir", title: "Lac Miroir",
-                       minChunkX: 46, maxChunkX: 53,
-                       minChunkZ: 21, maxChunkZ: 27, kind: "lac"),
+                       minChunkX: 54, maxChunkX: 58,
+                       minChunkZ: 24, maxChunkZ: 29, kind: "lac"),
         StreamDistrict(id: "bourg-ouest", title: "Bourg de l'Ouest",
-                       minChunkX: 2, maxChunkX: 13,
-                       minChunkZ: 28, maxChunkZ: 35, kind: "ville"),
+                       minChunkX: 2, maxChunkX: 7,
+                       minChunkZ: 14, maxChunkZ: 21, kind: "ville"),
         StreamDistrict(id: "plaine-profonde",
                        title: "Plaine Profonde",
-                       minChunkX: 16, maxChunkX: 29,
-                       minChunkZ: 32, maxChunkZ: 41, kind: "plaine"),
+                       minChunkX: 14, maxChunkX: 21,
+                       minChunkZ: 42, maxChunkZ: 47, kind: "plaine"),
         StreamDistrict(id: "station-large",
                        title: "Station du Large",
-                       minChunkX: 32, maxChunkX: 45,
-                       minChunkZ: 30, maxChunkZ: 39, kind: "station"),
+                       minChunkX: 50, maxChunkX: 57,
+                       minChunkZ: 30, maxChunkZ: 34, kind: "station"),
         StreamDistrict(id: "cap-lointain", title: "Cap Lointain",
-                       minChunkX: 48, maxChunkX: 57,
-                       minChunkZ: 30, maxChunkZ: 43, kind: "cap"),
+                       minChunkX: 54, maxChunkX: 58,
+                       minChunkZ: 2, maxChunkZ: 9, kind: "cap"),
         StreamDistrict(id: "port-nord-est",
                        title: "Port du Nord-Est",
-                       minChunkX: 50, maxChunkX: 57,
-                       minChunkZ: 2, maxChunkZ: 8, kind: "port"),
+                       minChunkX: 54, maxChunkX: 58,
+                       minChunkZ: 10, maxChunkZ: 15, kind: "port"),
     ]
     static var streamChunkCount: Int {
         districts.reduce(0) {
@@ -182,27 +185,29 @@ enum StreamWorld {
     /// routes, jamais sur eux. Mêmes rects pour les sentinelles
     /// du sol, la mer analytique du shader et la mini-map.
     static let coastWaterRects: [MapRect] = [
-        // Côte est, entre les quartiers.
-        MapRect(minX: 1780, maxX: 1920, minZ: 288, maxZ: 320),
-        MapRect(minX: 1760, maxX: 1920, minZ: 640, maxZ: 736),
-        MapRect(minX: 1740, maxX: 1920, minZ: 896, maxZ: 960),
-        // Côte sud, entre les quartiers.
-        MapRect(minX: 448, maxX: 512, minZ: 1344, maxZ: 1536),
-        MapRect(minX: 960, maxX: 1024, minZ: 1408, maxZ: 1536),
-        MapRect(minX: 1472, maxX: 1536, minZ: 1408, maxZ: 1536),
-        // Côte nord, entre les quartiers.
-        MapRect(minX: 832, maxX: 896, minZ: 0, maxZ: 32),
-        MapRect(minX: 1120, maxX: 1216, minZ: 0, maxZ: 64),
-        MapRect(minX: 1536, maxX: 1600, minZ: 0, maxZ: 64),
-        // Côte ouest.
-        MapRect(minX: 0, maxX: 64, minZ: 512, maxZ: 576),
-        MapRect(minX: 0, maxX: 64, minZ: 1152, maxZ: 1280),
+        // Baie centrale autour de l'île villa (4 rects).
+        MapRect(minX: 608, maxX: 1312, minZ: 416, maxZ: 672),
+        MapRect(minX: 608, maxX: 832, minZ: 672, maxZ: 864),
+        MapRect(minX: 1088, maxX: 1312, minZ: 672, maxZ: 864),
+        MapRect(minX: 608, maxX: 1312, minZ: 864, maxZ: 1120),
+        // Mers de bord du plan.
+        MapRect(minX: 0, maxX: 1920, minZ: 0, maxZ: 32),
+        MapRect(minX: 0, maxX: 32, minZ: 0, maxZ: 1536),
+        MapRect(minX: 1888, maxX: 1920, minZ: 0, maxZ: 1536),
+        MapRect(minX: 0, maxX: 1920, minZ: 1504, maxZ: 1536),
+        // Chenal du Hangar nord-ouest et eau des caps.
+        MapRect(minX: 0, maxX: 192, minZ: 192, maxZ: 384),
+        // Exutoire ouest de la baie vers la mer (bateaux),
+        // pont routier x384-416 par-dessus.
+        MapRect(minX: 0, maxX: 608, minZ: 640, maxZ: 672),
+        MapRect(minX: 1216, maxX: 1376, minZ: 32, maxZ: 128),
+        MapRect(minX: 1696, maxX: 1856, minZ: 32, maxZ: 160),
     ]
     /// Îles sentinelles au large, repères de la côte irrégulière.
     static let coastIslandRects: [MapRect] = [
-        MapRect(minX: 1888, maxX: 1912, minZ: 384, maxZ: 448),
-        MapRect(minX: 640, maxX: 736, minZ: 1496, maxZ: 1520),
-        MapRect(minX: 1152, maxX: 1216, minZ: 1504, maxZ: 1528),
+        MapRect(minX: 832, maxX: 1088, minZ: 672, maxZ: 864),
+        MapRect(minX: 640, maxX: 704, minZ: 448, maxZ: 512),
+        MapRect(minX: 1184, maxX: 1248, minZ: 960, maxZ: 1024),
     ]
 }
 
@@ -215,57 +220,52 @@ extension World {
     /// le spawn reste instantané.
     func buildStreamLandBase() {
         setArchitecturePhase(.site)
-        // Terre jusqu'aux nouvelles côtes est/sud, plages, mer.
-        setSurfaceRect(6400, 18599, 0, 14599, Mat.grass)
-        setSurfaceRect(0, 6399, 5120, 14599, Mat.grass)
-        setSurfaceRect(18600, 18799, 0, 14799, Mat.sand)
-        setSurfaceRect(18800, World.width - 1, 0,
-                       World.depth - 1, Mat.water)
-        setSurfaceRect(0, 18599, 14600, 14799, Mat.sand)
-        setSurfaceRect(0, 18799, 14800, World.depth - 1,
-                       Mat.water)
-        // Champs en damier sentinelle, plaines sud et profonde.
-        let fieldMats: [UInt8] = [Mat.grass, Mat.sand,
-                                  Mat.grass, Mat.wood]
-        for fx in stride(from: 64, to: 960, by: 64) {
-            for fz in stride(from: 576, to: 1344, by: 48) {
+        // Terre du plan littéral, plages et mers de bord.
+        // La baie et l'île sont peintes par le painter de
+        // référence après cette base.
+        setSurfaceRect(0, World.width - 1, 0, World.depth - 1,
+                       Mat.grass)
+        setSurfaceRect(0, World.width - 1, 0, 319, Mat.sand)
+        setSurfaceRect(0, 319, 0, World.depth - 1, Mat.sand)
+        setSurfaceRect(18600, World.width - 1, 0,
+                       World.depth - 1, Mat.sand)
+        setSurfaceRect(0, World.width - 1, 14700,
+                       World.depth - 1, Mat.sand)
+        // Champs seulement dans les plaines du plan.
+        let fieldMats: [UInt8] = [Mat.grass, Mat.dirt,
+                                  Mat.grass, Mat.terracotta]
+        for fx in stride(from: 64, to: 704, by: 64) {
+            for fz in stride(from: 1344, to: 1504, by: 48) {
                 let m = fieldMats[StreamWorld.pick(
                     ChunkCoord(x: fx / 32, z: fz / 32), 7, 4)]
                 setSurfaceRect(fx * 10, (fx + 62) * 10,
                                fz * 10, (fz + 46) * 10, m)
             }
         }
-        // Routes de liaison et ponts sur les chenaux historiques,
-        // axes prolongés jusqu'aux nouveaux quartiers.
-        road(6080, 18159, 3040, 3119)          // pont est z=304
-        road(3040, 3119, 4480, 14159)          // pont sud x=304
-        road(6400, 18159, 1760, 1839)          // axe Port/Ville Haute
-        road(7840, 7919, 640, 14159)           // axe nord-sud ouest
-        road(10400, 10479, 640, 14159)         // axe nord-sud est
-        road(640, 18159, 7520, 7599)           // axe sud
-        road(6400, 18159, 4480, 4559)          // axe forêt/lac
-        road(14000, 14079, 640, 14159)         // axe Ville Neuve
-        road(16400, 16479, 640, 14159)         // axe Cimes/Cap
-        road(640, 18159, 11200, 11279)         // axe Station du Large
-        road(640, 18159, 13200, 13279)         // axe sud profond
-        // Diagonale en escalier Ville Neuve -> Cap Lointain :
-        // segments sentinelles, rue irrégulière à l'échelle map.
-        var diag = 0
-        while diag < 24 {
-            let dx = 11840 + diag * 260
-            let dz = 1920 + diag * 460
-            road(dx, dx + 339, dz, dz + 79)
-            diag += 1
-        }
-        // Tabliers des ponts au-dessus de l'eau des chenaux.
-        fill(6080, 6599, sg, sg, 3040, 3119, Mat.concrete)
-        fill(3040, 3119, sg, sg, 4480, 5599, Mat.concrete)
-        for px in stride(from: 6120, to: 6560, by: 80) {
-            fill(px, px + 19, sg - 18, sg - 1, 3068, 3091,
+        // Anneau autour de la baie + axes du plan + ponts.
+        road(3840, 3999, 3840, 11199)          // ouest baie
+        road(3840, 14079, 3840, 3999)          // nord baie
+        road(13920, 14079, 3840, 11199)        // est baie
+        road(3840, 14079, 11040, 11199)        // sud baie
+        road(3840, 14079, 7360, 7519)          // ponts villa E/O
+        road(9440, 9599, 8320, 12159)          // pont sud villa
+        road(640, 3999, 7360, 7519)            // ouest -> baie
+        road(14080, 18559, 7360, 7519)         // baie -> centre
+        road(640, 18559, 12800, 12959)         // axe sud docks/ateliers/circuit
+        road(1600, 1759, 640, 14719)           // côte ouest
+        road(16000, 16159, 640, 11199)         // centre nord-sud
+        road(640, 18559, 1600, 1759)           // axe nord hangar/caps
+        road(12480, 12639, 1600, 3999)         // cap -> baie nord
+        // Tabliers des ponts sur la baie.
+        fill(6080, 8319, sg, sg, 7360, 7519, Mat.concrete)
+        fill(10880, 13119, sg, sg, 7360, 7519, Mat.concrete)
+        fill(9440, 9599, sg, sg, 8640, 11199, Mat.concrete)
+        for px in stride(from: 6400, to: 12800, by: 640) {
+            fill(px, px + 39, sg - 18, sg - 1, 7420, 7459,
                  Mat.concrete)
         }
-        for pz in stride(from: 4520, to: 5560, by: 80) {
-            fill(3068, 3091, sg - 18, sg - 1, pz, pz + 19,
+        for pz in stride(from: 8960, to: 10880, by: 640) {
+            fill(9500, 9539, sg - 18, sg - 1, pz, pz + 39,
                  Mat.concrete)
         }
         // Silhouettes HLOD par lot urbain : la skyline dense et
@@ -278,7 +278,9 @@ extension World {
                 for cx in district.minChunkX...district.maxChunkX {
                     let chunk = ChunkCoord(x: cx, z: cz)
                     for lot in StreamWorld.urbanLots(chunk)
-                    where !lot.isPark {
+                    where !lot.isPark && lotFree(
+                        x0: cx * 320 + lot.x0, x1: cx * 320 + lot.x1,
+                        z0: cz * 320 + lot.z0, z1: cz * 320 + lot.z1) {
                         let w = Float(lot.x1 - lot.x0 + 1) / 10
                         let d = Float(lot.z1 - lot.z0 + 1) / 10
                         let shade = 0.46
@@ -306,20 +308,16 @@ extension World {
                 - district.minChunkX + 1) * 32
             let d = Float(district.maxChunkZ
                 - district.minChunkZ + 1) * 32
-            landmark(cx - w / 4, cz, w / 2.4, 14, d / 2.4,
-                     SIMD4(0.55, 0.56, 0.58, 1))
-            landmark(cx + w / 4, cz - d / 5, w / 3, 20, d / 3,
-                     SIMD4(0.48, 0.50, 0.54, 1))
+            landmark(cx - w / 4, cz, min(28, w / 4), 10,
+                     min(28, d / 4), SIMD4(0.55, 0.56, 0.58, 1))
+            landmark(cx + w / 4, cz - d / 5, min(24, w / 5), 14,
+                     min(24, d / 5), SIMD4(0.48, 0.50, 0.54, 1))
         }
         // Côtes irrégulières : baies découpées dans l'emprise
         // rectangulaire (plage en liseré, eau au centre) et
         // îles au large. Sentinelles, zéro brique allouée, et
         // aucun quartier ni route dans ces rects.
         for bay in StreamWorld.coastWaterRects {
-            setSurfaceRect(Int(bay.minX * 10) - 40,
-                           Int(bay.maxX * 10) - 1,
-                           Int(bay.minZ * 10) - 40,
-                           Int(bay.maxZ * 10) - 1, Mat.sand)
             setSurfaceRect(Int(bay.minX * 10),
                            Int(bay.maxX * 10) - 1,
                            Int(bay.minZ * 10),
@@ -336,10 +334,10 @@ extension World {
                            Int(island.maxZ * 10) - 1, Mat.grass)
         }
         // Phares repères dès le cœur.
-        landmark(1104, 816, 6, 15, 6, SIMD4(0.92, 0.90, 0.86, 1))
-        landmark(1744, 1280, 6, 15, 6, SIMD4(0.92, 0.90, 0.86, 1))
-        marker("property-villa-cap", 1092, 3.3, 824)
-        marker("property-villa-cap-lointain", 1744, 3.3, 1296)
+        landmark(1296, 80, 6, 15, 6, SIMD4(0.92, 0.90, 0.86, 1))
+        landmark(1776, 112, 6, 15, 6, SIMD4(0.92, 0.90, 0.86, 1))
+        marker("property-villa-cap", 1250.6, 3.3, 154.2)
+        marker("property-villa-cap-lointain", 1730.6, 3.3, 186.2)
     }
 
     /// Chunks streamés dans un rectangle mètres (anneau joueur).
@@ -414,6 +412,10 @@ extension World {
                            maxZ: Float(z1 + 1) / 10)
         return !roadRects.contains {
             rect.intersects($0, margin: 0.4)
+        } && !protectedRects.contains {
+            rect.intersects($0.rect, margin: 0.4)
+        } && !StreamWorld.coastWaterRects.contains {
+            rect.intersects($0, margin: 0.4)
         }
     }
 
@@ -441,7 +443,8 @@ extension World {
                        Mat.pavement)
         // Un commerce fonctionnel par chunk urbain : rez-de-
         // chaussée vitrine + auvent + enseigne + marqueur prompt.
-        let shopLot = lots.indices.first {
+        let shopLot = StreamWorld.pick(chunk, 902, 4) != 0
+            ? nil : lots.indices.first {
             !lots[$0].isPark
                 && StreamWorld.pick(chunk, 900, max(1, lots.count))
                     == $0
@@ -511,7 +514,9 @@ extension World {
     private func generatePortChunk(_ chunk: ChunkCoord,
                                    _ district: StreamDistrict) {
         let ox = chunk.x * 320, oz = chunk.z * 320
-        setSurfaceRect(ox, ox + 319, oz, oz + 319, Mat.concrete)
+        if lotFree(x0: ox, x1: ox + 319, z0: oz, z1: oz + 319) {
+            setSurfaceRect(ox, ox + 319, oz, oz + 319, Mat.concrete)
+        }
         if lotFree(x0: ox + 24, x1: ox + 183,
                    z0: oz + 24, z1: oz + 143) {
             building(ox + 24, ox + 183, oz + 24, oz + 143,
@@ -553,7 +558,7 @@ extension World {
             }
         }
         // Observatoire : tour repère au centre du quartier.
-        if chunk.x == 24 && chunk.z == 12 {
+        if chunk.x == 34 && chunk.z == 4 {
             building(ox + 110, ox + 209, oz + 110, oz + 209,
                      height: 96, wall: Mat.stone, roof: Mat.metal,
                      name: "Observatoire de Cap-Saphir")
@@ -577,10 +582,13 @@ extension World {
                                    _ district: StreamDistrict) {
         let ox = chunk.x * 320, oz = chunk.z * 320
         // Bassin du lac au centre, ponton bois, cabanes au bord.
-        fill(ox + 80, ox + 239, sg - 6, sg, oz + 80, oz + 239,
-             Mat.air)
-        setSurfaceRect(ox + 80, ox + 239, oz + 80, oz + 239,
-                       Mat.water)
+        if lotFree(x0: ox + 80, x1: ox + 239,
+                   z0: oz + 80, z1: oz + 239) {
+            fill(ox + 80, ox + 239, sg - 6, sg, oz + 80, oz + 239,
+                 Mat.air)
+            setSurfaceRect(ox + 80, ox + 239, oz + 80, oz + 239,
+                           Mat.water)
+        }
         fill(ox + 150, ox + 169, sg + 1, sg + 2, oz + 56,
              oz + 159, Mat.wood)
         if lotFree(x0: ox + 16, x1: ox + 135,
@@ -629,10 +637,9 @@ extension World {
     private func generateCapChunk(_ chunk: ChunkCoord,
                                   _ district: StreamDistrict) {
         let ox = chunk.x * 320, oz = chunk.z * 320
-        // Phares rayés, repères des Caps, chunks des marqueurs
-        // propriétés (34,25 et 54,40).
-        if (chunk.x == 34 && chunk.z == 25)
-            || (chunk.x == 54 && chunk.z == 40) {
+        // Phares rayés, repères des Caps, chunks des phares nord (40,2 et 55,3).
+        if (chunk.x == 40 && chunk.z == 2)
+            || (chunk.x == 55 && chunk.z == 3) {
             // Hauteur monde 19,2 m : phare 13 m, 3 bandes.
             for level in 0..<3 {
                 let m: UInt8 = level % 2 == 0
@@ -659,8 +666,8 @@ extension World {
             let rz = oz + 24
                 + StreamWorld.pick(chunk, 1100 + i, 272)
             // Jamais sur le cottage du QG (ouest du chunk phare).
-            let onCottage = (chunk.x == 34 && chunk.z == 25
-                || chunk.x == 54 && chunk.z == 40)
+            let onCottage = (chunk.x == 39 && chunk.z == 4
+                || chunk.x == 54 && chunk.z == 5)
                 && rx < ox + 130 && rz < oz + 260
             if !onCottage,
                lotFree(x0: rx, x1: rx + 23, z0: rz, z1: rz + 23) {

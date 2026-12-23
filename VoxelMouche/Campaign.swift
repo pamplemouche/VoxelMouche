@@ -533,48 +533,49 @@ enum CampaignCatalog {
                  price: 800)
     ]
 
-    /// Objectifs open world par acte. Coordonnées mètres dans
-    /// l'emprise 640×512 (voir CapSaphirWorlds pour la carte).
+    /// Objectifs open world par acte, coordonnées du plan
+    /// littéral 1920×1536 (quartiers translatés, voir
+    /// World.LiteralLayout).
     static let acts: [(title: String, objectives: [CampaignObjective])] = [
         ("Acte I — Permis de casser", [
             CampaignObjective(id: "a1-villa", title: "Reprendre la Villa Côtière : atteindre le hall",
-                              kind: .reach, target: SIMD3(80, 4.1, 47), radius: 5),
+                              kind: .reach, target: SIMD3(944, 4.1, 751), radius: 5),
             CampaignObjective(id: "a1-club", title: "Voler le van blindé du CLUB",
-                              kind: .driveReach, target: SIMD3(96, 3.3, 76), radius: 7),
+                              kind: .driveReach, target: SIMD3(960, 3.3, 780), radius: 7),
             CampaignObjective(id: "a1-circuit", title: "Course d'intimidation : un tour de circuit",
-                              kind: .checkpoint, target: SIMD3(56, 3.3, 12), radius: 8),
+                              kind: .checkpoint, target: SIMD3(920, 3.3, 716), radius: 8),
             CampaignObjective(id: "a1-sauna", title: "Saboter les bonbonnes du sauna",
-                              kind: .destroy, target: SIMD3(94, 4.1, 49), radius: 4),
+                              kind: .destroy, target: SIMD3(958, 4.1, 753), radius: 4),
             CampaignObjective(id: "a1-rampe", title: "Franchir le ravin côtier par la rampe de chantier",
-                              kind: .reach, target: SIMD3(94, 3.3, 108), radius: 5)
+                              kind: .reach, target: SIMD3(958, 3.3, 812), radius: 5)
         ]),
         ("Acte II — Terrain glissant", [
             CampaignObjective(id: "a2-docks", title: "Docks de l'Anse : atteindre la péniche de Nora",
-                              kind: .reach, target: SIMD3(28, 3.3, 104), radius: 6),
+                              kind: .reach, target: SIMD3(156, 3.3, 1272), radius: 6),
             CampaignObjective(id: "a2-convoi", title: "Intercepter le convoi blindé des ateliers",
-                              kind: .destroy, target: SIMD3(124, 3.3, 62), radius: 6),
+                              kind: .destroy, target: SIMD3(828, 3.3, 1278), radius: 6),
             CampaignObjective(id: "a2-echafaudage", title: "Faire tomber l'échafaudage du chantier suspendu",
-                              kind: .destroy, target: SIMD3(132, 3.3, 34), radius: 6,
-                              voxel: (1281, 50, 301)),
+                              kind: .destroy, target: SIMD3(836, 3.3, 1250), radius: 6,
+                              voxel: (8321, 50, 12461)),
             CampaignObjective(id: "a2-milo", title: "Libérer Milo aux docks, de nuit",
-                              kind: .interact, target: SIMD3(18, 3.3, 92), radius: 4),
+                              kind: .interact, target: SIMD3(146, 3.3, 1260), radius: 4),
             CampaignObjective(id: "a2-serveur", title: "Saisir le serveur comptable de Varenne",
-                              kind: .collect, target: SIMD3(140, 3.3, 92),
+                              kind: .collect, target: SIMD3(844, 3.3, 1308),
                               radius: 4, lootName: "Serveur comptable")
         ]),
         ("Acte III — Tout raser, tout rebâtir", [
             CampaignObjective(id: "a3-banque", title: "Banque centrale : passer par les fondations",
-                              kind: .reach, target: SIMD3(128, 3.3, 104), radius: 6),
+                              kind: .reach, target: SIMD3(1600, 3.3, 616), radius: 6),
             CampaignObjective(id: "a3-preuves", title: "Braquer la réserve de preuves",
-                              kind: .collect, target: SIMD3(132, 3.3, 108),
+                              kind: .collect, target: SIMD3(1604, 3.3, 620),
                               radius: 4, lootName: "Réserve de preuves"),
             CampaignObjective(id: "a3-galerie", title: "Poursuite dans la galerie marchande",
-                              kind: .driveReach, target: SIMD3(112, 3.3, 104), radius: 8),
+                              kind: .driveReach, target: SIMD3(1584, 3.3, 616), radius: 8),
             CampaignObjective(id: "a3-radio", title: "Tour radio : lancer la diffusion de Nora",
-                              kind: .interact, target: SIMD3(148, 3.3, 104), radius: 5),
+                              kind: .interact, target: SIMD3(1620, 3.3, 616), radius: 5),
             CampaignObjective(id: "a3-hotel", title: "Hôtel de ville : faire tomber les piliers porteurs",
-                              kind: .destroy, target: SIMD3(140, 3.3, 116), radius: 7,
-                              voxel: (1345, 50, 1137))
+                              kind: .destroy, target: SIMD3(1612, 3.3, 628), radius: 7,
+                              voxel: (16065, 50, 6257))
         ])
     ]
 
@@ -623,29 +624,29 @@ enum CampaignCatalog {
                     detail: "Dernier étage face au front de mer, garage souterrain.",
                     price: 15000),
         PropertyDef(id: "ferme-campagne", title: "Ferme de la plaine",
-                    detail: "Ferme isolée dans la campagne de l'est, grange et champs.",
+                    detail: "Ferme isolée dans la plaine de l'ouest, grange et champs.",
                     price: 5000),
         PropertyDef(id: "villa-sud", title: "Villa du Sud",
                     detail: "Villa neuve face à la plage du sud, ponton privé.",
                     price: 18000),
         PropertyDef(id: "villa-cap", title: "Villa du Cap du Phare",
-                    detail: "Au pied du phare, bout de la map énorme : QG et PC face à la mer de l'est.",
+                    detail: "Au pied du phare nord, QG et PC face à la mer.",
                     price: 24000),
         PropertyDef(id: "villa-cap-lointain",
                     title: "Villa du Cap Lointain",
-                    detail: "Second phare, sud-est extrême de Cap-Saphir : QG et PC au bout du monde.",
+                    detail: "Second phare, côte nord-est de Cap-Saphir : QG et PC face à la mer.",
                     price: 32000)
     ]
 
     static let epilogueObjectives: [CampaignObjective] = [
         CampaignObjective(id: "epi-race-1", title: "Course chronométrée : départ circuit",
-                          kind: .checkpoint, target: SIMD3(20, 3.3, 20), radius: 8),
+                          kind: .checkpoint, target: SIMD3(884, 3.3, 724), radius: 8),
         CampaignObjective(id: "epi-race-2", title: "Course : docks de l'Anse",
-                          kind: .checkpoint, target: SIMD3(28, 3.3, 100), radius: 8),
+                          kind: .checkpoint, target: SIMD3(156, 3.3, 1268), radius: 8),
         CampaignObjective(id: "epi-race-3", title: "Course : centre-ville",
-                          kind: .checkpoint, target: SIMD3(128, 3.3, 108), radius: 8),
+                          kind: .checkpoint, target: SIMD3(1600, 3.3, 620), radius: 8),
         CampaignObjective(id: "epi-zero", title: "Contrat express « Zéro trace » : détruire la cible sans alerte",
-                          kind: .destroy, target: SIMD3(124, 3.3, 34), radius: 6,
-                          voxel: (1200, 50, 300))
+                          kind: .destroy, target: SIMD3(828, 3.3, 1250), radius: 6,
+                          voxel: (8240, 50, 12460))
     ]
 }

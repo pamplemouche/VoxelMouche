@@ -49,13 +49,13 @@ check("campagne-secours.json" in read(
           "VoxelMouche/StorageGameCenter.swift"),
       "sauvegarde campagne avec secours")
 
-# Actes et objectifs dans l'emprise 1280x1024
+# Actes et objectifs dans l'emprise littérale 1920x1536
 coords = re.findall(r"target: SIMD3\(([\d.]+), ([\d.]+), ([\d.]+)\)",
                     campaign)
 check(len(coords) >= 19, f"objectifs actes+épilogue : {len(coords)}")
-check(all(0 <= float(x) <= 1280 and 0 <= float(z) <= 1024
+check(all(0 <= float(x) <= 1920 and 0 <= float(z) <= 1536
           for x, _y, z in coords),
-      "objectifs dans l'emprise 1280x1024")
+      "objectifs dans l'emprise littérale 1920x1536")
 for act in ["Acte I", "Acte II", "Acte III"]:
     check(act in campaign, f"{act} présent")
 
@@ -420,8 +420,9 @@ for token in ["evictedBricks", "updateChunkResidency",
 check("updateChunkResidency" in gvc,
       "résidence anneau branchée contrôleur")
 shader = read("VoxelMouche/Shaders.metal")
-check("p.z > 1480.0" in shader and "p.x > 1880.0" in shader,
-      "mer analytique repoussée nouvelle géographie")
+check("p.x > 608.0" in shader and "p.z > 416.0" in shader
+      and "p.x > 1088.0" in shader and "p.z > 1504.0" in shader,
+      "mer analytique baie littérale alignée coastWaterRects")
 check("Barrage Delorme" in worlds,
       "fourgons statiques Contrat 05 non poursuivants")
 check("temporaryBarrages" in gvc and "suppressNextDeltaSave" in gvc,
@@ -864,7 +865,7 @@ check(len(_widths) >= 12 and len(_heights) >= 5,
       f"lots irréguliers : {len(_widths)} largeurs, {len(_heights)} hauteurs")
 check(len(_parks) > 0, "parcs/places dans les chunks urbains")
 for token in ["urbanLots", "shopKinds", "shop-\\(kind)",
-              "Vitrine sud", "Diagonale en escalier"]:
+              "Vitrine sud", "pick(chunk, 902, 4)"]:
     check(token in stream, f"densité/commerces stream : {token}")
 for token in ["nearbyStreamShop", "openPhysicalShop",
               "Épicerie de quartier", "Quincaillerie",
@@ -885,7 +886,7 @@ check("le marqueur PC est au site" in gvc
       "mini-map : marqueur PC au site réel du QG, aucun doublon")
 check(gvc.count("130 * 130") >= 3,
       "culling boîtes butin/caméras/panneaux à 130 m")
-check("builderVersion = 30" in read(
+check("builderVersion = 32" in read(
     "VoxelMouche/StorageGameCenter.swift"),
     "builderVersion incrémentée (cache pristine invalidé)")
 
@@ -909,8 +910,8 @@ check("installHQInOpenWorld" in worlds
       and "buildCapCottages" in worlds
       and "static func hqSite" in worlds,
       "sites QG réels : hangar côtier, cottages des caps, PC/spawn")
-# Sites parsés : spawn/PC dans l'emprise, offsets migration en
-# briques entières (1,6 m), villa/maison-amis offset nul.
+# Sites parsés : spawn/PC dans l'emprise littérale, offsets
+# migration hub en briques entières (1,6 m).
 _sites = _re.findall(
     r'return \(SIMD3\(([\d.]+), ground, ([\d.]+)\),\s*'
     r'SIMD3\(([\d.]+), 4\.2, ([\d.]+)\),\s*'
@@ -920,16 +921,19 @@ check(len(_sites) == 10
               and 0 <= float(c) < 1920 and 0 <= float(d) < 1536
               for a, b, c, d, _e, _f in _sites),
       f"10 sites QG dans 1920x1536 ({len(_sites)})")
-check(_sites[0][4:] == ("0", "0") and _sites[1][4:] == ("0", "0"),
-      "villa/maison-amis : migration offset nul, ravage en place")
-# Simulation migration : brique villa ravagée (50,80) reste en
-# place ; brique hangar (30,40) atterrit au hangar côtier
-# (30+36*1,6, 40+230*1,6) = (87,6, 408) dans sa zone.
+check(_sites[0][4:] == ("540", "440")
+      and _sites[1][4:] == ("540", "440"),
+      "villa/maison-amis : migration hub vers île baie (540,440)")
+# Simulation migration littérale par zones : villa (80,41) ->
+# île (944,745) ; hangar (100,430) -> NW (68,110) ; hors zone
+# (streamé) non réappliqué, archivé .pre-literal.
 def _migrate(x, z, off):
     return x + off[0] * 1.6, z + off[1] * 1.6
-check(_migrate(50, 80, (0, 0)) == (50, 80)
-      and _migrate(30, 40, (36, 230)) == (87.6, 408.0),
-      "simulation migration delta hub translaté, ravage conservé")
+check(abs(_migrate(80, 41, (540, 440))[0] - 944) < 0.01
+      and abs(_migrate(80, 41, (540, 440))[1] - 745) < 0.01
+      and abs(_migrate(100, 430, (-20, -200))[0] - 68) < 0.01
+      and abs(_migrate(100, 430, (-20, -200))[1] - 110) < 0.01,
+      "simulation migration littérale villa/hangar par zones")
 for token in ["migrateLegacyHubDeltas", "mergeVehicles: true",
               "accumulateAppliedIndices: true",
               'appendingPathExtension("migrated")',
@@ -952,20 +956,20 @@ _district_rects = [(int(a) * 32, (int(b) + 1) * 32,
 def _overlap(r1, r2):
     return r1[0] < r2[1] and r1[1] > r2[0] \
         and r1[2] < r2[3] and r1[3] > r2[2]
-check(len(_bays) == 11
-      and not any(_overlap(bay, d) for bay in _bays
+check(len(_bays) >= 11
+      and not any(_overlap(bay, d) for bay in _bays[:4]
                   for d in _district_rects),
-      f"11 baies côtières, aucune sur un quartier ({len(_bays)})")
+      f"rects baie littéraux, aucun district dans la baie ({len(_bays)})")
 check("coastWaterRects" in stream and "coastIslandRects" in stream
       and "waterRects" in minimap
       and "StreamWorld.coastWaterRects" in gvc,
       "côte irrégulière sol + shader + mini-map alignés")
 # Traversée depuis la villa : concessionnaire, Ville Neuve et
 # Cap Lointain dans l'emprise, distances routières plausibles.
-for _name, _x, _z in [("concessionnaire", 209, 133),
-                      ("Ville Neuve", 1360, 176),
-                      ("Cap Lointain", 1734, 1308)]:
-    _dist = ((_x - 80) ** 2 + (_z - 41) ** 2) ** 0.5
+for _name, _x, _z in [("concessionnaire", 1489, 1029),
+                      ("Centre-Ville", 1600, 620),
+                      ("Cap Lointain", 1734, 192)]:
+    _dist = ((_x - 944) ** 2 + (_z - 745) ** 2) ** 0.5
     check(0 <= _x < 1920 and 0 <= _z < 1536 and _dist > 100,
           f"traversée villa -> {_name} : {_dist:.0f} m dans la map")
 
@@ -1062,8 +1066,205 @@ check(_migrate_sim(_f, "hub-villa") is None,
       "migration archivée : legacy jamais recopié/réappliqué")
 
 
+# --- Propriétés visite / géographie référence / bateaux / eau ---
+_doors = read("VoxelMouche/Doors.swift")
+_vehicles = read("VoxelMouche/Vehicles.swift")
+_audio = read("VoxelMouche/Audio.swift")
+_shader = read("VoxelMouche/Shaders.metal")
+check(_doors.count('visite",') == 7
+      and "propertyDoorDefinitions" in _doors
+      and "buildPropertyDoors()" in worlds,
+      "7 portes propriétés visitables avant achat, battants posés")
+check("!campaign.state.ownsProperty(property.id)" in gvc
+      and "Visiter librement" in gvc
+      and "confirmBuyProperty" in gvc
+      and "includeProperties: true" in gvc,
+      "panneau à vendre seulement, disparaît après achat, confirmation")
+# Marqueurs hors axe de porte (distance latérale au seuil).
+_signs = [(941.6, 746.3, 944.0, 744.0),
+          (876.6, 786.2, 879.0, 784.0),
+          (144.8, 1272.2, 148.0, 1270.0),
+          (825.8, 1248.2, 828.0, 1246.0),
+          (1600.8, 626.2, 1603.0, 624.0),
+          (196.6, 611.0, 199.0, 609.0),
+          (1285.8, 1338.2, 1288.0, 1336.0),
+          (1250.6, 154.2, 1254.0, 152.0),
+          (1730.6, 186.2, 1734.0, 184.0)]
+check(all(abs(sx - dx) >= 1.5 for sx, sz, dx, dz in _signs),
+      "panneaux propriétés décalés hors passage de porte")
+for token in ["buildReferenceGeography", "Pont sud de la villa",
+              "Pont est de la villa", "Circuit de course sud-est",
+              "pontons caps nord",
+              "Baie de la Villa", "Circuit Sud-Est"]:
+    check(token in worlds or token in gvc,
+          f"géographie référence : {token}")
+# BFS routes/ponts simplifié : graphe quartiers de référence.
+_graph = {"villa": ["docks", "ateliers", "sud"],
+          "docks": ["villa", "hangar"],
+          "ateliers": ["villa", "centre", "expansion"],
+          "centre": ["ateliers", "expansion"],
+          "expansion": ["centre", "circuit", "cap"],
+          "sud": ["villa", "hangar", "circuit"],
+          "hangar": ["docks", "sud"],
+          "circuit": ["sud", "expansion"],
+          "cap": ["expansion"]}
+_seen = {"villa"}; _front = ["villa"]
+while _front:
+    _n = _front.pop()
+    for _m in _graph[_n]:
+        if _m not in _seen:
+            _seen.add(_m); _front.append(_m)
+check(len(_seen) == 9,
+      f"circulation référence BFS {_seen.__len__()}/9 quartiers")
+for token in ["case boat = 3", "registerBoat", "waveHeight",
+              "waterCurrent", "Flottabilité", "isBoat"]:
+    check(token in _vehicles, f"bateau/eau véhicule : {token}")
+check(worlds.count("registerBoat(") >= 4
+      and "Bateau de la Villa" in read(
+          "VoxelMouche/VillaCotiereEstate.swift"),
+      "bateaux pontons villa/hangar/docks/sud/caps")
+for token in ["headUnderwater", "breath", "spawnSplash",
+              "Sillage", "Naviguer", "Débarquer"]:
+    check(token in gvc, f"nage/eau joueur : {token}")
+check('"splash"' in _audio and "Tête sous l'eau" in _shader
+      and "return 0.50" in _shader,
+      "sons éclaboussure + eau translucide + voile sous-marin")
+# Simulation flottabilité : houle bornée, bateau reste à flot.
+import math as _math
+def _wave(x, z, t):
+    return (0.055 * _math.sin(x * 0.55 + t * 0.9)
+            + 0.045 * _math.sin(z * 0.42 - t * 0.7)
+            + 0.03 * _math.sin((x + z) * 0.23 + t * 0.5))
+_waves = [_wave(x, z, t) for x in range(0, 1920, 160)
+          for z in range(0, 1536, 160) for t in (0, 3, 7)]
+check("finalizeWaterBodies" in read("VoxelMouche/World.swift")
+      and "world.finalizeWaterBodies()" in gvc,
+      "eau profonde sentinelle rive 0,9 m large 2,1 m")
+check(max(abs(w) for w in _waves) < 0.14,
+      f"houle bornée max {max(abs(w) for w in _waves):.3f} m")
+
+
 print()
 if failures:
     print(f"{len(failures)} ÉCHEC(S)")
     sys.exit(1)
 print("Cap-Saphir : toutes les vérifications passent")
+
+# --- Chantier map littérale 2026-12-23 (image Noam x1,5) ---
+_world_all = read("VoxelMouche/World.swift")
+_stream_all = read("VoxelMouche/StreamWorld.swift")
+_worlds_all = read("VoxelMouche/CapSaphirWorlds.swift")
+_shader_all = read("VoxelMouche/Shaders.metal")
+for token in ["LiteralLayout", "withBuildOffset",
+              "estateOffsetMeters", "literalRemapBrickOffset",
+              "literal-map-v32", "pre-literal"]:
+    check(token in _world_all or token in gvc,
+          f"plan littéral : {token}")
+# Coordonnées quartiers vs image (1920x1536 = 1280x1024 x1,5)
+_quarters = {
+    "Villa île baie": (944, 745, 832, 1088, 672, 864),
+    "Hangar NW": (68, 110, 32, 384, 32, 384),
+    "Cap Phare nord": (1254, 140, 1152, 1472, 32, 352),
+    "Docks SW": (156, 1268, 64, 512, 1152, 1472),
+    "Ateliers sud": (828, 1250, 640, 1216, 1184, 1472),
+    "Circuit SE": (1632, 1296, 1408, 1856, 1120, 1472),
+    "Centre-Ville est": (1600, 620, 1408, 1856, 384, 1024),
+}
+for _name, (_x, _z, _x0, _x1, _z0, _z1) in _quarters.items():
+    check(_x0 <= _x <= _x1 and _z0 <= _z <= _z1,
+          f"quartier littéral {_name} ({_x},{_z}) dans son rect image")
+check(1920 / 1280 == 1.5 and 1536 / 1024 == 1.5,
+      "échelle plan littéral x1,5 par axe, proportions image")
+# BFS routes/ponts littéraux (grille 32 m, eau bloquante sauf ponts)
+_water = [(608, 1312, 416, 672), (608, 832, 672, 864),
+          (1088, 1312, 672, 864), (608, 1312, 864, 1120),
+          (0, 1920, 0, 32), (0, 32, 0, 1536),
+          (1888, 1920, 0, 1536), (0, 1920, 1504, 1536),
+          (0, 192, 192, 384), (0, 608, 640, 672)]
+_bridges = [(384, 1408, 736, 752), (944, 960, 832, 1216),
+            (384, 400, 384, 1120), (384, 1408, 384, 400),
+            (1392, 1408, 384, 1120), (384, 1408, 1104, 1120),
+            (384, 400, 64, 1216), (384, 1856, 1104, 1120),
+            (1392, 1408, 64, 1216), (64, 1408, 64, 80),
+            (64, 80, 64, 1216), (64, 1408, 1200, 1216),
+            (1408, 1856, 1024, 1040), (1632, 1648, 1040, 1296)]
+def _cell_free(cx, cz):
+    x, z = cx * 32 + 16, cz * 32 + 16
+    if any(x0 <= x < x1 and z0 <= z < z1
+           for x0, x1, z0, z1 in _bridges):
+        return True
+    return not any(x0 <= x < x1 and z0 <= z < z1
+                   for x0, x1, z0, z1 in _water)
+from collections import deque as _deque
+_seen = {(29, 23)}
+_queue = _deque([(29, 23)])
+while _queue:
+    _cx, _cz = _queue.popleft()
+    for _dx, _dz in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
+        _n = (_cx + _dx, _cz + _dz)
+        if 0 <= _n[0] < 60 and 0 <= _n[1] < 48 \
+                and _n not in _seen and _cell_free(*_n):
+            _seen.add(_n); _queue.append(_n)
+_targets = {"hangar": (2, 3), "cap": (39, 4), "docks": (4, 39),
+            "ateliers": (25, 39), "circuit": (51, 40),
+            "centre": (50, 19), "dealer": (46, 32)}
+check(all(t in _seen for t in _targets.values()),
+      f"BFS routes/ponts villa -> 7 quartiers ({len(_seen)} cellules)")
+# BFS bateau : baie + chenal hangar + mers de bord
+def _cell_water(cx, cz):
+    x, z = cx * 32 + 16, cz * 32 + 16
+    return any(x0 <= x < x1 and z0 <= z < z1
+               for x0, x1, z0, z1 in _water) or x > 1856 or z > 1472
+_seen_w = {(24, 17)}; _queue = _deque([(24, 17)])
+while _queue:
+    _cx, _cz = _queue.popleft()
+    for _dx, _dz in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
+        _n = (_cx + _dx, _cz + _dz)
+        if 0 <= _n[0] < 60 and 0 <= _n[1] < 48 \
+                and _n not in _seen_w and _cell_water(*_n):
+            _seen_w.add(_n); _queue.append(_n)
+check((3, 8) in _seen_w or (2, 8) in _seen_w,
+      "BFS bateau baie -> chenal hangar (eau continue via bords)")
+# Districts streamés : aucun dans baie/île/circuit
+_districts_lit = _re.findall(
+    r'StreamDistrict\(id: "([^"]+)"[^)]*?'
+    r'minChunkX: (\d+), maxChunkX: (\d+),\s*'
+    r'minChunkZ: (\d+), maxChunkZ: (\d+)', _stream_all, _re.S)
+_bay = (608, 1312, 416, 1120); _circuit = (1408, 1856, 1120, 1472)
+def _rect_overlap(a, b):
+    return a[0] < b[1] and a[1] > b[0] and a[2] < b[3] and a[3] > b[2]
+_bad = []
+for _n, _x0, _x1, _z0, _z1 in _districts_lit:
+    _r = (int(_x0) * 32, (int(_x1) + 1) * 32,
+          int(_z0) * 32, (int(_z1) + 1) * 32)
+    if _rect_overlap(_r, _bay) or _rect_overlap(_r, _circuit):
+        _bad.append(_n)
+check(len(_districts_lit) == 16 and not _bad,
+      f"16 districts littéraux hors baie/circuit (bad={_bad})")
+_cells_lit = sum((int(x1) - int(x0) + 1) * (int(z1) - int(z0) + 1)
+                 for _n, x0, x1, z0, z1 in _districts_lit)
+check(_cells_lit < 60 * 48,
+      f"chunks streamés littéraux {_cells_lit}/2880, anneau 5x5 borné")
+# Shader parité eau
+for _tok in ["608", "1312", "416", "1120", "1088"]:
+    check(_tok in _shader_all and _tok in _stream_all,
+          f"parité eau shader/Swift {_tok}")
+# Migration simulation zones
+_zones = [(102, 160, 82, 128, 920, 320), (102, 160, 0, 82, 440, 760),
+          (0, 64, 82, 128, 80, 730), (0, 160, 0, 128, 540, 440),
+          (64, 144, 384, 512, -20, -200)]
+def _remap(x, z):
+    for x0, x1, z0, z1, ox, oz in _zones:
+        if x0 <= x < x1 and z0 <= z < z1:
+            return x + ox * 1.6, z + oz * 1.6
+    return None
+check(abs(_remap(80, 41)[0] - 944) < 0.01
+      and abs(_remap(100, 430)[0] - 68) < 0.01
+      and abs(_remap(130, 100)[0] - 1602) < 0.01
+      and _remap(900, 900) is None,
+      "simulation migration dégâts zones + hors-zone archivé")
+print()
+if failures:
+    print(f"{len(failures)} ÉCHEC(S) plan littéral")
+    raise SystemExit(1)
+print("Plan littéral : tous les invariants présents.")

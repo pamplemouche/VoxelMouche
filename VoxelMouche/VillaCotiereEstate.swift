@@ -233,9 +233,16 @@ extension World {
 
     private func buildEstateGround() {
         // Plage et mer voxel de bord ; au-delà, mer analytique shader.
+        // En open world littéral (offset actif), le painter de
+        // géographie possède la baie : sol local seulement, pas
+        // de peinture d'eau sur toute l'emprise translatée.
         setSurfaceRect(0, 1599, 1000, 1119, Mat.sand)
-        setSurfaceRect(0, World.width - 1, 1120, World.depth - 1, Mat.water)
-        setSurfaceRect(1600, World.width - 1, 0, 1119, Mat.water)
+        if buildOffsetX == 0 && buildOffsetZ == 0 {
+            setSurfaceRect(0, World.width - 1, 1120, World.depth - 1, Mat.water)
+            setSurfaceRect(1600, World.width - 1, 0, 1119, Mat.water)
+        } else {
+            setSurfaceRect(1180, 1599, 0, 999, Mat.grass)
+        }
         // Allée principale + raccords parking / bretelle / hangar.
         registerRoadRect(MapRect(minX: 4, maxX: 98.1,
                                  minZ: 38, maxZ: 44))
@@ -1164,13 +1171,11 @@ extension World {
         }
         fill(920, 922, g + 4, g + 12, 1000, 1159, Mat.woodDark)
         fill(957, 959, g + 4, g + 12, 1000, 1159, Mat.woodDark)
-        // Bateau de fuite amarré au bout du ponton.
-        fill(900, 979, g + 1, g + 6, 1120, 1199, Mat.white)
-        fill(906, 973, g + 7, g + 8, 1126, 1193, Mat.wood)
-        fill(920, 960, g + 9, g + 24, 1140, 1175, Mat.white)
-        glazeX(1140, 926, 954, g + 14, g + 22)
-        fill(936, 944, g + 25, g + 44, 1152, 1160, Mat.metal)
-        fill(900, 979, g + 5, g + 6, 1120, 1124, Mat.red)
+        // Bateau de fuite conduisible, amarré à l'est du
+        // ponton, proue vers le sud (mer ouverte).
+        registerBoat(cx: 990, cz: 1160, baseY: 27,
+                     yaw: Float.pi, color: Mat.white,
+                     name: "Bateau de la Villa")
         // Rochers de bord de côte, parasols de plage.
         sphere(180, g + 2, 1040, 12, Mat.stone)
         sphere(1320, g + 2, 1060, 14, Mat.stone)

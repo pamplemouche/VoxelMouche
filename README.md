@@ -23,7 +23,7 @@ Varenne tient les docks.
 
 - **QG déplaçable, monde unifié** : le QG est un lieu de la
   map 1920 × 1536 m, pas une île séparée — départ au Hangar
-  Côtier (côte sud-ouest), puis propriétés achetables (Villa
+  Côtier (côte nord-ouest), puis propriétés achetables (Villa
   Côtière, maison d'amis, loft des docks, atelier de l'Est,
   penthouse, ferme, Villa du Sud, Villa du Cap du Phare, Villa
   du Cap Lointain) — acheter déplace le QG **et le PC** (spawn,
@@ -32,9 +32,25 @@ Varenne tient les docks.
   propriétés sont accessibles à pied ou en voiture, sans
   téléportation ; même delta persistant que l'open world. Les
   deltas des anciens hubs séparés sont migrés une fois, translatés
-  vers le site de chaque propriété (ravage conservé, archives
-  `.migrated`). Côtes **irrégulières** : baies découpées entre
-  les quartiers et îles au large, visibles sur la mini-map. Le PC donne accès aux **MAILS**,
+  vers le site de chaque propriété (ravage conservé, archives).
+  Visite libre avant achat : portes des propriétés
+  ouvrables sans verrou, panneau à vendre à côté de la porte
+  (jamais dans le passage) qui disparaît dès l'achat, achat
+  confirmé depuis le panneau ou direct au PC. Géographie
+  littérale de la carte de référence, à l'échelle ×1,5
+  (1920 × 1536 m) : villa en île au centre de sa baie,
+  Hangar Côtier nord-ouest, Villa du Cap du Phare au nord,
+  Docks de l'Anse sud-ouest, ateliers et casse auto au sud,
+  circuit de course sud-est, Centre-Ville et front de mer à
+  l'est, reliés par routes et ponts ; caps avec pontons. **Bateaux conduisibles** aux pontons (villa,
+  hangar, docks, villa du Sud, deux caps) : première
+  personne, flottabilité sur la houle, sillage, collisions et
+  destruction voxel, sauvegarde. **Vraie eau** : surface
+  translucide animée, nage, plongée, respiration 18 s,
+  courants de baie, éclaboussures, voitures immergées qui
+  flottent mal moteur noyé. Côtes **irrégulières** : baie
+  centrale, chenaux, plages et îles au large, visibles sur
+  la mini-map. Le PC donne accès aux **MAILS**,
   **CONTRATS**, **ATELIER / BOUTIQUE**, **PROPRIÉTÉS** et
   **MAPS SPÉCIALES**. Accepter un contrat passe par un écran de
   chargement Plan de casse : sauvegarde du delta du QG,
@@ -49,9 +65,11 @@ Varenne tient les docks.
   Brouillage de piste (relais et cargaison truquée), Hangar
   encerclé (évasion du QG). Transition par la corniche au lever
   du soleil, skyline HLOD de Cap-Saphir dans la brume.
-- **Partie 2 — Open world énorme 1920 × 1536 m** (×2,25 surface
-  vs 1280×1024, ×9 vs 640×512) : cœur historique 640×512 au
-  nord-ouest généré au chargement (spawn instantané), puis
+- **Partie 2 — Open world énorme 1920 × 1536 m** (carte de
+  référence 1280×1024 à l'échelle ×1,5 par axe) : quartiers
+  historiques relocalisés sur le plan (villa île centre,
+  hangar nord-ouest, cap nord, docks sud-ouest, ateliers sud,
+  circuit sud-est, centre-ville est), spawn instantané, puis
   **16 quartiers streamés chunk par chunk** à l'approche — Port
   Brumeux, Ville Haute, Forêt de l'Observatoire, Lac Verger,
   Plaine Sud, Station Sud, Cap du Phare, Ville Neuve, Quartier
@@ -71,7 +89,8 @@ Varenne tient les docks.
   chunks régénérables sous pression mémoire, delta CSD2 global
   + **delta persistant par chunk** dans le stockage utilisateur
   (anciens deltas/sauvegardes 1280×1024, 640×512, 320×256 et
-  160×128 migrés nord-ouest, mêmes coordonnées). Index de
+  160×128 migrés par zones vers le plan littéral, progression
+  conservée, hors-zone archivé `.pre-literal`). Index de
   briques en **code combiné UInt16** et hashes pristine 16 bits
   pour tenir le budget iPad 9. Actes I « Permis de casser », II « Terrain
   glissant », III « Tout raser, tout rebâtir », puis épilogue
@@ -341,10 +360,11 @@ script, le repo ne contient que du texte.
 - **Swift natif + Metal**, iOS 17, iPhone + iPad, paysage.
 - **Rendu par ray-marching voxel** dans un shader Metal : pas de maillage
   à reconstruire quand on casse, la grille est lue directement par le GPU.
-- **Stockage voxel creux** : emprise logique 12800 × 192 × 10240
-  voxels de 0,1 m (1280 × 19,2 × 1024 m), index de briques 16³
-  (800 × 12 × 640 = 6 144 000 entrées, ~29,3 Mio CPU +
-  ~11,7 Mio GPU, hashes pristine 32 bits ~23,4 Mio). Brique vide = zéro RAM, brique sentinelle
+- **Stockage voxel creux** : emprise logique 19200 × 192 × 15360
+  voxels de 0,1 m (1920 × 19,2 × 1536 m), index de briques 16³
+  (1200 × 12 × 960 = 13 824 000 entrées, code combiné UInt16
+  ~26,4 Mio CPU + ~26,4 Mio GPU, hashes pristine 16 bits
+  ~26,4 Mio, budget monde pire cas ~138 Mio). Brique vide = zéro RAM, brique sentinelle
   (sol, routes, sous-sol uniforme) = une recette, brique allouée
   = 4 Kio CPU + 4 Kio dans l'atlas GPU. Plafond dur de 6 000
   briques allouées, refus propre au-delà, compteur dans le menu
@@ -405,7 +425,7 @@ script, le repo ne contient que du texte.
   sandbox loin de toute casse reste en l'air jusqu'à ce qu'on casse
   quelque chose qui la touche. En mission, couper un pilier fait
   toujours tomber ce qu'il portait.
-- **Bateau non conduisible** : fuite par la zone du ponton, comme avant.
+- **Bateaux** : conduisibles aux pontons du monde ouvert ; pas de police nautique ni de marche sur le pont sans conduire.
 - **Physique simplifiée** : effondrements et débris sont approximatifs,
   pas une simulation rigide complète.
 - **Non testé pour l'App Store** : la V1 est distribuée en IPA non
@@ -415,7 +435,7 @@ script, le repo ne contient que du texte.
 
 - Plus de cartes et de missions (maison, entrepôt, bureau...), et
   partage des maps du créateur entre joueurs.
-- Bateau conduisible et véhicules dans le créateur de map.
+- Véhicules et bateaux dans le créateur de map.
 - Plus d'outils (explosifs variés, câble, extincteur...).
 - Optimisations de rendu et de physique selon les retours sur appareil
   réel (la grande carte reste à valider en fluidité sur iPhone 13 et

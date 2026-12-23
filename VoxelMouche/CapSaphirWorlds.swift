@@ -6,8 +6,9 @@ import simd
 // Emprise creuse 1920×1536 m (x2,25 vs 1280×1024), sol y=32.
 // Les petites maps n'occupent qu'une partie de l'emprise : le reste
 // est pelouse/mer sentinelle, zéro brique allouée. L'open world
-// génère le cœur historique au chargement et streame les quartiers
-// lointains chunk par chunk (voir StreamWorld.swift) ; la fenêtre
+// génère les quartiers historiques relocalisés sur le plan
+// littéral au chargement et streame les quartiers lointains
+// chunk par chunk (voir StreamWorld.swift) ; la fenêtre
 // active 3×3 macro-chunks (32×32 m) borne simulation et
 // destruction, l'anneau 5×5 reste résident, au-delà les landmarks
 // HLOD prennent le relais en boîtes low-poly dans la brume.
@@ -518,8 +519,9 @@ extension World {
 
     // MARK: - Open world Cap-Saphir
 
-    /// Ville complète 1920×1536 : cœur historique 640×512
-    /// généré au chargement (spawn instantané), quartiers
+    /// Ville complète 1920×1536 : plan littéral de l'image
+    /// de référence ×1,5, quartiers historiques relocalisés
+    /// générés au chargement (spawn instantané), quartiers
     /// lointains streamés chunk par chunk à l'approche.
     /// Monde unifié : le QG (hub) est un lieu de cette même
     /// map, pas une île séparée. `hqID` place spawn, PC et
@@ -527,181 +529,204 @@ extension World {
     /// historique de l'open world.
     func buildCapSaphirOpenWorld(trophies: [String],
                                  hqID: String? = nil) {
-        // Base : domaine Villa Côtière complet (quartier QG + circuit).
-        buildVilla(variant: 0)
-        // --- Docks de l'Anse (sud-ouest, par-dessus plage ouest) ---
-        road(0, 620, 860, 920)
-        setSurfaceRect(40, 620, 820, 1030, Mat.pavement)
-        container(80, 880, alongX: true, color: Mat.blue)
-        container(80, 920, alongX: true, color: Mat.red)
-        container(200, 880, alongX: false, color: Mat.yellow)
-        container(300, 900, alongX: true, color: Mat.metal)
-        container(440, 880, alongX: true, color: Mat.blue)
-        crane(240, 960)
-        crane(500, 960)
-        building(80, 300, 940, 1020, height: 44,
-                 wall: Mat.brick, roof: Mat.metal, doorX: 190)
-        // Péniche-planque de Nora.
-        fill(120, 300, g - 4, g + 4, 1060, 1110, Mat.woodDark)
-        fill(160, 260, g + 5, g + 22, 1070, 1100, Mat.wood)
-        fill(170, 250, g + 23, g + 25, 1072, 1098, Mat.roof)
-        marker("peniche", 28, 3.3, 104)
-        marker("milo", 18, 3.3, 92)
-        fill(164, 196, g + 1, g + 18, 904, 924, Mat.metal)
-        // À l'ouest du bloc métallique (x 16,4–19,6, z 90,4–92,4),
-        // pas encastrée dedans.
-        loot.append(LootItem(pos: SIMD3(15.6, 4.4, 91.4),
-                             name: "Clé des docks", value: 400))
-        // Dépôt carburant.
-        for (fx, fz) in [(420, 960), (470, 960), (445, 1000)] {
-            fill(fx, fx + 34, g + 1, g + 30, fz, fz + 34, Mat.white)
-            fill(fx, fx + 34, g + 31, g + 33, fz, fz + 34, Mat.red)
+        // Map littérale (image ×1,5) : chaque quartier historique
+        // est construit en coordonnées locales puis translaté à
+        // sa place du plan — villa île centre baie, docks
+        // sud-ouest, ateliers/casse sud, centre-ville est.
+        withBuildOffset(dxMeters: World.LiteralLayout.villaOffset.x,
+                        dzMeters: World.LiteralLayout.villaOffset.z) {
+            buildVilla(variant: 0)
+            estateOffsetMeters = World.LiteralLayout.villaOffset
         }
-        propaneTanks.append(SIMD3(44, 4.2, 98))
-        _ = compactAllocatedBricks()
-        // --- Zone des Ateliers (nord-est) ---
-        road(1020, 1080, 0, 1279)
-        road(1020, 1599, 560, 620)
-        setSurfaceRect(1080, 1590, 60, 560, Mat.pavement)
-        building(1120, 1360, 100, 300, height: 48,
-                 wall: Mat.concrete, roof: Mat.metal, doorX: 1240)
-        building(1400, 1560, 120, 320, height: 40,
-                 wall: Mat.brick, roof: Mat.roof, doorX: 1480)
-        // Casse auto : carcasses empilées.
-        for (cx, cz, color) in [(1160, 380, Mat.red), (1220, 380, Mat.blue),
-                                (1280, 380, Mat.yellow), (1190, 430, Mat.metal)] {
-            car(cx, cz, g + 1, alongX: true, length: 45, width: 18,
-                color: color, wheels: false, name: "Carcasse")
+        withBuildOffset(dxMeters: World.LiteralLayout.docksOffset.x,
+                        dzMeters: World.LiteralLayout.docksOffset.z) {
+            // --- Docks de l'Anse (sud-ouest, par-dessus plage ouest) ---
+            road(0, 620, 860, 920)
+            setSurfaceRect(40, 620, 820, 1030, Mat.pavement)
+            container(80, 880, alongX: true, color: Mat.blue)
+            container(80, 920, alongX: true, color: Mat.red)
+            container(200, 880, alongX: false, color: Mat.yellow)
+            container(300, 900, alongX: true, color: Mat.metal)
+            container(440, 880, alongX: true, color: Mat.blue)
+            crane(240, 960)
+            crane(500, 960)
+            building(80, 300, 940, 1020, height: 44,
+                     wall: Mat.brick, roof: Mat.metal, doorX: 190)
+            // Péniche-planque de Nora.
+            fill(120, 300, g - 4, g + 4, 1060, 1110, Mat.woodDark)
+            fill(160, 260, g + 5, g + 22, 1070, 1100, Mat.wood)
+            fill(170, 250, g + 23, g + 25, 1072, 1098, Mat.roof)
+            marker("peniche", 28, 3.3, 104)
+            registerBoat(cx: 360, cz: 1080, baseY: 27,
+                         yaw: -Float.pi / 2, color: Mat.red,
+                         name: "Bateau des Docks")
+            marker("milo", 18, 3.3, 92)
+            fill(164, 196, g + 1, g + 18, 904, 924, Mat.metal)
+            // À l'ouest du bloc métallique (x 16,4–19,6, z 90,4–92,4),
+            // pas encastrée dedans.
+            loot.append(LootItem(pos: SIMD3(15.6, 4.4, 91.4),
+                                 name: "Clé des docks", value: 400))
+            // Dépôt carburant.
+            for (fx, fz) in [(420, 960), (470, 960), (445, 1000)] {
+                fill(fx, fx + 34, g + 1, g + 30, fz, fz + 34, Mat.white)
+                fill(fx, fx + 34, g + 31, g + 33, fz, fz + 34, Mat.red)
+            }
+            propaneTanks.append(SIMD3(44, 4.2, 98))
+            _ = compactAllocatedBricks()
         }
-        // Usine béton + silos.
-        for sx in [1420, 1480, 1540] {
-            fill(sx, sx + 36, g + 1, g + 80, 380, 416, Mat.concrete)
-            fill(sx, sx + 36, g + 81, g + 84, 380, 416, Mat.metal)
+        withBuildOffset(dxMeters: World.LiteralLayout.ateliersOffset.x,
+                        dzMeters: World.LiteralLayout.ateliersOffset.z) {
+            // --- Zone des Ateliers et casse auto (sud, plan littéral) ---
+            road(1020, 1080, 0, 1279)
+            road(1020, 1599, 560, 620)
+            setSurfaceRect(1080, 1590, 60, 560, Mat.pavement)
+            building(1120, 1360, 100, 300, height: 48,
+                     wall: Mat.concrete, roof: Mat.metal, doorX: 1240)
+            building(1400, 1560, 120, 320, height: 40,
+                     wall: Mat.brick, roof: Mat.roof, doorX: 1480)
+            // Casse auto : carcasses empilées.
+            for (cx, cz, color) in [(1160, 380, Mat.red), (1220, 380, Mat.blue),
+                                    (1280, 380, Mat.yellow), (1190, 430, Mat.metal)] {
+                car(cx, cz, g + 1, alongX: true, length: 45, width: 18,
+                    color: color, wheels: false, name: "Carcasse")
+            }
+            // Usine béton + silos.
+            for sx in [1420, 1480, 1540] {
+                fill(sx, sx + 36, g + 1, g + 80, 380, 416, Mat.concrete)
+                fill(sx, sx + 36, g + 81, g + 84, 380, 416, Mat.metal)
+            }
+            // Chantier suspendu : échafaudage + grue.
+            for ex in stride(from: 1280, to: 1400, by: 30) {
+                fill(ex, ex + 3, g + 1, g + 70, 300, 303, Mat.metal)
+                fill(ex, ex + 3, g + 1, g + 70, 360, 363, Mat.metal)
+            }
+            for level in stride(from: g + 18, to: g + 70, by: 18) {
+                fill(1280, 1400, level, level + 2, 300, 363, Mat.wood)
+            }
+            crane(1440, 460)
+            marker("echafaudage", 132, 3.3, 34)
+            marker("convoi", 124, 3.3, 62)
+            car(1240, 620, g + 1, alongX: true, length: 53, width: 21,
+                color: Mat.black, van: true, name: "Convoi blindé")
+            car(1330, 620, g + 1, alongX: true, length: 53, width: 21,
+                color: Mat.black, van: true, name: "Convoi blindé")
+            // Piste drift nocturne.
+            road(1100, 1560, 640, 700, Mat.asphalt)
+            road(1100, 1160, 640, 820, Mat.asphalt)
+            road(1100, 1560, 760, 820, Mat.asphalt)
+            road(1500, 1560, 640, 820, Mat.asphalt)
+            // Serveur comptable Varenne.
+            building(1340, 1480, 840, 960, height: 44,
+                     wall: Mat.metal, roof: Mat.roof, doorX: 1410)
+            loot.append(LootItem(pos: SIMD3(140, 4.4, 92),
+                                 name: "Serveur comptable", value: 2500))
+            marker("serveur", 140, 3.3, 92)
+            _ = compactAllocatedBricks()
         }
-        // Chantier suspendu : échafaudage + grue.
-        for ex in stride(from: 1280, to: 1400, by: 30) {
-            fill(ex, ex + 3, g + 1, g + 70, 300, 303, Mat.metal)
-            fill(ex, ex + 3, g + 1, g + 70, 360, 363, Mat.metal)
+        withBuildOffset(dxMeters: World.LiteralLayout.centreOffset.x,
+                        dzMeters: World.LiteralLayout.centreOffset.z) {
+            // --- Centre-ville & front de mer (est, plan littéral) ---
+            road(1020, 1599, 980, 1040)
+            setSurfaceRect(1080, 1590, 840, 1030, Mat.pavement)
+            // Banque centrale + fondations/égouts ouverts au nord.
+            building(1220, 1400, 1000, 1120, height: 64,
+                     wall: Mat.marble, roof: Mat.roof, doorX: 1310)
+            fill(1260, 1360, g - 20, g - 1, 960, 1000, Mat.air)
+            fill(1260, 1360, g - 22, g - 21, 960, 1000, Mat.concrete)
+            loot.append(LootItem(pos: SIMD3(132, 4.4, 108),
+                                 name: "Réserve de preuves", value: 4000))
+            marker("banque", 128, 3.3, 104)
+            marker("preuves", 132, 3.3, 108)
+            // Fosse reliée à la banque : passage nord + escalier
+            // de sortie, plus de piège à chute sans retour.
+            fill(1290, 1330, g + 1, g + 22, 998, 1001, Mat.air)
+            for i in 0..<11 {
+                let za = 962 + i * 3
+                fill(1294, 1326, 10, 12 + i * 2, za, za + 2,
+                     Mat.concrete)
+            }
+            // Garde-corps de la fosse, volée et passage nord libres.
+            fill(1260, 1360, g + 1, g + 9, 958, 960, Mat.metal)
+            fill(1258, 1260, g + 1, g + 9, 960, 1000, Mat.metal)
+            fill(1360, 1362, g + 1, g + 9, 960, 1000, Mat.metal)
+            declareStairArchitecture(
+                name: "Banque fosse",
+                start: SIMD3(131, 1.3, 96.5),
+                end: SIMD3(131, World.groundMeters, 100.5),
+                widthMeters: 3.2)
+            // Galerie marchande vitrée.
+            building(1040, 1200, 1000, 1100, height: 44,
+                     wall: Mat.glass, roof: Mat.metal, doorX: 1120)
+            marker("galerie", 112, 3.3, 104)
+            // Commissariat Delorme.
+            building(1420, 1560, 840, 960, height: 52,
+                     wall: Mat.wallWhite, roof: Mat.blue, doorX: 1490)
+            fill(1420, 1560, g + 40, g + 46, 958, 962, Mat.blue)
+            // Tour radio.
+            tower(1460, 1000, height: 130, material: Mat.metal)
+            marker("radio", 148, 3.3, 104)
+            // Hôtel de ville à piliers porteurs destructibles.
+            building(1320, 1500, 1140, 1240, height: 56,
+                     wall: Mat.marble, roof: Mat.roof, doorX: 1410)
+            for px in stride(from: 1340, to: 1490, by: 36) {
+                fill(px, px + 10, g + 1, g + 44, 1244, 1254, Mat.marble)
+            }
+            marker("hotel", 140, 3.3, 116)
+            // Immeubles HLOD du centre (silhouettes + volumes réels bas).
+            for (bx, bz, h, wall) in [(1100, 860, 90, Mat.brick),
+                                      (1180, 860, 120, Mat.concrete),
+                                      (1500, 640, 100, Mat.wallWhite),
+                                      (1100, 120, 80, Mat.brick)] {
+                building(bx, bx + 60, bz, bz + 60, height: h,
+                         wall: wall, roof: Mat.roof, doorX: bx + 30)
+                landmark(Float(bx + 30) / 10, Float(bz + 30) / 10,
+                         6.4, Float(h) / 10, 6.4,
+                         SIMD4(0.55, 0.57, 0.60, 1))
+            }
+            landmark(131, 106, 18, 6.4, 12, SIMD4(0.85, 0.84, 0.80, 1))
+            landmark(141, 119, 18, 5.6, 10, SIMD4(0.85, 0.84, 0.80, 1))
+            landmark(147.6, 101.6, 3.4, 15, 3.4, SIMD4(0.35, 0.37, 0.40, 1))
+            landmark(24, 97.6, 7, 9.4, 1, SIMD4(0.95, 0.75, 0.10, 1))
+            // Secrets restants (total campagne : 22 avec hub/contrats).
+            let secretSpots: [(Float, Float, Float)] = [
+                (12, 4.4, 88), (44, 4.4, 102), (116, 4.4, 20),
+                (152, 4.4, 28), (124, 4.4, 44), (148, 4.4, 72),
+                (112, 4.4, 108), (149, 4.4, 90), (136, 4.4, 86),
+                (60, 4.4, 96), (96, 4.4, 74), (80, 4.8, 48),
+                (31, 4.4, 52), (70, 1.4, 58), (15, 4.4, 90),
+                (110, 4.4, 94), (56, 4.3, 11)
+            ]
+            for (i, spot) in secretSpots.enumerated() {
+                secretLoot(6 + i, spot.0, spot.1, spot.2)
+            }
+            // Caméras de ville (alerte étoiles).
+            cameras.append(contentsOf: [
+                CameraUnit(pos: SIMD3(124, 8, 62), baseYaw: Float.pi, phase: 0.5),
+                CameraUnit(pos: SIMD3(131, 9, 100), baseYaw: Float.pi, phase: 1.9),
+                CameraUnit(pos: SIMD3(149, 8, 96), baseYaw: Float.pi, phase: 3.3),
+                CameraUnit(pos: SIMD3(28, 7, 88), baseYaw: Float.pi, phase: 4.7)
+            ])
+            car(960, 850, g + 1, alongX: true, length: 53, width: 21,
+                color: Mat.black, van: true, name: "Van blindé du CLUB")
         }
-        for level in stride(from: g + 18, to: g + 70, by: 18) {
-            fill(1280, 1400, level, level + 2, 300, 363, Mat.wood)
-        }
-        crane(1440, 460)
-        marker("echafaudage", 132, 3.3, 34)
-        marker("convoi", 124, 3.3, 62)
-        car(1240, 620, g + 1, alongX: true, length: 53, width: 21,
-            color: Mat.black, van: true, name: "Convoi blindé")
-        car(1330, 620, g + 1, alongX: true, length: 53, width: 21,
-            color: Mat.black, van: true, name: "Convoi blindé")
-        // Piste drift nocturne.
-        road(1100, 1560, 640, 700, Mat.asphalt)
-        road(1100, 1160, 640, 820, Mat.asphalt)
-        road(1100, 1560, 760, 820, Mat.asphalt)
-        road(1500, 1560, 640, 820, Mat.asphalt)
-        // Serveur comptable Varenne.
-        building(1340, 1480, 840, 960, height: 44,
-                 wall: Mat.metal, roof: Mat.roof, doorX: 1410)
-        loot.append(LootItem(pos: SIMD3(140, 4.4, 92),
-                             name: "Serveur comptable", value: 2500))
-        marker("serveur", 140, 3.3, 92)
-        _ = compactAllocatedBricks()
-        // --- Centre-ville & front de mer (sud-est) ---
-        road(1020, 1599, 980, 1040)
-        setSurfaceRect(1080, 1590, 840, 1030, Mat.pavement)
-        // Banque centrale + fondations/égouts ouverts au nord.
-        building(1220, 1400, 1000, 1120, height: 64,
-                 wall: Mat.marble, roof: Mat.roof, doorX: 1310)
-        fill(1260, 1360, g - 20, g - 1, 960, 1000, Mat.air)
-        fill(1260, 1360, g - 22, g - 21, 960, 1000, Mat.concrete)
-        loot.append(LootItem(pos: SIMD3(132, 4.4, 108),
-                             name: "Réserve de preuves", value: 4000))
-        marker("banque", 128, 3.3, 104)
-        marker("preuves", 132, 3.3, 108)
-        // Fosse reliée à la banque : passage nord + escalier
-        // de sortie, plus de piège à chute sans retour.
-        fill(1290, 1330, g + 1, g + 22, 998, 1001, Mat.air)
-        for i in 0..<11 {
-            let za = 962 + i * 3
-            fill(1294, 1326, 10, 12 + i * 2, za, za + 2,
-                 Mat.concrete)
-        }
-        // Garde-corps de la fosse, volée et passage nord libres.
-        fill(1260, 1360, g + 1, g + 9, 958, 960, Mat.metal)
-        fill(1258, 1260, g + 1, g + 9, 960, 1000, Mat.metal)
-        fill(1360, 1362, g + 1, g + 9, 960, 1000, Mat.metal)
-        declareStairArchitecture(
-            name: "Banque fosse",
-            start: SIMD3(131, 1.3, 96.5),
-            end: SIMD3(131, World.groundMeters, 100.5),
-            widthMeters: 3.2)
-        // Galerie marchande vitrée.
-        building(1040, 1200, 1000, 1100, height: 44,
-                 wall: Mat.glass, roof: Mat.metal, doorX: 1120)
-        marker("galerie", 112, 3.3, 104)
-        // Commissariat Delorme.
-        building(1420, 1560, 840, 960, height: 52,
-                 wall: Mat.wallWhite, roof: Mat.blue, doorX: 1490)
-        fill(1420, 1560, g + 40, g + 46, 958, 962, Mat.blue)
-        // Tour radio.
-        tower(1460, 1000, height: 130, material: Mat.metal)
-        marker("radio", 148, 3.3, 104)
-        // Hôtel de ville à piliers porteurs destructibles.
-        building(1320, 1500, 1140, 1240, height: 56,
-                 wall: Mat.marble, roof: Mat.roof, doorX: 1410)
-        for px in stride(from: 1340, to: 1490, by: 36) {
-            fill(px, px + 10, g + 1, g + 44, 1244, 1254, Mat.marble)
-        }
-        marker("hotel", 140, 3.3, 116)
-        // Immeubles HLOD du centre (silhouettes + volumes réels bas).
-        for (bx, bz, h, wall) in [(1100, 860, 90, Mat.brick),
-                                  (1180, 860, 120, Mat.concrete),
-                                  (1500, 640, 100, Mat.wallWhite),
-                                  (1100, 120, 80, Mat.brick)] {
-            building(bx, bx + 60, bz, bz + 60, height: h,
-                     wall: wall, roof: Mat.roof, doorX: bx + 30)
-            landmark(Float(bx + 30) / 10, Float(bz + 30) / 10,
-                     6.4, Float(h) / 10, 6.4,
-                     SIMD4(0.55, 0.57, 0.60, 1))
-        }
-        landmark(131, 106, 18, 6.4, 12, SIMD4(0.85, 0.84, 0.80, 1))
-        landmark(141, 119, 18, 5.6, 10, SIMD4(0.85, 0.84, 0.80, 1))
-        landmark(147.6, 101.6, 3.4, 15, 3.4, SIMD4(0.35, 0.37, 0.40, 1))
-        landmark(24, 97.6, 7, 9.4, 1, SIMD4(0.95, 0.75, 0.10, 1))
-        // Secrets restants (total campagne : 22 avec hub/contrats).
-        let secretSpots: [(Float, Float, Float)] = [
-            (12, 4.4, 88), (44, 4.4, 102), (116, 4.4, 20),
-            (152, 4.4, 28), (124, 4.4, 44), (148, 4.4, 72),
-            (112, 4.4, 108), (149, 4.4, 90), (136, 4.4, 86),
-            (60, 4.4, 96), (96, 4.4, 74), (80, 4.8, 48),
-            (31, 4.4, 52), (70, 1.4, 58), (15, 4.4, 90),
-            (110, 4.4, 94), (56, 4.3, 11)
-        ]
-        for (i, spot) in secretSpots.enumerated() {
-            secretLoot(6 + i, spot.0, spot.1, spot.2)
-        }
-        // Caméras de ville (alerte étoiles).
-        cameras.append(contentsOf: [
-            CameraUnit(pos: SIMD3(124, 8, 62), baseYaw: Float.pi, phase: 0.5),
-            CameraUnit(pos: SIMD3(131, 9, 100), baseYaw: Float.pi, phase: 1.9),
-            CameraUnit(pos: SIMD3(149, 8, 96), baseYaw: Float.pi, phase: 3.3),
-            CameraUnit(pos: SIMD3(28, 7, 88), baseYaw: Float.pi, phase: 4.7)
-        ])
-        car(960, 850, g + 1, alongX: true, length: 53, width: 21,
-            color: Mat.black, van: true, name: "Van blindé du CLUB")
         buildCapSaphirExpansion()
         buildStreamLandBase()
+        buildReferenceGeography()
         _ = compactAllocatedBricks()
         buildHangarInOpenWorld(trophies: trophies)
         _ = compactAllocatedBricks()
         buildCapCottages()
-        marker("villa-hall", 80, 4.1, 47)
+        // Portes propriétés visitables avant achat, battants
+        // posés une fois tous les bâtiments construits.
+        buildPropertyDoors()
+        marker("villa-hall", 944, 4.1, 751)
         if let hqID {
             installHQInOpenWorld(id: hqID, trophies: trophies)
         } else {
-            marker("pc", 80, 4.2, 47)
-            setSpawn(SIMD3(8, World.groundMeters, 41))
+            marker("pc", 944, 4.2, 751)
+            setSpawn(SIMD3(872, World.groundMeters, 745))
         }
-        setEscapeCenter(SIMD3(94, 4.3, 114))
+        setEscapeCenter(SIMD3(958, 4.3, 818))
         _ = validateArchitecture()
         _ = compactAllocatedBricks()
         markAllDirty()
@@ -745,227 +770,167 @@ extension World {
 
 
 extension World {
-    /// Expansion Cap-Saphir 640×512 m (x4 vs 320×256). Ville
-    /// historique nord-ouest inchangée ; est et sud ajoutent
-    /// concessionnaire, armurier, ville Est, port profond,
-    /// village Sud, station balnéaire, lac, forêt et campagne,
-    /// reliés par routes sentinelles. Bâtiments réels rares et
-    /// espacés, silhouettes HLOD au-delà de l'anneau 5×5,
-    /// éviction RLE des briques hors anneau : le plafond
-    /// 6 000 briques reste le budget local, pas la carte.
+    /// Ancres d'expansion relocalisées sur le plan littéral :
+    /// ferme ouest, port des docks, villa sud, concessionnaire
+    /// bord sud du centre, armurier aux ateliers, ville est et
+    /// port profond au centre-ville, lac ouest, village et
+    /// station. Aucune peinture globale : la géographie
+    /// (baie, côtes, routes, ponts) appartient au painter
+    /// littéral, les bâtiments restent des ancres réelles.
     func buildCapSaphirExpansion() {
-        // Terre ferme est et sud par-dessus l'océan des maps
-        // spéciales, canal des docks conservé, mer repoussée au sud.
-        setSurfaceRect(1600, 6399, 0, 4399, Mat.grass)
-        setSurfaceRect(0, 6399, 1280, 4399, Mat.grass)
-        setSurfaceRect(0, 1599, 1040, 1119, Mat.water)
-        setSurfaceRect(0, 6399, 4400, 4499, Mat.sand)
-        setSurfaceRect(0, 6399, 4500, 5119, Mat.water)
-        // Côte est : plage puis mer, la terre s'arrête à x=605 m.
-        setSurfaceRect(6050, 6149, 0, 4499, Mat.sand)
-        setSurfaceRect(6150, 6399, 0, 4499, Mat.water)
-        // Champs de la plaine (recettes de surface, zéro brique).
-        setSurfaceRect(1700, 2050, 200, 520, Mat.dirt)
-        setSurfaceRect(2100, 2450, 200, 520, Mat.terracotta)
-        setSurfaceRect(1700, 2050, 900, 1250, Mat.yellow)
-        setSurfaceRect(2500, 2950, 900, 1250, Mat.dirt)
-        setSurfaceRect(300, 900, 1500, 1850, Mat.terracotta)
-        setSurfaceRect(1000, 1500, 1500, 1850, Mat.yellow)
-        // Autoroutes et routes de liaison entre quartiers.
-        road(0, 6049, 1360, 1440)
-        road(0, 4819, 1880, 1960)
-        road(5181, 6049, 1880, 1960)
-        road(0, 6049, 3000, 3080)
-        road(0, 6049, 3800, 3880)
-        road(1860, 1940, 0, 4399)
-        road(2460, 2540, 0, 4399)
-        road(2960, 3040, 0, 79)
-        road(2960, 3040, 521, 1499)
-        road(2960, 3040, 1901, 3219)
-        road(2960, 3040, 3721, 4399)
-        road(3600, 3680, 0, 4399)
-        road(4400, 4480, 0, 4399)
-        road(5200, 5280, 0, 3919)
-        road(5200, 5280, 4381, 4399)
-        road(5800, 5880, 0, 4399)
-        road(1600, 3699, 760, 820)
-        road(4381, 6049, 760, 820)
-        road(700, 780, 820, 4399)
-        // Collines de l'est : volumes pleins sentinelles en marches.
-        fill(2700, 3199, g + 1, g + 28, 80, 520, Mat.stone)
-        fill(2800, 3199, g + 29, g + 52, 140, 460, Mat.stone)
-        fill(2920, 3199, g + 53, g + 76, 200, 400, Mat.grass)
-        fill(1800, 2200, g + 1, g + 20, 1980, 2199, Mat.stone)
-        fill(1900, 2100, g + 21, g + 38, 2040, 2199, Mat.grass)
-        // Ferme de la plaine réelle ; village/port/hameau en HLOD
-        // pour tenir le plafond 6000 briques (voir landmarks).
-        building(2220, 2400, 1460, 1620, height: 44,
-                 wall: Mat.wood, roof: Mat.roof, doorX: 2310)
-        fill(2220, 2400, g + 1, g + 30, 1640, 1720, Mat.woodDark)
-        marker("ferme", 231, 3.3, 150)
-        // Port industriel de l'est.
-        setSurfaceRect(2550, 3150, 1500, 1900, Mat.pavement)
-        container(2620, 1580, alongX: true, color: Mat.blue)
-        container(2620, 1640, alongX: true, color: Mat.red)
-        container(2780, 1580, alongX: false, color: Mat.yellow)
-        crane(2920, 1720)
-        // Villa du Sud face à la plage + ponton.
-        building(2520, 2760, 2020, 2160, height: 48,
-                 wall: Mat.marble, roof: Mat.roof, doorX: 2640)
-        setSurfaceRect(2520, 2760, 2160, 2200, Mat.pavement)
-        fill(2620, 2660, g - 2, g + 2, 2200, 2420, Mat.wood)
-        marker("villa-sud", 264, 3.3, 214)
-        // Hameau du sud-ouest.
-        // Silhouettes HLOD des quartiers lointains.
-        let hlotSpots: [(Float, Float, Float)] = [
-            (213, 68, 9), (235, 67, 8), (231, 150, 10),
-            (273, 182, 11), (264, 209, 12), (50, 204, 8),
-            (71, 203, 7), (295, 30, 16), (190, 210, 9),
-            (250, 120, 13), (180, 40, 10)]
-        for (lx, lz, lh) in hlotSpots {
-            landmark(lx, lz, 16, lh, 12, SIMD4(0.52, 0.50, 0.48, 1))
+        // Ferme de la plaine, ouest
+        withBuildOffset(dxMeters: -32, dzMeters: 448) {
+            // Ferme de la plaine réelle ; village/port/hameau en HLOD
+            // pour tenir le plafond 6000 briques (voir landmarks).
+            building(2220, 2400, 1460, 1620, height: 44,
+                     wall: Mat.wood, roof: Mat.roof, doorX: 2310)
+            fill(2220, 2400, g + 1, g + 30, 1640, 1720, Mat.woodDark)
+            marker("ferme", 231, 3.3, 150)
         }
-        // Arbres espacés de la campagne (budget briques borné).
-        for (tx, tz) in [(1750, 650), (1980, 1050), (2350, 1050),
-                         (2650, 650), (900, 1650), (1300, 2050),
-                         (1750, 1650), (2900, 1250)] {
-            tree(tx, tz)
+        // Port industriel intégré aux Docks
+        withBuildOffset(dxMeters: -64, dzMeters: 1120) {
+            // Port industriel de l'est.
+            setSurfaceRect(2550, 3150, 1500, 1900, Mat.pavement)
+            container(2620, 1580, alongX: true, color: Mat.blue)
+            container(2620, 1640, alongX: true, color: Mat.red)
+            container(2780, 1580, alongX: false, color: Mat.yellow)
+            crane(2920, 1720)
         }
-        car(2130, 800, g + 1, alongX: true, length: 47, width: 17,
-            color: Mat.red, name: "Break du village")
-        car(2640, 1980, g + 1, alongX: true, length: 45, width: 18,
-            color: Mat.yellow, name: "Sportive du Sud")
-        car(2310, 1700, g + 1, alongX: false, length: 53, width: 21,
-            color: Mat.white, van: true, name: "Van de la ferme")
-        cameras.append(contentsOf: [
-            CameraUnit(pos: SIMD3(213, 8, 76), baseYaw: Float.pi, phase: 0.9),
-            CameraUnit(pos: SIMD3(264, 8, 216), baseYaw: Float.pi, phase: 2.4),
-            CameraUnit(pos: SIMD3(273, 8, 188), baseYaw: Float.pi, phase: 4.1)
-        ])
-        // --- Concessionnaire (plaine centrale, achat immédiat) ---
-        setSurfaceRect(1960, 2240, 1120, 1360, Mat.pavement)
-        building(1980, 2200, 1150, 1310, height: 46,
-                 wall: Mat.glass, roof: Mat.metal, doorX: 2090)
-        fill(1980, 2200, g + 38, g + 46, 1308, 1312, Mat.yellow)
-        marker("dealer", 209, 3.3, 133)
-        marker("dealer-spawn", 209, 3.3, 140)
-        car(2020, 1240, g + 1, alongX: true, length: 47, width: 17,
-            color: Mat.blue, name: "Concessionnaire — Break")
-        car(2090, 1240, g + 1, alongX: true, length: 45, width: 18,
-            color: Mat.red, name: "Concessionnaire — Sportive")
-        car(2160, 1240, g + 1, alongX: true, length: 53, width: 21,
-            color: Mat.white, van: true,
-            name: "Concessionnaire — Van")
-        for i in vehicles.indices
-        where vehicles[i].name.hasPrefix("Concessionnaire") {
-            vehicles[i].drivable = false
+        // Villa du Sud, côte sud
+        withBuildOffset(dxMeters: 1024, dzMeters: 1120) {
+            // Villa du Sud face à la plage + ponton.
+            building(2520, 2760, 2020, 2160, height: 48,
+                     wall: Mat.marble, roof: Mat.roof, doorX: 2640)
+            setSurfaceRect(2520, 2760, 2160, 2200, Mat.pavement)
+            fill(2620, 2660, g - 2, g + 2, 2200, 2420, Mat.wood)
+            marker("villa-sud", 264, 3.3, 214)
+            registerBoat(cx: 2720, cz: 2320, baseY: 27,
+                         yaw: Float.pi, color: Mat.white,
+                         name: "Bateau Villa du Sud")
         }
-        // --- Armurier (est des Ateliers, achat immédiat) ---
-        road(1600, 1940, 300, 360)
-        road(1620, 1700, 300, 620)
-        setSurfaceRect(1600, 1840, 100, 300, Mat.pavement)
-        building(1620, 1800, 120, 280, height: 42,
-                 wall: Mat.brick, roof: Mat.roof, doorX: 1710)
-        fill(1620, 1800, g + 34, g + 42, 278, 282, Mat.red)
-        table(1650, 1760, 170, 195, g + 1, g + 9, Mat.woodDark)
-        crate(1660, g + 1, 230, 12)
-        crate(1740, g + 1, 230, 12)
-        marker("armurier", 171, 3.3, 30)
-        // --- Ville Est (x 360-448, z 60-128) ---
-        setSurfaceRect(3700, 4380, 600, 1280, Mat.pavement)
-        building(3780, 3980, 680, 860, height: 62,
-                 wall: Mat.brick, roof: Mat.roof, doorX: 3880)
-        building(4080, 4280, 680, 860, height: 84,
-                 wall: Mat.concrete, roof: Mat.roof, doorX: 4180)
-        building(3780, 3980, 980, 1160, height: 48,
-                 wall: Mat.wallWhite, roof: Mat.metal, doorX: 3880)
-        building(4080, 4280, 980, 1160, height: 56,
-                 wall: Mat.marble, roof: Mat.roof, doorX: 4180)
-        marker("ville-est", 403, 3.3, 92)
-        car(4030, 920, g + 1, alongX: true, length: 47, width: 17,
-            color: Mat.yellow, name: "Break Ville Est")
-        loot.append(LootItem(pos: SIMD3(416, 4.4, 107),
-                             name: "Cache Ville Est", value: 1200))
-        // --- Port profond Est (x 480-605, z 150-215) ---
-        setSurfaceRect(4820, 6040, 1500, 2150, Mat.pavement)
-        container(4920, 1600, alongX: true, color: Mat.blue)
-        container(4920, 1680, alongX: true, color: Mat.red)
-        container(5200, 1600, alongX: false, color: Mat.yellow)
-        container(5600, 1700, alongX: true, color: Mat.metal)
-        crane(5400, 1900)
-        building(4880, 5120, 1900, 2060, height: 46,
-                 wall: Mat.metal, roof: Mat.roof, doorX: 5000)
-        marker("port-est", 524, 3.3, 196)
-        loot.append(LootItem(pos: SIMD3(500, 4.4, 198),
-                             name: "Cache du port Est", value: 1800))
-        // --- Lac et forêt du Sud (sentinelles + arbres espacés) ---
-        setSurfaceRect(2520, 3080, 3220, 3720, Mat.water)
-        setSurfaceRect(2480, 3120, 3180, 3220, Mat.sand)
-        fill(2760, 2800, g - 2, g + 2, 3400, 3560, Mat.wood)
-        marker("lac", 278, 3.3, 348)
-        for (tx, tz) in [(3400, 2600), (3800, 2750), (4200, 2600),
-                         (4600, 2800), (3400, 4100), (3900, 4200),
-                         (1200, 2600), (1700, 2800), (900, 3400),
-                         (1500, 3900), (4800, 3400), (5400, 2600)] {
-            tree(tx, tz)
+        // Concessionnaire, bord sud du Centre-Ville
+        withBuildOffset(dxMeters: 1280, dzMeters: 896) {
+            setSurfaceRect(1960, 2240, 1120, 1360, Mat.pavement)
+            building(1980, 2200, 1150, 1310, height: 46,
+                     wall: Mat.glass, roof: Mat.metal, doorX: 2090,
+                     name: "Concessionnaire")
+            fill(1980, 2200, g + 38, g + 46, 1308, 1312, Mat.yellow)
+            marker("dealer", 209, 3.3, 133)
+            marker("dealer-spawn", 209, 3.3, 140)
+            car(2020, 1240, g + 1, alongX: true, length: 47, width: 17,
+                color: Mat.blue, name: "Concessionnaire — Break")
+            car(2090, 1240, g + 1, alongX: true, length: 45, width: 18,
+                color: Mat.red, name: "Concessionnaire — Sportive")
+            car(2160, 1240, g + 1, alongX: true, length: 53, width: 21,
+                color: Mat.white, van: true,
+                name: "Concessionnaire — Van")
+            for i in vehicles.indices
+            where vehicles[i].name.hasPrefix("Concessionnaire") {
+                vehicles[i].drivable = false
+            }
         }
-        // --- Village Sud (x 340-448, z 320-388) ---
-        setSurfaceRect(3720, 4380, 3200, 3780, Mat.pavement)
-        building(3800, 3980, 3280, 3440, height: 40,
-                 wall: Mat.wood, roof: Mat.roof, doorX: 3890)
-        building(4080, 4260, 3280, 3440, height: 44,
-                 wall: Mat.brick, roof: Mat.roof, doorX: 4170)
-        building(3940, 4140, 3560, 3720, height: 38,
-                 wall: Mat.wallWhite, roof: Mat.woodDark, doorX: 4040)
-        marker("village-sud", 404, 3.3, 350)
-        car(4040, 3500, g + 1, alongX: true, length: 45, width: 18,
-            color: Mat.red, name: "Sportive Village Sud")
-        loot.append(LootItem(pos: SIMD3(404, 4.4, 364),
-                             name: "Cache Village Sud", value: 1000))
-        // --- Station balnéaire Sud-Est (x 500-588, z 390-440) ---
-        setSurfaceRect(5020, 5860, 3920, 4380, Mat.pavement)
-        building(5100, 5340, 4000, 4180, height: 66,
-                 wall: Mat.wallWhite, roof: Mat.roof, doorX: 5220)
-        building(5460, 5700, 4000, 4180, height: 52,
-                 wall: Mat.glass, roof: Mat.metal, doorX: 5580)
-        marker("station-sud", 540, 3.3, 424)
-        car(5400, 4260, g + 1, alongX: true, length: 53, width: 21,
-            color: Mat.black, van: true, name: "Van Station Sud")
-        loot.append(LootItem(pos: SIMD3(522, 4.4, 409),
-                             name: "Cache Station Sud", value: 2200))
-        // Champs et silhouettes lointaines de la grande emprise.
-        setSurfaceRect(3300, 4300, 1600, 2100, Mat.dirt)
-        setSurfaceRect(3300, 4300, 2300, 2800, Mat.terracotta)
-        setSurfaceRect(4600, 5700, 2300, 2800, Mat.yellow)
-        setSurfaceRect(600, 1600, 2400, 2900, Mat.dirt)
-        let distantLandmarks: [(Float, Float, Float)] = [
-                             (403, 77, 12), (524, 180, 13),
-                             (404, 336, 9), (540, 409, 13),
-                             (209, 123, 8), (171, 20, 8),
-                             (470, 90, 15), (300, 420, 10),
-                             (90, 350, 11), (570, 320, 12)]
-        for (lx, lz, lh) in distantLandmarks {
-            landmark(lx, lz, 20, lh, 16, SIMD4(0.52, 0.50, 0.48, 1))
+        // Armurier adjacent aux Ateliers sud
+        withBuildOffset(dxMeters: 768, dzMeters: 1344) {
+            setSurfaceRect(1600, 1840, 100, 300, Mat.pavement)
+            building(1620, 1800, 120, 280, height: 42,
+                     wall: Mat.brick, roof: Mat.roof, doorX: 1710,
+                     name: "Armurier")
+            fill(1620, 1800, g + 34, g + 42, 278, 282, Mat.red)
+            table(1650, 1760, 170, 195, g + 1, g + 9, Mat.woodDark)
+            crate(1660, g + 1, 230, 12)
+            crate(1740, g + 1, 230, 12)
+            marker("armurier", 171, 3.3, 30)
+        }
+        // Ville Est fusionnée au Centre-Ville
+        withBuildOffset(dxMeters: 1216, dzMeters: 480) {
+            setSurfaceRect(3700, 4380, 600, 1280, Mat.pavement)
+            building(3780, 3980, 680, 860, height: 62,
+                     wall: Mat.brick, roof: Mat.roof, doorX: 3880)
+            building(4080, 4280, 680, 860, height: 84,
+                     wall: Mat.concrete, roof: Mat.roof, doorX: 4180)
+            building(3780, 3980, 980, 1160, height: 48,
+                     wall: Mat.wallWhite, roof: Mat.metal, doorX: 3880)
+            building(4080, 4280, 980, 1160, height: 56,
+                     wall: Mat.marble, roof: Mat.roof, doorX: 4180)
+            marker("ville-est", 403, 3.3, 92)
+            car(4030, 920, g + 1, alongX: true, length: 47, width: 17,
+                color: Mat.yellow, name: "Break Ville Est")
+            loot.append(LootItem(pos: SIMD3(416, 4.4, 107),
+                                 name: "Cache Ville Est", value: 1200))
+        }
+        // Port profond, front de mer du Centre-Ville
+        withBuildOffset(dxMeters: 1216, dzMeters: 640) {
+            setSurfaceRect(4820, 6040, 1500, 2150, Mat.pavement)
+            container(4920, 1600, alongX: true, color: Mat.blue)
+            container(4920, 1680, alongX: true, color: Mat.red)
+            container(5200, 1600, alongX: false, color: Mat.yellow)
+            container(5600, 1700, alongX: true, color: Mat.metal)
+            crane(5400, 1900)
+            building(4880, 5120, 1900, 2060, height: 46,
+                     wall: Mat.metal, roof: Mat.roof, doorX: 5000)
+            marker("port-est", 524, 3.3, 196)
+            loot.append(LootItem(pos: SIMD3(500, 4.4, 198),
+                                 name: "Cache du port Est", value: 1800))
+        }
+        // Lac et forêt, ouest
+        withBuildOffset(dxMeters: 32, dzMeters: 416) {
+            setSurfaceRect(2520, 3080, 3220, 3720, Mat.water)
+            setSurfaceRect(2480, 3120, 3180, 3220, Mat.sand)
+            fill(2760, 2800, g - 2, g + 2, 3400, 3560, Mat.wood)
+            marker("lac", 278, 3.3, 348)
+            for (tx, tz) in [(3400, 2600), (3800, 2750), (4200, 2600),
+                             (1200, 2600), (1700, 2800), (900, 3400)] {
+                tree(tx, tz)
+            }
+        }
+        // Village Sud, intérieur sud-ouest
+        withBuildOffset(dxMeters: 96, dzMeters: 1024) {
+            setSurfaceRect(3720, 4380, 3200, 3780, Mat.pavement)
+            building(3800, 3980, 3280, 3440, height: 40,
+                     wall: Mat.wood, roof: Mat.roof, doorX: 3890)
+            building(4080, 4260, 3280, 3440, height: 44,
+                     wall: Mat.brick, roof: Mat.roof, doorX: 4170)
+            building(3940, 4140, 3560, 3720, height: 38,
+                     wall: Mat.wallWhite, roof: Mat.woodDark, doorX: 4040)
+            marker("village-sud", 404, 3.3, 350)
+            car(4040, 3500, g + 1, alongX: true, length: 45, width: 18,
+                color: Mat.red, name: "Sportive Village Sud")
+            loot.append(LootItem(pos: SIMD3(404, 4.4, 364),
+                                 name: "Cache Village Sud", value: 1000))
+        }
+        // Station balnéaire, front de mer est sud
+        withBuildOffset(dxMeters: 1216, dzMeters: 608) {
+            // --- Station balnéaire Sud-Est (x 500-588, z 390-440) ---
+            setSurfaceRect(5020, 5860, 3920, 4380, Mat.pavement)
+            building(5100, 5340, 4000, 4180, height: 66,
+                     wall: Mat.wallWhite, roof: Mat.roof, doorX: 5220)
+            building(5460, 5700, 4000, 4180, height: 52,
+                     wall: Mat.glass, roof: Mat.metal, doorX: 5580)
+            marker("station-sud", 540, 3.3, 424)
+            car(5400, 4260, g + 1, alongX: true, length: 53, width: 21,
+                color: Mat.black, van: true, name: "Van Station Sud")
+            loot.append(LootItem(pos: SIMD3(522, 4.4, 409),
+                                 name: "Cache Station Sud", value: 2200))
         }
         cameras.append(contentsOf: [
-            CameraUnit(pos: SIMD3(209, 8, 133), baseYaw: Float.pi,
+            CameraUnit(pos: SIMD3(1489, 8, 1029), baseYaw: Float.pi,
                        phase: 1.1),
-            CameraUnit(pos: SIMD3(171, 8, 30), baseYaw: Float.pi,
+            CameraUnit(pos: SIMD3(939, 8, 1374), baseYaw: Float.pi,
                        phase: 2.2),
-            CameraUnit(pos: SIMD3(403, 9, 92), baseYaw: Float.pi,
+            CameraUnit(pos: SIMD3(1619, 9, 572), baseYaw: Float.pi,
                        phase: 3.0),
-            CameraUnit(pos: SIMD3(540, 9, 424), baseYaw: Float.pi,
+            CameraUnit(pos: SIMD3(1756, 9, 1032), baseYaw: Float.pi,
                        phase: 4.0)
         ])
         _ = compactAllocatedBricks()
         // Panneaux propriétés : acheter déplace QG + PC.
-        marker("property-villa", 80, 4.1, 44)
-        marker("property-maison-amis", 15, 3.3, 96)
-        marker("property-loft-docks", 20, 3.3, 102)
-        marker("property-atelier-est", 124, 3.3, 16)
-        marker("property-penthouse-centre", 131, 3.3, 98)
-        marker("property-ferme-campagne", 231, 3.3, 160)
-        marker("property-villa-sud", 264, 3.3, 218)
+        marker("property-villa", 941.6, 3.3, 746.3)
+        marker("property-maison-amis", 876.6, 3.3, 786.2)
+        marker("property-loft-docks", 144.8, 3.3, 1272.2)
+        marker("property-atelier-est", 825.8, 3.3, 1248.2)
+        marker("property-penthouse-centre", 1600.8, 3.3, 626.2)
+        marker("property-ferme-campagne", 196.6, 3.3, 611.0)
+        marker("property-villa-sud", 1285.8, 3.3, 1338.2)
         _ = compactAllocatedBricks()
     }
 
@@ -980,37 +945,39 @@ extension World {
         -> (spawn: SIMD3<Float>, pc: SIMD3<Float>,
             legacyBrickOffset: (x: Int, z: Int)) {
         let ground = World.groundMeters
+        // Sites du plan littéral ; legacyBrickOffset = ancien
+        // offset hub + translation du quartier en briques 1,6 m.
         switch id {
         case "villa":
-            return (SIMD3(80, ground, 41), SIMD3(80, 4.2, 47),
-                    (0, 0))
+            return (SIMD3(944, ground, 745), SIMD3(944, 4.2, 751),
+                    (540, 440))
         case "maison-amis":
-            return (SIMD3(15, ground, 96), SIMD3(15, 4.2, 89),
-                    (0, 0))
+            return (SIMD3(879, ground, 800), SIMD3(879, 4.2, 793),
+                    (540, 440))
         case "loft-docks":
-            return (SIMD3(20, ground, 104),
-                    SIMD3(18.8, 4.2, 98.4), (-14, 34))
+            return (SIMD3(148, ground, 1272),
+                    SIMD3(146.8, 4.2, 1266.4), (66, 764))
         case "atelier-est":
-            return (SIMD3(124, ground, 34),
-                    SIMD3(124.4, 4.2, 20), (52, -15))
+            return (SIMD3(828, ground, 1250),
+                    SIMD3(828.4, 4.2, 1236), (492, 745))
         case "penthouse-centre":
-            return (SIMD3(131, ground, 98),
-                    SIMD3(130.8, 4.2, 106.4), (56, 39))
+            return (SIMD3(1603, ground, 610),
+                    SIMD3(1602.8, 4.2, 618.4), (976, 359))
         case "ferme-campagne":
-            return (SIMD3(231, ground, 166),
-                    SIMD3(231.6, 4.2, 154.4), (119, 69))
+            return (SIMD3(199, ground, 614),
+                    SIMD3(199.6, 4.2, 602.4), (99, 349))
         case "villa-sud":
-            return (SIMD3(264, ground, 220),
-                    SIMD3(263.6, 4.2, 208.8), (139, 103))
+            return (SIMD3(1288, ground, 1340),
+                    SIMD3(1287.6, 4.2, 1328.8), (779, 803))
         case "villa-cap":
-            return (SIMD3(1094, ground, 828),
-                    SIMD3(1094, 4.2, 812), (658, 480))
+            return (SIMD3(1254, ground, 160),
+                    SIMD3(1254, 4.2, 140), (758, 60))
         case "villa-cap-lointain":
-            return (SIMD3(1734, ground, 1308),
-                    SIMD3(1734, 4.2, 1292), (1058, 780))
-        default: // hangar
-            return (SIMD3(99.6, ground, 430),
-                    SIMD3(95.6, 4.2, 413), (36, 230))
+            return (SIMD3(1734, ground, 192),
+                    SIMD3(1734, 4.2, 176), (1058, 80))
+        default: // hangar nord-ouest
+            return (SIMD3(67.6, ground, 110),
+                    SIMD3(63.6, 4.2, 93), (16, 30))
         }
     }
 
@@ -1040,11 +1007,99 @@ extension World {
         }
     }
 
-    /// Hangar Côtier dans le monde unifié : même plan que
-    /// l'ancien hub, translaté de (+57,6 m, +368 m) sur la
-    /// côte sud-ouest, route côtière, ponton et bateau. Le
-    /// delta de l'ancien hub se migre par la même translation.
+    /// Géographie littérale de l'image carte du monde,
+    /// échelle ×1,5 sur 1920x1536 : villa en île au centre
+    /// de sa baie, hangar nord-ouest, cap du phare au nord,
+    /// docks sud-ouest, ateliers/casse au sud, circuit
+    /// sud-est, centre-ville à l'est, caps avec pontons,
+    /// forêts et plages en sentinelles bon marché.
+    func buildReferenceGeography() {
+        // Baie centrale : eau autour de l'île, plages en liseré,
+        // île villa au centre comme le plan. Les rects d'eau
+        // sont la source unique StreamWorld.coastWaterRects,
+        // partagée shader analytique et mini-map.
+        for bay in StreamWorld.coastWaterRects {
+            setSurfaceRect(Int(bay.minX * 10), Int(bay.maxX * 10) - 1,
+                           Int(bay.minZ * 10), Int(bay.maxZ * 10) - 1,
+                           Mat.water)
+        }
+        for island in StreamWorld.coastIslandRects {
+            setSurfaceRect(Int(island.minX * 10),
+                           Int(island.maxX * 10) - 1,
+                           Int(island.minZ * 10),
+                           Int(island.maxZ * 10) - 1, Mat.sand)
+        }
+        // Intérieur de l'île hors domaine : pelouse et chemins,
+        // sans repeindre les surfaces du domaine translaté.
+        setSurfaceRect(8320, 10879, 6720, 7039, Mat.grass)
+        setSurfaceRect(8320, 8639, 7040, 8319, Mat.grass)
+        setSurfaceRect(10240, 10879, 7040, 8319, Mat.grass)
+        setSurfaceRect(8320, 10879, 8320, 8639, Mat.grass)
+        // Pont est de la villa, pont ouest, Pont sud de la villa :
+        // tabliers + piles, routes
+        // enregistrées pour police et barrages.
+        road(3840, 8639, 7360, 7519)
+        road(10240, 14079, 7360, 7519)
+        road(9440, 9599, 8320, 12159)
+        // Pont exutoire baie : route anneau par-dessus le
+        // chenal ouest, bateaux passent dessous (eau profonde).
+        road(3840, 4159, 6400, 6719)
+        fill(3840, 4159, g, g, 6400, 6719, Mat.concrete)
+        fill(6080, 8319, g, g, 7360, 7519, Mat.concrete)
+        fill(10880, 13119, g, g, 7360, 7519, Mat.concrete)
+        fill(9440, 9599, g, g, 8640, 11199, Mat.concrete)
+        for px in stride(from: 6400, to: 12800, by: 640) {
+            fill(px, px + 39, g - 18, g - 1, 7420, 7459,
+                 Mat.concrete)
+        }
+        for pz in stride(from: 8960, to: 10880, by: 640) {
+            fill(9500, 9539, g - 18, g - 1, pz, pz + 39,
+                 Mat.concrete)
+        }
+        // Circuit de course sud-est du plan : anneau routier,
+        // intérieur sable, stands, sportive conduisible.
+        road(14400, 18239, 11520, 11679)
+        road(14400, 18239, 14240, 14399)
+        road(14400, 14559, 11520, 14399)
+        road(18080, 18239, 11520, 14399)
+        road(15680, 16959, 12800, 12959)
+        setSurfaceRect(14720, 17919, 11840, 12639, Mat.sand)
+        setSurfaceRect(14720, 17919, 13120, 14079, Mat.sand)
+        building(15840, 16080, 13600, 13760, height: 40,
+                 wall: Mat.wallWhite, roof: Mat.red, doorX: 15960,
+                 name: "Stands du Circuit Sud-Est")
+        marker("circuit-sud-est", 1632, 3.3, 1296)
+        car(16320, 12000, g + 1, alongX: true, length: 45,
+            width: 18, color: Mat.red,
+            name: "Sportive du Circuit")
+        // pontons caps nord + bateaux, eau devant cottages.
+        for (ox, oz, label) in [(12480, 1280, "Bateau du Cap du Phare"),
+                                (17280, 1600, "Bateau du Cap Lointain")] {
+            fill(ox + 40, ox + 79, g - 2, g + 2,
+                 oz - 240, oz - 20, Mat.wood)
+            registerBoat(cx: ox + 130, cz: oz - 160, baseY: 27,
+                         yaw: 0, color: Mat.white,
+                         name: label)
+        }
+        // Forêts de bord de baie et de plaine, espacées.
+        for (tx, tz) in [(2400, 1500), (2650, 1750), (2900, 1500),
+                         (2150, 2050), (3200, 2300), (900, 2100),
+                         (1300, 2400), (5200, 900), (5600, 1200),
+                         (6600, 2600), (7200, 3200), (9800, 2400),
+                         (12400, 3600), (14800, 2800), (4200, 5200),
+                         (6800, 6400), (9200, 7200), (11800, 8600)] {
+            tree(tx, tz)
+        }
+        marker("baie-villa", 960, 3.3, 560)
+        _ = compactAllocatedBricks()
+    }
+
+    /// Hangar Côtier nord-ouest du plan littéral, ponton sur
+    /// le chenal, bateau conduisible.
     func buildHangarInOpenWorld(trophies: [String]) {
+        // Hangar Côtier nord-ouest du plan : bloc historique
+        // translaté de (-32, -320) m, ponton sur le chenal.
+        withBuildOffset(dxMeters: -32, dzMeters: -320) {
         road(796, 1356, 4440, 4500)
         road(1006, 1086, 3880, 4500)
         setSurfaceRect(816, 1336, 3940, 4440, Mat.pavement)
@@ -1091,9 +1146,9 @@ extension World {
             fill(1078, 1080, g - 8, g + 6, pz, pz + 2,
                  Mat.woodDark)
         }
-        fill(1096, 1166, g - 4, g + 6, 4720, 4800, Mat.white)
-        fill(1111, 1151, g + 7, g + 20, 4740, 4770, Mat.glass)
-        fill(1111, 1151, g + 21, g + 23, 4740, 4770, Mat.roof)
+        registerBoat(cx: 1130, cz: 4760, baseY: 27,
+                     yaw: Float.pi, color: Mat.blue,
+                     name: "Bateau du Hangar")
         marker("ponton-hangar", 105.6, 3.6, 480)
         marker("property-hangar", 99.6, 3.3, 430)
         for (tx, tz) in [(836, 3980), (1296, 3960),
@@ -1102,14 +1157,15 @@ extension World {
         }
         lampPost(1016, 4380, g + 1)
         lampPost(1096, 4380, g + 1)
+        }
     }
 
     /// Cottages des deux caps, dans le chunk du phare (jamais
     /// écrasés par la génération urbaine streamée) : maison,
     /// bureau PC, véhicule, face à la mer.
     func buildCapCottages() {
-        for (ox, oz, label) in [(10880, 8000, "Villa du Cap du Phare"),
-                                (17280, 12800,
+        for (ox, oz, label) in [(12480, 1280, "Villa du Cap du Phare"),
+                                (17280, 1600,
                                  "Villa du Cap Lointain")] {
             building(ox, ox + 110, oz, oz + 240, height: 44,
                      wall: Mat.marble, roof: Mat.roof,

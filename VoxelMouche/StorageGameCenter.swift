@@ -11,7 +11,7 @@ import UIKit
 // avant que la copie canonique existe.
 
 enum UserStorage {
-    static let builderVersion = 30
+    static let builderVersion = 32
 
     static var documents: URL {
         FileManager.default.urls(
@@ -107,6 +107,8 @@ enum UserStorage {
             try? fm.removeItem(at: url)
             try? fm.removeItem(
                 at: url.appendingPathExtension("migrated"))
+            try? fm.removeItem(
+                at: url.appendingPathExtension("pre-literal"))
         }
     }
     /// Tous les deltas par chunk streamé d'un monde.

@@ -103,7 +103,7 @@ float3 materialColor(uint m) {
 
 float materialAlpha(uint m) {
     if (m == 8u || m == 45u) return 0.35; // glass + éclats de verre
-    if (m == 14u) return 0.62; // water : bassin/piscine, bord lisible
+    if (m == 14u) return 0.50; // water : vraie eau translucide, fond visible
     return 1.0;
 }
 
@@ -1659,25 +1659,20 @@ float3 decorColor(float3 roMeters, float3 rd, constant Uniforms &u,
         float t = (3.15 - roMeters.y) / rd.y;
         if (t > 0.0) {
             float3 p = roMeters + rd * t;
-            // Mer analytique : côtes sud/est de la map
-            // 1920x1536, baies irrégulières (mêmes rects que
-            // StreamWorld.coastWaterRects) et chenaux
-            // historiques du cœur 640x512.
-            bool sea = p.z > 1480.0 || p.x > 1880.0
-                || p.x < -6.0 || p.z < -6.0
-                || (p.z > 450.0 && p.z < 512.0 && p.x < 640.0)
-                || (p.x > 615.0 && p.x < 640.0 && p.z < 450.0)
-                || (p.x > 1780.0 && p.z > 288.0 && p.z < 320.0)
-                || (p.x > 1760.0 && p.z > 640.0 && p.z < 736.0)
-                || (p.x > 1740.0 && p.z > 896.0 && p.z < 960.0)
-                || (p.x > 448.0 && p.x < 512.0 && p.z > 1344.0)
-                || (p.x > 960.0 && p.x < 1024.0 && p.z > 1408.0)
-                || (p.x > 1472.0 && p.x < 1536.0 && p.z > 1408.0)
-                || (p.x > 832.0 && p.x < 896.0 && p.z < 32.0)
-                || (p.x > 1120.0 && p.x < 1216.0 && p.z < 64.0)
-                || (p.x > 1536.0 && p.x < 1600.0 && p.z < 64.0)
-                || (p.x < 64.0 && p.z > 512.0 && p.z < 576.0)
-                || (p.x < 64.0 && p.z > 1152.0 && p.z < 1280.0);
+            // Mer analytique du plan littéral 1920x1536 :
+            // mêmes rects que StreamWorld.coastWaterRects
+            // (baie centrale, mers de bord, chenal hangar, caps),
+            // île villa exclue par construction des 4 rects.
+            bool sea = p.z > 1504.0 || p.x > 1888.0
+                || p.x < 32.0 || p.z < 32.0
+                || (p.x > 608.0 && p.x < 1312.0 && p.z > 416.0 && p.z < 672.0)
+                || (p.x > 608.0 && p.x < 832.0 && p.z > 672.0 && p.z < 864.0)
+                || (p.x > 1088.0 && p.x < 1312.0 && p.z > 672.0 && p.z < 864.0)
+                || (p.x > 608.0 && p.x < 1312.0 && p.z > 864.0 && p.z < 1120.0)
+                || (p.x < 192.0 && p.z > 192.0 && p.z < 384.0)
+                || (p.x < 608.0 && p.z > 640.0 && p.z < 672.0)
+                || (p.x > 1216.0 && p.x < 1376.0 && p.z > 32.0 && p.z < 128.0)
+                || (p.x > 1696.0 && p.x < 1856.0 && p.z > 32.0 && p.z < 160.0);
             if (sea) {
                 distMeters = t;
                 float wave = sin(p.x * 0.55 + time * 0.9)
@@ -1923,6 +1918,14 @@ fragment RaymarchOut raymarchFragment(float4 fragPos [[position]],
     }
 
     float3 finalColor = hit.transColor + hit.transmittance * behind;
+    // Tête sous l'eau : voile bleu-vert, profondeur qui mange
+    // les rouges, aucun coût supplémentaire par pixel opaque.
+    if (u.cameraPosTime.y < 3.12) {
+        float depthFade = clamp((3.12 - u.cameraPosTime.y) * 0.55,
+                                0.25, 0.72);
+        finalColor = mix(finalColor,
+                         float3(0.02, 0.22, 0.34), depthFade);
+    }
 
     // Cadre du plan : vignette encre très légère, et quand
     // l'alarme sonne, un voile orange pulse depuis les bords de

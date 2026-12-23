@@ -558,6 +558,16 @@ final class SoundEngine {
         add("reload", duration: 0.35,
             generator: noteSequence([(720, 0, 0.06), (480, 0.12, 0.06),
                                      (980, 0.24, 0.08)]))
+        // Éclaboussure : bruit filtré descendant + gouttes.
+        var splashNoise = NoiseGenerator(seed: 0xB0B0_0013)
+        var splashSmoothed: Float = 0
+        add("splash", duration: 0.45) { time, _ in
+            splashSmoothed += 0.22 * (splashNoise.next() - splashSmoothed)
+            let env = envelope(time: time, duration: 0.45, decay: 6)
+            let drops = sine(frequency: 900 - time * 900, time: time)
+                * 0.12
+            return (splashSmoothed * 2.0 + drops) * env
+        }
         add("hurt", duration: 0.22) { time, _ in
             sine(frequency: 240 * exp(-6 * time) + 120, time: time)
                 * 0.55 * envelope(time: time, duration: 0.22, decay: 4)
