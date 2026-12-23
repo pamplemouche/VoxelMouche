@@ -3084,8 +3084,16 @@ final class World {
     /// Applique un delta CSD2 (ou CSD1 ancien 160x128 migré
     /// nord-ouest, mêmes coordonnées) sur le monde pristine
     /// construit. Validation complète avant mutation des briques.
+    /// `brickOffset` translate un delta d'ancien hub séparé vers
+    /// le site réel de la propriété dans le monde unifié (ravage
+    /// conservé, offsets multiples de 1,6 m = une brique) ;
+    /// `mergeVehicles` fusionne le trailer par nom au lieu de
+    /// remplacer les véhicules du monde ouvert.
     @discardableResult
-    func applyDelta(_ data: Data) -> Bool {
+    func applyDelta(_ data: Data,
+                    brickOffset: (x: Int, z: Int) = (0, 0),
+                    mergeVehicles: Bool = false,
+                    accumulateAppliedIndices: Bool = false) -> Bool {
         let bytes = [UInt8](data)
         guard bytes.count >= 8, bytes[0] == 0x43, bytes[1] == 0x53,
               bytes[2] == 0x44,
@@ -3122,10 +3130,42 @@ final class World {
             guard pos + 5 <= bytes.count else { return false }
             let oldBI = u32(pos); let kind = bytes[pos + 4]; pos += 5
             guard oldBI < oldBrickCount else { return false }
-            let obx = oldBI % oldBrickWidth
+            let obx = oldBI % oldBrickWidth + brickOffset.x
             let otmp = oldBI / oldBrickWidth
+            let obz = otmp % oldBrickDepth + brickOffset.z
+            guard obx >= 0, obx < World.brickWidth,
+                  obz >= 0, obz < World.brickDepth else {
+                // Brique d'ancien hub hors emprise après
+                // translation : ignorée, le reste du delta
+                // reste valide (validation du flux ci-dessous
+                // doit quand même consommer l'entrée).
+                if kind == 1 {
+                    guard pos + 9 <= bytes.count else { return false }
+                    let recipeKind = bytes[pos]
+                    pos += 9
+                    if recipeKind == 2 {
+                        guard pos + 16 <= bytes.count else {
+                            return false
+                        }
+                        pos += 16
+                    }
+                } else if kind == 2 {
+                    var filled = 0
+                    while filled < World.brickVoxelCount {
+                        guard pos + 3 <= bytes.count else {
+                            return false
+                        }
+                        let run = u16(pos + 1); pos += 3
+                        guard run > 0,
+                              filled + run <= World.brickVoxelCount
+                        else { return false }
+                        filled += run
+                    }
+                } else if kind != 0 { return false }
+                continue
+            }
             let bi = brickIndex(bx: obx, by: otmp / oldBrickDepth,
-                                bz: otmp % oldBrickDepth)
+                                bz: obz)
             if kind == 0 {
                 entries.append((bi, nil, nil))
             } else if kind == 1 {
@@ -3202,12 +3242,36 @@ final class World {
             loot[i].taken = true
         }
         if let parsedVehicles = parsedVehicles {
-            vehicles = parsedVehicles
+            if mergeVehicles {
+                // Ancien hub : véhicules translatés vers le site
+                // réel, fusionnés par nom, ceux du monde ouvert
+                // sans homonyme sont conservés.
+                let offsetMeters = SIMD3(
+                    Float(brickOffset.x) * 1.6, 0,
+                    Float(brickOffset.z) * 1.6)
+                for var vehicle in parsedVehicles {
+                    vehicle.pos += offsetMeters
+                    if let index = vehicles.firstIndex(where: {
+                        $0.name == vehicle.name
+                    }) {
+                        vehicles[index] = vehicle
+                    } else {
+                        vehicles.append(vehicle)
+                    }
+                }
+            } else {
+                vehicles = parsedVehicles
+            }
         }
         _ = compactAllocatedBricks()
         // Upload ciblé : les briques du delta sont déjà sales,
         // pas besoin de ré-uploader toute la ville.
-        lastAppliedDeltaBrickIndices = Set(entries.map { $0.0 })
+        if accumulateAppliedIndices {
+            lastAppliedDeltaBrickIndices.formUnion(
+                entries.map { $0.0 })
+        } else {
+            lastAppliedDeltaBrickIndices = Set(entries.map { $0.0 })
+        }
         return true
     }
 

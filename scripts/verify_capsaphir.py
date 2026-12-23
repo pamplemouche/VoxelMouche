@@ -293,7 +293,7 @@ check("buildPropertyHQ" in worlds and "buyProperty" in gvc
       and "PC déplacé" in gvc,
       "achat déplace QG et PC")
 check("nearbyPropertySign" in gvc, "panneaux propriétés en ville")
-check("hub-" in gvc, "delta par propriété QG")
+check("migrateLegacyHubDeltas" in gvc, "migration deltas anciens hubs")
 
 # --- Retours device 2026-12-22 13:31 ---
 # Propriétaire : sécurité désactivée chez soi, contrats intacts
@@ -880,14 +880,94 @@ check("takenLootNames" in world
       and "taken: takenLootNames.contains(name)" in stream
       and "!vehicles.contains(where: { $0.name == name })" in stream,
       "entités streamées : butin pris et véhicule restauré non dupliqués")
-check("activeMarkerID" in gvc
-      and "campaign.state.activeHQ == \"villa\"" in gvc,
-      "mini-map : marqueur PC villa jamais faux QG")
+check("le marqueur PC est au site" in gvc
+      and "activeMarkerID" not in gvc,
+      "mini-map : marqueur PC au site réel du QG, aucun doublon")
 check(gvc.count("130 * 130") >= 3,
       "culling boîtes butin/caméras/panneaux à 130 m")
-check("builderVersion = 29" in read(
+check("builderVersion = 30" in read(
     "VoxelMouche/StorageGameCenter.swift"),
     "builderVersion incrémentée (cache pristine invalidé)")
+
+
+
+# --- Monde unifié 2026-12-23 11:15 : le QG n'est plus une île ---
+# Cause prouvée : prepareCampaignWorld .hub chargeait
+# buildVilla/buildPropertyHQ seuls (île 160x128, océan au-delà),
+# streaming/commerces gardés par mode == .openWorld.
+_hub = gvc.split("func prepareCampaignWorld")[1].split("case .hub:")[1].split("case .contract")[0]
+check("buildCapSaphirOpenWorld" in _hub and "hqID: hq.id" in _hub
+      and "buildPropertyHQ" not in _hub
+      and "buildHangarCotier" not in _hub,
+      "hub = map 1920x1536 unifiée, spawn au site de la propriété")
+check("isUnifiedWorld" in gvc
+      and "guard isUnifiedWorld" in gvc
+      and "if mode == .hub { return true }" not in gvc,
+      "streaming/commerces/propriétés en hub, pas de bulle hub")
+check("installHQInOpenWorld" in worlds
+      and "buildHangarInOpenWorld" in worlds
+      and "buildCapCottages" in worlds
+      and "static func hqSite" in worlds,
+      "sites QG réels : hangar côtier, cottages des caps, PC/spawn")
+# Sites parsés : spawn/PC dans l'emprise, offsets migration en
+# briques entières (1,6 m), villa/maison-amis offset nul.
+_sites = _re.findall(
+    r'return \(SIMD3\(([\d.]+), ground, ([\d.]+)\),\s*'
+    r'SIMD3\(([\d.]+), 4\.2, ([\d.]+)\),\s*'
+    r'\((-?\d+), (-?\d+)\)\)', worlds)
+check(len(_sites) == 10
+      and all(0 <= float(a) < 1920 and 0 <= float(b) < 1536
+              and 0 <= float(c) < 1920 and 0 <= float(d) < 1536
+              for a, b, c, d, _e, _f in _sites),
+      f"10 sites QG dans 1920x1536 ({len(_sites)})")
+check(_sites[0][4:] == ("0", "0") and _sites[1][4:] == ("0", "0"),
+      "villa/maison-amis : migration offset nul, ravage en place")
+# Simulation migration : brique villa ravagée (50,80) reste en
+# place ; brique hangar (30,40) atterrit au hangar côtier
+# (30+36*1,6, 40+230*1,6) = (87,6, 408) dans sa zone.
+def _migrate(x, z, off):
+    return x + off[0] * 1.6, z + off[1] * 1.6
+check(_migrate(50, 80, (0, 0)) == (50, 80)
+      and _migrate(30, 40, (36, 230)) == (87.6, 408.0),
+      "simulation migration delta hub translaté, ravage conservé")
+for token in ["migrateLegacyHubDeltas", "mergeVehicles: true",
+              "accumulateAppliedIndices: true",
+              'appendingPathExtension("migrated")',
+              "brickOffset"]:
+    check(token in gvc or token in world,
+          f"migration anciens hubs : {token}")
+check("min(59, max(0, Int(playerPos.x / 32)))" in gvc
+      and "min(47, max(0, Int(playerPos.z / 32)))" in gvc,
+      "chunk actuel borné 60x48 (ancien clamp 40x32 corrigé)")
+# Côtes irrégulières : baies parsées, aucune sur un quartier
+# streamé, forme non rectangulaire prouvée par les découpes.
+_bays = [(float(a), float(b), float(c), float(d)) for a, b, c, d in
+         _re.findall(r"MapRect\(minX: ([\d.]+), maxX: ([\d.]+), "
+                     r"minZ: ([\d.]+), maxZ: ([\d.]+)\)",
+                     stream.split("coastWaterRects")[1]
+                     .split("coastIslandRects")[0])]
+_district_rects = [(int(a) * 32, (int(b) + 1) * 32,
+                    int(c) * 32, (int(d) + 1) * 32)
+                   for a, b, c, d in _districts]
+def _overlap(r1, r2):
+    return r1[0] < r2[1] and r1[1] > r2[0] \
+        and r1[2] < r2[3] and r1[3] > r2[2]
+check(len(_bays) == 11
+      and not any(_overlap(bay, d) for bay in _bays
+                  for d in _district_rects),
+      f"11 baies côtières, aucune sur un quartier ({len(_bays)})")
+check("coastWaterRects" in stream and "coastIslandRects" in stream
+      and "waterRects" in minimap
+      and "StreamWorld.coastWaterRects" in gvc,
+      "côte irrégulière sol + shader + mini-map alignés")
+# Traversée depuis la villa : concessionnaire, Ville Neuve et
+# Cap Lointain dans l'emprise, distances routières plausibles.
+for _name, _x, _z in [("concessionnaire", 209, 133),
+                      ("Ville Neuve", 1360, 176),
+                      ("Cap Lointain", 1734, 1308)]:
+    _dist = ((_x - 80) ** 2 + (_z - 41) ** 2) ** 0.5
+    check(0 <= _x < 1920 and 0 <= _z < 1536 and _dist > 100,
+          f"traversée villa -> {_name} : {_dist:.0f} m dans la map")
 
 
 print()

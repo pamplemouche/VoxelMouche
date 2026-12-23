@@ -1660,11 +1660,24 @@ float3 decorColor(float3 roMeters, float3 rd, constant Uniforms &u,
         if (t > 0.0) {
             float3 p = roMeters + rd * t;
             // Mer analytique : côtes sud/est de la map
-            // 1280x1024 et chenaux historiques du cœur 640x512.
+            // 1920x1536, baies irrégulières (mêmes rects que
+            // StreamWorld.coastWaterRects) et chenaux
+            // historiques du cœur 640x512.
             bool sea = p.z > 1480.0 || p.x > 1880.0
                 || p.x < -6.0 || p.z < -6.0
                 || (p.z > 450.0 && p.z < 512.0 && p.x < 640.0)
-                || (p.x > 615.0 && p.x < 640.0 && p.z < 450.0);
+                || (p.x > 615.0 && p.x < 640.0 && p.z < 450.0)
+                || (p.x > 1780.0 && p.z > 288.0 && p.z < 320.0)
+                || (p.x > 1760.0 && p.z > 640.0 && p.z < 736.0)
+                || (p.x > 1740.0 && p.z > 896.0 && p.z < 960.0)
+                || (p.x > 448.0 && p.x < 512.0 && p.z > 1344.0)
+                || (p.x > 960.0 && p.x < 1024.0 && p.z > 1408.0)
+                || (p.x > 1472.0 && p.x < 1536.0 && p.z > 1408.0)
+                || (p.x > 832.0 && p.x < 896.0 && p.z < 32.0)
+                || (p.x > 1120.0 && p.x < 1216.0 && p.z < 64.0)
+                || (p.x > 1536.0 && p.x < 1600.0 && p.z < 64.0)
+                || (p.x < 64.0 && p.z > 512.0 && p.z < 576.0)
+                || (p.x < 64.0 && p.z > 1152.0 && p.z < 1280.0);
             if (sea) {
                 distMeters = t;
                 float wave = sin(p.x * 0.55 + time * 0.9)

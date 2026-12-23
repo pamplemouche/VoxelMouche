@@ -2027,6 +2027,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     }
     private var isHub: Bool { mode == .hub }
 
+    /// Monde unifié : le QG (hub) est un lieu de la map
+    /// 1920×1536, pas une île séparée. Streaming, commerces,
+    /// propriétés, police et delta sont les mêmes en hub et
+    /// en open world ; seul l'objectif diffère (PC au QG,
+    /// actes en open world).
+    private var isUnifiedWorld: Bool {
+        mode == .hub || mode == .openWorld
+    }
+
     private func showScreen(_ s: Screen) {
         screen = s
         menuView.isHidden = s != .menu
@@ -2295,18 +2304,10 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                 label: "Fuite", active: true))
         }
         if isCampaign {
-            let activeMarkerID =
-                "property-\(campaign.state.activeHQ)"
             for (id, pos) in world.campaignMarkers {
                 if id == "pc" {
-                    // Le marqueur PC de la villa ne doit pas être
-                    // présenté comme QG quand le QG actif est le
-                    // Hangar ou une autre propriété déjà marquée.
-                    guard isHub
-                            || world.campaignMarkers[activeMarkerID]
-                                == nil
-                                && campaign.state.activeHQ == "villa"
-                    else { continue }
+                    // Monde unifié : le marqueur PC est au site
+                    // réel du QG actif, toujours le bon QG.
                     points.append(MiniMapPoint(
                         pos: pos, kind: .headquarters,
                         label: activeProperty().title,
@@ -2319,11 +2320,14 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                         pos: pos, kind: .shop, label: id))
                 } else if id.hasPrefix("property-") {
                     let propertyID = String(id.dropFirst(9))
-                    let isHQ = campaign.state.activeHQ == propertyID
+                    // QG actif déjà marqué par le PC : pas de
+                    // doublon, les autres propriétés restent
+                    // épinglées au bord comme directions.
+                    guard campaign.state.activeHQ != propertyID
+                    else { continue }
                     points.append(MiniMapPoint(
-                        pos: pos,
-                        kind: isHQ ? .headquarters : .property,
-                        label: propertyID, active: isHQ))
+                        pos: pos, kind: .property,
+                        label: propertyID, active: false))
                 }
             }
         }
@@ -2358,9 +2362,53 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                     minZ: Float($0.minChunkZ * 32),
                     maxZ: Float(($0.maxChunkZ + 1) * 32)))
         }
-        districts.append(MiniMapDistrict(
-            title: "Villa Côtière",
-            rect: MapRect(minX: 0, maxX: 160, minZ: 0, maxZ: 128)))
+        // Quartiers du cœur historique et de l'expansion, en
+        // plus des 16 quartiers streamés : la mini-map montre
+        // la ville entière, pas seulement le domaine.
+        districts.append(contentsOf: [
+            MiniMapDistrict(
+                title: "Villa Côtière",
+                rect: MapRect(minX: 0, maxX: 160,
+                              minZ: 0, maxZ: 128)),
+            MiniMapDistrict(
+                title: "Docks de l'Anse",
+                rect: MapRect(minX: 0, maxX: 64,
+                              minZ: 82, maxZ: 112)),
+            MiniMapDistrict(
+                title: "Zone des Ateliers",
+                rect: MapRect(minX: 102, maxX: 160,
+                              minZ: 0, maxZ: 82)),
+            MiniMapDistrict(
+                title: "Centre-Ville",
+                rect: MapRect(minX: 102, maxX: 160,
+                              minZ: 82, maxZ: 128)),
+            MiniMapDistrict(
+                title: "Ville Est",
+                rect: MapRect(minX: 360, maxX: 448,
+                              minZ: 60, maxZ: 128)),
+            MiniMapDistrict(
+                title: "Port Est",
+                rect: MapRect(minX: 480, maxX: 605,
+                              minZ: 150, maxZ: 215)),
+            MiniMapDistrict(
+                title: "Village Sud",
+                rect: MapRect(minX: 340, maxX: 448,
+                              minZ: 320, maxZ: 388)),
+            MiniMapDistrict(
+                title: "Station Sud-Est",
+                rect: MapRect(minX: 500, maxX: 588,
+                              minZ: 390, maxZ: 440)),
+            MiniMapDistrict(
+                title: "Hangar Côtier",
+                rect: MapRect(minX: 79, maxX: 136,
+                              minZ: 392, maxZ: 450)),
+        ])
+        let waterRects = (StreamWorld.coastWaterRects + [
+            MapRect(minX: 0, maxX: 1920, minZ: 1480, maxZ: 1536),
+            MapRect(minX: 1880, maxX: 1920, minZ: 0, maxZ: 1536),
+            MapRect(minX: 0, maxX: 640, minZ: 450, maxZ: 512),
+            MapRect(minX: 615, maxX: 640, minZ: 0, maxZ: 450),
+        ]).filter { $0.intersects(viewRect) }
         miniMapView.snapshot = MiniMapSnapshot(
             playerPos: playerPos, yaw: yaw,
             radiusMeters: radius,
@@ -2370,6 +2418,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             buildings: world.buildingSpecs
                 .map(\.footprint)
                 .filter { $0.intersects(viewRect) },
+            waterRects: waterRects,
             districts: districts,
             points: points,
             alertLevel: isCampaign ? alertLevel : 0)
@@ -8156,17 +8205,63 @@ extension GameViewController {
     /// Capture pristine : hashes depuis le cache disque si
     /// présent, sinon calcul optimisé ; snapshot CoW pour le
     /// cache réparation ; delta appliqué puis suivi activé.
-    func capturePristineAndApplyDelta(kind: String) {
+    func capturePristineAndApplyDelta(kind: String,
+                                      cacheKind: String? = nil) {
         pristineKind = kind
-        pristineCacheKind = kind
+        pristineCacheKind = cacheKind ?? kind
         pristineSnapshotForCache = world.capturePristineSnapshot()
-        pristineHashes = loadPristineHashes(kind: kind)
+        pristineHashes = loadPristineHashes(kind: pristineCacheKind)
             ?? world.brickHashes()
         if let delta = loadDelta(kind: kind) {
             _ = world.applyDelta(delta)
         }
+        if kind == "openworld" {
+            migrateLegacyHubDeltas()
+        }
         world.beginPristineTracking(
             seed: world.lastAppliedDeltaBrickIndices)
+    }
+
+    /// Migration monde unifié : les deltas des anciens hubs
+    /// séparés (delta-hub.bin, delta-hub-<propriété>.bin) sont
+    /// appliqués une fois sur la map 1920×1536, translatés
+    /// vers le site réel de chaque propriété, véhicules
+    /// fusionnés par nom, puis écrits dans le delta open
+    /// world et archivés en .migrated (jamais supprimés sans
+    /// copie, jamais réappliqués). Le ravage de la villa et
+    /// la progression sont conservés.
+    func migrateLegacyHubDeltas() {
+        var migrated: [URL] = []
+        for property in CampaignCatalog.properties {
+            let legacyKind = property.id == "hangar"
+                ? "hub" : "hub-\(property.id)"
+            let url = deltaURL(kind: legacyKind)
+            guard let data = try? Data(contentsOf: url) else {
+                continue
+            }
+            let offset = World.hqSite(id: property.id)
+                .legacyBrickOffset
+            if world.applyDelta(
+                data, brickOffset: offset, mergeVehicles: true,
+                accumulateAppliedIndices: true) {
+                migrated.append(url)
+            }
+        }
+        guard !migrated.isEmpty else { return }
+        // Écriture immédiate du delta unifié avant archivage :
+        // si l'app est tuée ici, le ravage est déjà dans
+        // delta-openworld.bin.
+        world.beginPristineTracking(
+            seed: world.lastAppliedDeltaBrickIndices)
+        let data = world.encodeDelta(
+            pristineHashes: pristineHashes)
+        try? data.write(to: deltaURL(kind: "openworld"),
+                        options: .atomic)
+        for url in migrated {
+            let archive = url.appendingPathExtension("migrated")
+            try? FileManager.default.removeItem(at: archive)
+            try? FileManager.default.moveItem(at: url, to: archive)
+        }
     }
 
     // MARK: Préparation des modes campagne
@@ -8201,15 +8296,23 @@ extension GameViewController {
             contractObjectives = []
             daylight = 0.78
             let hq = activeProperty()
-            if hq.id == "hangar" {
-                world.buildHangarCotier(trophies: campaign.state.trophies)
-                pristineKind = "hub"
-            } else {
-                world.buildPropertyHQ(id: hq.id,
-                                      trophies: campaign.state.trophies)
-                pristineKind = "hub-\(hq.id)"
-            }
-            capturePristineAndApplyDelta(kind: pristineKind)
+            // Monde unifié : le QG est dans la map 1920×1536,
+            // spawn au site réel de la propriété, quartiers et
+            // commerces accessibles à pied ou en voiture, sans
+            // téléportation. Même delta que l'open world.
+            world.buildCapSaphirOpenWorld(
+                trophies: campaign.state.trophies, hqID: hq.id)
+            capturePristineAndApplyDelta(
+                kind: "openworld",
+                cacheKind: "openworld-\(hq.id)")
+            chunkWindow.recenter(player: world.spawn)
+            persistedStreamChunks = []
+            world.simulationRect = chunkWindow.activeRect
+            _ = world.updateChunkResidency(
+                ring: chunkWindow.ringRect,
+                restoreBudget: 0, evictBudget: 768)
+            residencyTimer = 0.05
+            respawnDealerVehiclesIfMissing()
             objectiveOverride = "\(hq.title) · QG · Utiliser le PC"
             pendingSpawnYaw = -1.57
         case .contract(let id):
@@ -8270,8 +8373,14 @@ extension GameViewController {
             daylight = act == 1
                 && campaign.state.actObjectiveIndex == 3 ? 0.15 : 0.78
             world.buildCapSaphirOpenWorld(
-                trophies: campaign.state.trophies)
-            capturePristineAndApplyDelta(kind: "openworld")
+                trophies: campaign.state.trophies,
+                hqID: campaign.state.activeHQ)
+            // Entrée open world historique à l'ouest du domaine ;
+            // le PC, lui, est au QG actif dans la même map.
+            world.setSpawn(SIMD3(8, World.groundMeters, 41))
+            capturePristineAndApplyDelta(
+                kind: "openworld",
+                cacheKind: "openworld-\(campaign.state.activeHQ)")
             contractObjectives = act < CampaignCatalog.acts.count
                 ? CampaignCatalog.acts[act].objectives
                 : CampaignCatalog.epilogueObjectives
@@ -8437,8 +8546,7 @@ extension GameViewController {
         // Morceaux en vol posés dans la grille avant encodage :
         // aucune masse perdue dans le delta.
         settleAllVoxelBodies()
-        guard pristineKind == "hub" || pristineKind == "openworld"
-                || pristineKind.hasPrefix("hub-"),
+        guard pristineKind == "openworld",
               !pristineHashes.isEmpty else { return }
         let kind = pristineKind
         if kind == "openworld" { persistModifiedStreamChunks() }
@@ -8457,7 +8565,7 @@ extension GameViewController {
     /// mémoire. Budget frame : un chunk par tick, jamais la
     /// ville entière, le HLOD couvre l'attente.
     func updateStreamChunks() {
-        guard mode == .openWorld,
+        guard isUnifiedWorld,
               pristineHashes.count == World.brickCount else { return }
         let ring = chunkWindow.ringRect
         let wanted = world.streamChunks(in: ring)
@@ -8677,8 +8785,7 @@ extension GameViewController {
             collectDeliveryPackages()
             return
         }
-        if (isHub || (mode == .openWorld
-                      && campaign.state.activeHQ == "villa")),
+        if isUnifiedWorld,
            let pc = world.campaignMarkers["pc"],
            simd_length(playerPos - pc) < 4.2 {
             actionHeld = false
@@ -8688,13 +8795,13 @@ extension GameViewController {
             view.bringSubviewToFront(pcView)
             return
         }
-        if mode == .openWorld,
+        if isUnifiedWorld,
            let dealer = world.campaignMarkers["dealer"],
            simd_length(playerPos - dealer) < 5 {
             openPhysicalShop(kind: "dealer")
             return
         }
-        if mode == .openWorld,
+        if isUnifiedWorld,
            let armurier = world.campaignMarkers["armurier"],
            simd_length(playerPos - armurier) < 5 {
             openPhysicalShop(kind: "armurier")
@@ -8704,7 +8811,7 @@ extension GameViewController {
             openPhysicalShop(kind: shop.kind)
             return
         }
-        if mode == .openWorld,
+        if isUnifiedWorld,
            let property = nearbyPropertySign() {
             buyProperty(property)
             return
@@ -8719,7 +8826,7 @@ extension GameViewController {
     /// Commerce physique streamé le plus proche (marqueur
     /// shop-<type>-<chunk>), rayon d'interaction 5 m.
     func nearbyStreamShop() -> (kind: String, title: String)? {
-        guard mode == .openWorld else { return nil }
+        guard isUnifiedWorld else { return nil }
         var best: (String, Float)? = nil
         for (id, pos) in world.campaignMarkers
         where id.hasPrefix("shop-") {
@@ -8770,18 +8877,17 @@ extension GameViewController {
         }
         var prompt: String? = nil
         if screen == .playing && drivingIndex == nil && isCampaign {
-            if (isHub || (mode == .openWorld
-                          && campaign.state.activeHQ == "villa")),
+            if isUnifiedWorld,
                let pc = world.campaignMarkers["pc"],
                simd_length(playerPos - pc) < 4.2 {
                 prompt = campaign.deliveredOrders.isEmpty
                     ? "Utiliser PC"
                     : "Récupérer le colis livré au QG"
-            } else if mode == .openWorld,
+            } else if isUnifiedWorld,
                       let dealer = world.campaignMarkers["dealer"],
                       simd_length(playerPos - dealer) < 5 {
                 prompt = "Concessionnaire — véhicules sur place"
-            } else if mode == .openWorld,
+            } else if isUnifiedWorld,
                       let armurier = world.campaignMarkers["armurier"],
                       simd_length(playerPos - armurier) < 5 {
                 prompt = "Armurier — armes et cartouches sur place"
@@ -8791,7 +8897,7 @@ extension GameViewController {
                 prompt = "Récupérer le colis livré au QG"
             } else if let shop = nearbyStreamShop() {
                 prompt = "\(shop.title) — achat sur place"
-            } else if mode == .openWorld,
+            } else if isUnifiedWorld,
                       let property = nearbyPropertySign() {
                 prompt = campaign.state.ownsProperty(property.id)
                     ? "Déplacer le QG + PC : \(property.title)"
@@ -8861,7 +8967,7 @@ extension GameViewController {
 
     func updateCampaign(dt: Float) {
         updateAlert(dt: dt)
-        if mode == .openWorld {
+        if isUnifiedWorld {
             if chunkWindow.update(player: playerPos) {
                 world.simulationRect = chunkWindow.activeRect
                 world.suspendSimulationOutsideWindow()
@@ -9050,7 +9156,7 @@ extension GameViewController {
                     level: alertLevel)
                 if alertLevel == 0 {
                     policeLastKnownPos = nil
-                    if mode == .openWorld { alarmTriggered = false }
+                    if isUnifiedWorld { alarmTriggered = false }
                     toast("Police : piste perdue")
                 } else {
                     toast("Police : recherche \(alertLevel)★")
@@ -9689,7 +9795,7 @@ extension GameViewController {
                       landmark.center.z + half.z),
                 SIMD3(landmark.center.x + half.x, 0,
                       landmark.center.z + half.z)]
-            let outsideRing = mode != .openWorld
+            let outsideRing = !isUnifiedWorld
                 || corners.contains { !chunkWindow.isInRing($0) }
             if outsideRing || dist > 58 {
                 boxes.append(BoxInstance(
@@ -9747,12 +9853,17 @@ extension GameViewController {
     /// Contrat 05 hangar encerclé gardent leur sécurité.
     func ownerSecurityExempt(at pos: SIMD3<Float>) -> Bool {
         guard isCampaign, currentContract == nil else { return false }
-        if mode == .hub { return true }
-        guard mode == .openWorld else { return false }
+        // Monde unifié : plus de bulle hub entière, seules les
+        // zones des propriétés possédées sont chez soi.
+        guard isUnifiedWorld else { return false }
         let s = campaign.state
         func inZone(_ x0: Float, _ x1: Float,
                     _ z0: Float, _ z1: Float) -> Bool {
             pos.x >= x0 && pos.x <= x1 && pos.z >= z0 && pos.z <= z1
+        }
+        if s.ownsProperty("hangar")
+            && inZone(79.6, 135.6, 392, 450) {
+            return true
         }
         if s.ownsProperty("villa")
             && (inZone(0, 104, 0, 116) || inZone(104, 132, 8, 40)) {
@@ -9820,6 +9931,8 @@ extension GameViewController {
 
     func propertyZoneRect(_ id: String) -> MapRect? {
         switch id {
+        case "hangar": return MapRect(minX: 79.6, maxX: 135.6,
+                                      minZ: 392, maxZ: 450)
         case "villa": return MapRect(minX: 0, maxX: 104,
                                      minZ: 0, maxZ: 116)
         case "maison-amis": return MapRect(minX: 4, maxX: 28,
@@ -9917,9 +10030,7 @@ extension GameViewController {
             toast("Cash insuffisant : réparation \(price) €")
             return
         }
-        let scope = mode == .openWorld
-            ? "la propriété où tu te trouves (ou ton QG)"
-            : "ton QG actuel"
+        let scope = "la propriété où tu te trouves (ou ton QG)"
         let alert = UIAlertController(
             title: "Réparer \(scope) ?",
             message: "Milo rebouche les dégâts de \(scope) pour "
@@ -9939,57 +10050,43 @@ extension GameViewController {
     func performPropertyRepair(price: Int) {
         guard campaign.state.cash >= price else { return }
         removeTemporaryBarrages()
-        if mode == .openWorld {
-            // Propriété possédée contenant le joueur, sinon QG.
-            var targetID = campaign.state.activeHQ
-            for property in CampaignCatalog.properties
-            where campaign.state.ownsProperty(property.id) {
-                if let rect = propertyZoneRect(property.id),
-                   rect.contains(x: playerPos.x, z: playerPos.z) {
-                    targetID = property.id
-                }
+        // Monde unifié : propriété possédée contenant le
+        // joueur, sinon QG actif, toujours dans la même map.
+        var targetID = campaign.state.activeHQ
+        for property in CampaignCatalog.properties
+        where campaign.state.ownsProperty(property.id) {
+            if let rect = propertyZoneRect(property.id),
+               rect.contains(x: playerPos.x, z: playerPos.z) {
+                targetID = property.id
             }
-            guard let rect = propertyZoneRect(targetID) else {
-                toast("Ton QG n'est pas dans la ville : "
-                      + "répare-le depuis le QG")
-                return
-            }
-            campaign.update { state in
-                state.cash -= price
-                state.totalSpent += price
-            }
-            let pristine = World()
-            pristine.buildCapSaphirOpenWorld(
-                trophies: campaign.state.trophies)
-            let copied = world.copyRegion(from: pristine, rect: rect)
-            // Butins de la zone réparée : de nouveau présents.
-            for i in world.loot.indices
-            where rect.contains(x: world.loot[i].pos.x,
-                                z: world.loot[i].pos.z) {
-                world.loot[i].taken = false
-                world.takenLootNames.remove(world.loot[i].name)
-            }
-            playerPos = safeRespawnPosition(preferred: playerPos)
-            playerVel = .zero
-            saveCampaignDelta()
-            sound.play("success", volume: 0.8)
-            toast("Propriété réparée (\(copied) briques) — "
-                  + "accès dégagé")
-            showScreen(.playing)
-        } else {
-            campaign.update { state in
-                state.cash -= price
-                state.totalSpent += price
-            }
-            let kind = pristineKind.isEmpty ? "hub" : pristineKind
-            suppressNextDeltaSave = true
-            try? FileManager.default.removeItem(
-                at: deltaURL(kind: kind))
-            sound.play("success", volume: 0.8)
-            toast("QG réparé par l'équipe de Milo")
-            startCampaign(mode: .hub, title: loadingTitleFor(.hub),
-                          objective: "Réparations terminées")
         }
+        guard let rect = propertyZoneRect(targetID) else {
+            toast("Propriété introuvable dans la map")
+            return
+        }
+        campaign.update { state in
+            state.cash -= price
+            state.totalSpent += price
+        }
+        let pristine = World()
+        pristine.buildCapSaphirOpenWorld(
+            trophies: campaign.state.trophies,
+            hqID: campaign.state.activeHQ)
+        let copied = world.copyRegion(from: pristine, rect: rect)
+        // Butins de la zone réparée : de nouveau présents.
+        for i in world.loot.indices
+        where rect.contains(x: world.loot[i].pos.x,
+                            z: world.loot[i].pos.z) {
+            world.loot[i].taken = false
+            world.takenLootNames.remove(world.loot[i].name)
+        }
+        playerPos = safeRespawnPosition(preferred: playerPos)
+        playerVel = .zero
+        saveCampaignDelta()
+        sound.play("success", volume: 0.8)
+        toast("Propriété réparée (\(copied) briques) — "
+              + "accès dégagé")
+        showScreen(.playing)
         refreshCampaignHUD()
     }
 
@@ -10055,12 +10152,42 @@ extension GameViewController {
             }
             persistedStreamChunks = []
         }
-        if hubs {
+        if city || hubs {
+            // Anciens deltas hub séparés et archives migrées :
+            // jamais de résurrection du ravage après reset.
             try? FileManager.default.removeItem(
                 at: deltaURL(kind: "hub"))
+            try? FileManager.default.removeItem(
+                at: deltaURL(kind: "hub")
+                    .appendingPathExtension("migrated"))
             for property in CampaignCatalog.properties {
                 try? FileManager.default.removeItem(
                     at: deltaURL(kind: "hub-\(property.id)"))
+                try? FileManager.default.removeItem(
+                    at: deltaURL(kind: "hub-\(property.id)")
+                        .appendingPathExtension("migrated"))
+            }
+        }
+        if hubs && !city {
+            // QG seul : zone du QG actif rebouchée dans la map
+            // unifiée, reste de la ville intact, delta sauvé
+            // avant rechargement au QG.
+            if let rect = propertyZoneRect(
+                campaign.state.activeHQ) {
+                let pristine = World()
+                pristine.buildCapSaphirOpenWorld(
+                    trophies: campaign.state.trophies,
+                    hqID: campaign.state.activeHQ)
+                _ = world.copyRegion(from: pristine, rect: rect)
+                for i in world.loot.indices
+                where rect.contains(x: world.loot[i].pos.x,
+                                    z: world.loot[i].pos.z) {
+                    world.loot[i].taken = false
+                    world.takenLootNames.remove(world.loot[i].name)
+                }
+                suppressNextDeltaSave = false
+                saveCampaignDelta()
+                suppressNextDeltaSave = true
             }
         }
         campaign.save()
@@ -10096,10 +10223,10 @@ extension GameViewController {
             return
         }
         let playerChunk = World.ChunkCoord(
-            x: min(39, max(0, Int(playerPos.x / 32))),
-            z: min(31, max(0, Int(playerPos.z / 32))))
+            x: min(59, max(0, Int(playerPos.x / 32))),
+            z: min(47, max(0, Int(playerPos.z / 32))))
         var propertyChunks: Set<World.ChunkCoord> = []
-        if mode == .openWorld {
+        if isUnifiedWorld {
             var targetID = campaign.state.activeHQ
             for property in CampaignCatalog.properties
             where campaign.state.ownsProperty(property.id) {
@@ -10112,8 +10239,6 @@ extension GameViewController {
                 propertyChunks = world.chunksIntersecting(rect: rect)
                     .intersection(Set(modified.keys))
             }
-        } else {
-            propertyChunks = Set(modified.keys)
         }
         func price(_ chunks: Set<World.ChunkCoord>) -> Int {
             min(800, chunks.count * 25)
@@ -10162,7 +10287,8 @@ extension GameViewController {
 
     func pristineCacheData() -> Data? {
         let url = UserStorage.pristineCacheURL(
-            kind: pristineKind,
+            kind: pristineCacheKind.isEmpty
+                ? pristineKind : pristineCacheKind,
             trophies: campaign.state.trophies)
         if let data = try? Data(contentsOf: url) { return data }
         // Premier usage sans cache : génération pristine unique,
@@ -10170,7 +10296,8 @@ extension GameViewController {
         let pristine = World()
         if pristineKind == "openworld" {
             pristine.buildCapSaphirOpenWorld(
-                trophies: campaign.state.trophies)
+                trophies: campaign.state.trophies,
+                hqID: campaign.state.activeHQ)
         } else if pristineKind == "hub" {
             pristine.buildHangarCotier(
                 trophies: campaign.state.trophies)
@@ -11039,15 +11166,6 @@ extension GameViewController {
             }
         }
         switch mode {
-        case .hub:
-            // Population autour du QG actif, pas du hangar en dur.
-            let pc = world.campaignMarkers["pc"]
-                ?? SIMD3(40, World.groundMeters, 36)
-            people.append(makePerson(
-                name: "Milo « Le Carrossier »", role: .milo,
-                x: pc.x + 2, z: pc.z - 6,
-                shirt: SIMD4(0.95, 0.45, 0.10, 1), pants: pants))
-            civilians([(pc.x + 12, pc.z + 18), (pc.x - 10, pc.z + 22)])
         case .contract(let id):
             switch id {
             case "c03":
@@ -11078,11 +11196,14 @@ extension GameViewController {
             default:
                 civilians([(66, 70), (84, 66)])
             }
-        case .openWorld:
+        case .hub, .openWorld:
+            // Monde unifié : même population, Milo au QG actif.
+            let pc = world.campaignMarkers["pc"]
+                ?? SIMD3(80, World.groundMeters, 47)
             people.append(makePerson(
                 name: "Milo « Le Carrossier »", role: .milo,
-                x: 80, z: 50, shirt: SIMD4(0.95, 0.45, 0.10, 1),
-                pants: pants))
+                x: pc.x + 2, z: pc.z + 3,
+                shirt: SIMD4(0.95, 0.45, 0.10, 1), pants: pants))
             people.append(makePerson(
                 name: "Nora Haddad", role: .nora, x: 24, z: 100,
                 shirt: SIMD4(0.10, 0.55, 0.55, 1), pants: pants))
@@ -11176,10 +11297,10 @@ extension GameViewController {
         if bloodTrail.count > 220 {
             bloodTrail.removeFirst(bloodTrail.count - 220)
         }
-        // Passants dynamiques open world : près des commerces et
-        // des routes autour du joueur, plafond total 28, retrait
-        // loin (>130 m). Les nommés/vendeurs ne sont jamais retirés.
-        if mode == .openWorld {
+        // Passants dynamiques monde unifié : près des commerces
+        // et des routes autour du joueur, plafond total 28,
+        // retrait loin (>130 m). Nommés/vendeurs jamais retirés.
+        if isUnifiedWorld {
             people.removeAll {
                 $0.name == "Passant"
                     && simd_length(SIMD3($0.pos.x - playerPos.x, 0,

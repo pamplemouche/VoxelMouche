@@ -11,7 +11,7 @@ import UIKit
 // avant que la copie canonique existe.
 
 enum UserStorage {
-    static let builderVersion = 29
+    static let builderVersion = 30
 
     static var documents: URL {
         FileManager.default.urls(

@@ -175,6 +175,35 @@ enum StreamWorld {
     }
     static let shopKinds = ["epicerie", "quincaillerie",
                             "pharmacie", "cafe", "garage"]
+
+    /// Baies qui découpent les côtes droites de l'emprise
+    /// rectangulaire (mètres) : la forme de la map est
+    /// irrégulière, posée entre les quartiers streamés et les
+    /// routes, jamais sur eux. Mêmes rects pour les sentinelles
+    /// du sol, la mer analytique du shader et la mini-map.
+    static let coastWaterRects: [MapRect] = [
+        // Côte est, entre les quartiers.
+        MapRect(minX: 1780, maxX: 1920, minZ: 288, maxZ: 320),
+        MapRect(minX: 1760, maxX: 1920, minZ: 640, maxZ: 736),
+        MapRect(minX: 1740, maxX: 1920, minZ: 896, maxZ: 960),
+        // Côte sud, entre les quartiers.
+        MapRect(minX: 448, maxX: 512, minZ: 1344, maxZ: 1536),
+        MapRect(minX: 960, maxX: 1024, minZ: 1408, maxZ: 1536),
+        MapRect(minX: 1472, maxX: 1536, minZ: 1408, maxZ: 1536),
+        // Côte nord, entre les quartiers.
+        MapRect(minX: 832, maxX: 896, minZ: 0, maxZ: 32),
+        MapRect(minX: 1120, maxX: 1216, minZ: 0, maxZ: 64),
+        MapRect(minX: 1536, maxX: 1600, minZ: 0, maxZ: 64),
+        // Côte ouest.
+        MapRect(minX: 0, maxX: 64, minZ: 512, maxZ: 576),
+        MapRect(minX: 0, maxX: 64, minZ: 1152, maxZ: 1280),
+    ]
+    /// Îles sentinelles au large, repères de la côte irrégulière.
+    static let coastIslandRects: [MapRect] = [
+        MapRect(minX: 1888, maxX: 1912, minZ: 384, maxZ: 448),
+        MapRect(minX: 640, maxX: 736, minZ: 1496, maxZ: 1520),
+        MapRect(minX: 1152, maxX: 1216, minZ: 1504, maxZ: 1528),
+    ]
 }
 
 extension World {
@@ -281,6 +310,30 @@ extension World {
                      SIMD4(0.55, 0.56, 0.58, 1))
             landmark(cx + w / 4, cz - d / 5, w / 3, 20, d / 3,
                      SIMD4(0.48, 0.50, 0.54, 1))
+        }
+        // Côtes irrégulières : baies découpées dans l'emprise
+        // rectangulaire (plage en liseré, eau au centre) et
+        // îles au large. Sentinelles, zéro brique allouée, et
+        // aucun quartier ni route dans ces rects.
+        for bay in StreamWorld.coastWaterRects {
+            setSurfaceRect(Int(bay.minX * 10) - 40,
+                           Int(bay.maxX * 10) - 1,
+                           Int(bay.minZ * 10) - 40,
+                           Int(bay.maxZ * 10) - 1, Mat.sand)
+            setSurfaceRect(Int(bay.minX * 10),
+                           Int(bay.maxX * 10) - 1,
+                           Int(bay.minZ * 10),
+                           Int(bay.maxZ * 10) - 1, Mat.water)
+        }
+        for island in StreamWorld.coastIslandRects {
+            setSurfaceRect(Int(island.minX * 10) - 20,
+                           Int(island.maxX * 10) + 19,
+                           Int(island.minZ * 10) - 20,
+                           Int(island.maxZ * 10) + 19, Mat.sand)
+            setSurfaceRect(Int(island.minX * 10),
+                           Int(island.maxX * 10) - 1,
+                           Int(island.minZ * 10),
+                           Int(island.maxZ * 10) - 1, Mat.grass)
         }
         // Phares repères dès le cœur.
         landmark(1104, 816, 6, 15, 6, SIMD4(0.92, 0.90, 0.86, 1))
@@ -605,7 +658,12 @@ extension World {
                 + StreamWorld.pick(chunk, 1000 + i, 272)
             let rz = oz + 24
                 + StreamWorld.pick(chunk, 1100 + i, 272)
-            if lotFree(x0: rx, x1: rx + 23, z0: rz, z1: rz + 23) {
+            // Jamais sur le cottage du QG (ouest du chunk phare).
+            let onCottage = (chunk.x == 34 && chunk.z == 25
+                || chunk.x == 54 && chunk.z == 40)
+                && rx < ox + 130 && rz < oz + 260
+            if !onCottage,
+               lotFree(x0: rx, x1: rx + 23, z0: rz, z1: rz + 23) {
                 sphere(rx + 12, sg + 4, rz + 12, 10, Mat.stone)
             }
         }

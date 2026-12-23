@@ -21,11 +21,20 @@ répare et vend, Nora Haddad brouille les réseaux depuis sa
 péniche, Viktor Krol blanchit l'argent à la Villa Côtière, Élise
 Varenne tient les docks.
 
-- **QG déplaçable** : départ au Hangar Côtier, puis propriétés
-  achetables (Villa Côtière, maison d'amis, loft des docks,
-  atelier de l'Est, penthouse, ferme, Villa du Sud, Villa du Cap du Phare) — acheter
-  déplace le QG **et le PC** (spawn, garage, trophées, mails,
-  contrats, réparations). Le PC donne accès aux **MAILS**,
+- **QG déplaçable, monde unifié** : le QG est un lieu de la
+  map 1920 × 1536 m, pas une île séparée — départ au Hangar
+  Côtier (côte sud-ouest), puis propriétés achetables (Villa
+  Côtière, maison d'amis, loft des docks, atelier de l'Est,
+  penthouse, ferme, Villa du Sud, Villa du Cap du Phare, Villa
+  du Cap Lointain) — acheter déplace le QG **et le PC** (spawn,
+  garage, trophées, mails, contrats, réparations) au site réel
+  de la propriété. Depuis le QG, quartiers, commerces et
+  propriétés sont accessibles à pied ou en voiture, sans
+  téléportation ; même delta persistant que l'open world. Les
+  deltas des anciens hubs séparés sont migrés une fois, translatés
+  vers le site de chaque propriété (ravage conservé, archives
+  `.migrated`). Côtes **irrégulières** : baies découpées entre
+  les quartiers et îles au large, visibles sur la mini-map. Le PC donne accès aux **MAILS**,
   **CONTRATS**, **ATELIER / BOUTIQUE**, **PROPRIÉTÉS** et
   **MAPS SPÉCIALES**. Accepter un contrat passe par un écran de
   chargement Plan de casse : sauvegarde du delta du QG,

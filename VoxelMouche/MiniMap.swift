@@ -33,6 +33,8 @@ struct MiniMapSnapshot {
     var radiusMeters: Float = 140
     var roads: [MapRect] = []
     var buildings: [MapRect] = []
+    /// Baies et mer : la forme irrégulière de la côte.
+    var waterRects: [MapRect] = []
     var districts: [MiniMapDistrict] = []
     var points: [MiniMapPoint] = []
     var alertLevel: Int = 0
@@ -165,6 +167,14 @@ final class MiniMapView: UIView {
                     PlanPalette.paper.withAlphaComponent(0.62)])
         }
 
+        // Eau des baies et de la mer, sous les routes.
+        for water in snapshot.waterRects {
+            drawRect(
+                water,
+                fill: PlanPalette.steel.withAlphaComponent(0.55),
+                stroke: PlanPalette.paper.withAlphaComponent(0.35))
+        }
+
         // Routes en rubans papier, bâtiments en contours de plan.
         for road in snapshot.roads {
             drawRect(
@@ -196,8 +206,13 @@ final class MiniMapView: UIView {
             let dx = item.pos.x - snapshot.playerPos.x
             let dz = item.pos.z - snapshot.playerPos.z
             let distance = sqrt(dx * dx + dz * dz)
+            // Objectif, QG, commerces et propriétés épinglés au
+            // bord hors champ : depuis le QG, la direction de la
+            // ville et des quartiers est toujours lisible.
             let pinned = item.kind == .objective
                 || item.kind == .headquarters
+                || item.kind == .shop
+                || item.kind == .property
             guard pinned || distance <= radius * 1.45 else {
                 continue
             }

@@ -521,7 +521,12 @@ extension World {
     /// Ville complète 1920×1536 : cœur historique 640×512
     /// généré au chargement (spawn instantané), quartiers
     /// lointains streamés chunk par chunk à l'approche.
-    func buildCapSaphirOpenWorld(trophies: [String]) {
+    /// Monde unifié : le QG (hub) est un lieu de cette même
+    /// map, pas une île séparée. `hqID` place spawn, PC et
+    /// trophées à la propriété active ; sans lui, spawn
+    /// historique de l'open world.
+    func buildCapSaphirOpenWorld(trophies: [String],
+                                 hqID: String? = nil) {
         // Base : domaine Villa Côtière complet (quartier QG + circuit).
         buildVilla(variant: 0)
         // --- Docks de l'Anse (sud-ouest, par-dessus plage ouest) ---
@@ -685,9 +690,17 @@ extension World {
             color: Mat.black, van: true, name: "Van blindé du CLUB")
         buildCapSaphirExpansion()
         buildStreamLandBase()
-        marker("pc", 80, 4.2, 47)
+        _ = compactAllocatedBricks()
+        buildHangarInOpenWorld(trophies: trophies)
+        _ = compactAllocatedBricks()
+        buildCapCottages()
         marker("villa-hall", 80, 4.1, 47)
-        setSpawn(SIMD3(8, World.groundMeters, 41))
+        if let hqID {
+            installHQInOpenWorld(id: hqID, trophies: trophies)
+        } else {
+            marker("pc", 80, 4.2, 47)
+            setSpawn(SIMD3(8, World.groundMeters, 41))
+        }
         setEscapeCenter(SIMD3(94, 4.3, 114))
         _ = validateArchitecture()
         _ = compactAllocatedBricks()
@@ -956,8 +969,172 @@ extension World {
         _ = compactAllocatedBricks()
     }
 
-    /// QG propriété achetée : maison, garage, bureau PC, trophées.
-    /// Le PC, le spawn et les réparations suivent la propriété.
+    // MARK: - QG dans le monde unifié
+
+    /// Site réel de chaque propriété dans la map 1920×1536 :
+    /// spawn, PC, et translation (en briques de 1,6 m) du delta
+    /// de l'ancien hub séparé vers ce site, pour migrer le
+    /// ravage sans le perdre. Villa et maison d'amis partagent
+    /// déjà les coordonnées du domaine : offset nul.
+    static func hqSite(id: String)
+        -> (spawn: SIMD3<Float>, pc: SIMD3<Float>,
+            legacyBrickOffset: (x: Int, z: Int)) {
+        let ground = World.groundMeters
+        switch id {
+        case "villa":
+            return (SIMD3(80, ground, 41), SIMD3(80, 4.2, 47),
+                    (0, 0))
+        case "maison-amis":
+            return (SIMD3(15, ground, 96), SIMD3(15, 4.2, 89),
+                    (0, 0))
+        case "loft-docks":
+            return (SIMD3(20, ground, 104),
+                    SIMD3(18.8, 4.2, 98.4), (-14, 34))
+        case "atelier-est":
+            return (SIMD3(124, ground, 34),
+                    SIMD3(124.4, 4.2, 20), (52, -15))
+        case "penthouse-centre":
+            return (SIMD3(131, ground, 98),
+                    SIMD3(130.8, 4.2, 106.4), (56, 39))
+        case "ferme-campagne":
+            return (SIMD3(231, ground, 166),
+                    SIMD3(231.6, 4.2, 154.4), (119, 69))
+        case "villa-sud":
+            return (SIMD3(264, ground, 220),
+                    SIMD3(263.6, 4.2, 208.8), (139, 103))
+        case "villa-cap":
+            return (SIMD3(1094, ground, 828),
+                    SIMD3(1094, 4.2, 812), (658, 480))
+        case "villa-cap-lointain":
+            return (SIMD3(1734, ground, 1308),
+                    SIMD3(1734, 4.2, 1292), (1058, 780))
+        default: // hangar
+            return (SIMD3(99.6, ground, 430),
+                    SIMD3(95.6, 4.2, 413), (36, 230))
+        }
+    }
+
+    /// Pose spawn + marqueur PC à la propriété active, bureau
+    /// PC et trophées dans le bâtiment existant du site.
+    func installHQInOpenWorld(id: String, trophies: [String]) {
+        let site = World.hqSite(id: id)
+        marker("pc", site.pc.x, site.pc.y, site.pc.z)
+        setSpawn(site.spawn)
+        // Villa, maison d'amis, hangar et cottages des caps ont
+        // déjà leur bureau ; les autres sites reçoivent le PC
+        // dans leur bâtiment réel (docks, atelier, banque…).
+        guard !["villa", "maison-amis", "hangar", "villa-cap",
+                "villa-cap-lointain"].contains(id) else { return }
+        let px = Int(site.pc.x * 10), pz = Int(site.pc.z * 10)
+        table(px - 30, px + 30, pz - 14, pz + 14,
+              g + 1, g + 9, Mat.woodDark)
+        fill(px - 9, px + 9, g + 10, g + 22, pz - 8, pz - 6,
+             Mat.black)
+        fill(px - 7, px + 7, g + 12, g + 20, pz - 5, pz - 5,
+             Mat.blue)
+        chair(px - 2, pz + 20, g + 1, 0, Mat.fabric)
+        for (i, _) in trophies.prefix(8).enumerated() {
+            let tx = px - 56 + i * 15
+            fill(tx, tx + 11, g + 26, g + 38, pz - 15, pz - 14,
+                 Mat.gold)
+        }
+    }
+
+    /// Hangar Côtier dans le monde unifié : même plan que
+    /// l'ancien hub, translaté de (+57,6 m, +368 m) sur la
+    /// côte sud-ouest, route côtière, ponton et bateau. Le
+    /// delta de l'ancien hub se migre par la même translation.
+    func buildHangarInOpenWorld(trophies: [String]) {
+        road(796, 1356, 4440, 4500)
+        road(1006, 1086, 3880, 4500)
+        setSurfaceRect(816, 1336, 3940, 4440, Mat.pavement)
+        fence(796, 1356, 3920, 4440, gateX: (1016, 1076))
+        building(876, 1236, 3980, 4240, height: 52,
+                 wall: Mat.metal, roof: Mat.roof, doorX: 1056,
+                 name: "Hangar Côtier")
+        fill(996, 1116, g + 1, g + 40, 4240, 4240, Mat.air)
+        fill(996, 1116, g + 41, g + 44, 4238, 4242, Mat.metal)
+        table(906, 1006, 4010, 4040, g + 1, g + 10, Mat.wood)
+        wardrobeZ(906, 1046, g + 1, 3992, 8, 24)
+        tireStack(1176, 4010, g + 1, 4)
+        tireStack(1196, 4010, g + 1, 3)
+        crate(1166, g + 1, 4150, 12)
+        crate(1182, g + 1, 4150, 12)
+        crate(1174, g + 13, 4150, 12)
+        table(926, 986, 4110, 4140, g + 1, g + 9, Mat.woodDark)
+        fill(948, 966, g + 10, g + 22, 4118, 4120, Mat.black)
+        fill(950, 964, g + 12, g + 20, 4121, 4121, Mat.blue)
+        chair(950, 4146, g + 1, 0, Mat.fabric)
+        for (i, _) in trophies.prefix(8).enumerated() {
+            let tx = 906 + i * 36
+            fill(tx, tx + 22, g + 26, g + 40, 3982, 3983, Mat.gold)
+            fill(tx + 4, tx + 18, g + 30, g + 36, 3984, 3984,
+                 Mat.woodDark)
+        }
+        if trophies.isEmpty {
+            fill(906, 928, g + 26, g + 40, 3982, 3983,
+                 Mat.woodDark)
+        }
+        building(1256, 1356, 4020, 4220, height: 40,
+                 wall: Mat.brick, roof: Mat.roof, doorX: 1306,
+                 name: "Garage du Hangar Côtier")
+        fill(1276, 1336, g + 1, g + 34, 4220, 4220, Mat.air)
+        car(1306, 4140, g + 1, alongX: false, length: 53,
+            width: 21, color: Mat.white, van: true,
+            frontNorth: false, name: "Van de Sacha")
+        car(1096, 4330, g + 1, alongX: true, length: 47,
+            width: 17, color: Mat.blue, name: "Break du hangar")
+        fill(1036, 1076, g - 2, g + 2, 4580, 4840, Mat.wood)
+        for pz in stride(from: 4600, to: 4840, by: 40) {
+            fill(1032, 1034, g - 8, g + 6, pz, pz + 2,
+                 Mat.woodDark)
+            fill(1078, 1080, g - 8, g + 6, pz, pz + 2,
+                 Mat.woodDark)
+        }
+        fill(1096, 1166, g - 4, g + 6, 4720, 4800, Mat.white)
+        fill(1111, 1151, g + 7, g + 20, 4740, 4770, Mat.glass)
+        fill(1111, 1151, g + 21, g + 23, 4740, 4770, Mat.roof)
+        marker("ponton-hangar", 105.6, 3.6, 480)
+        marker("property-hangar", 99.6, 3.3, 430)
+        for (tx, tz) in [(836, 3980), (1296, 3960),
+                         (836, 4380), (1296, 4380)] {
+            tree(tx, tz)
+        }
+        lampPost(1016, 4380, g + 1)
+        lampPost(1096, 4380, g + 1)
+    }
+
+    /// Cottages des deux caps, dans le chunk du phare (jamais
+    /// écrasés par la génération urbaine streamée) : maison,
+    /// bureau PC, véhicule, face à la mer.
+    func buildCapCottages() {
+        for (ox, oz, label) in [(10880, 8000, "Villa du Cap du Phare"),
+                                (17280, 12800,
+                                 "Villa du Cap Lointain")] {
+            building(ox, ox + 110, oz, oz + 240, height: 44,
+                     wall: Mat.marble, roof: Mat.roof,
+                     doorX: ox + 55, name: label)
+            table(ox + 25, ox + 85, oz + 106, oz + 134,
+                  g + 1, g + 9, Mat.woodDark)
+            fill(ox + 46, ox + 64, g + 10, g + 22,
+                 oz + 112, oz + 114, Mat.black)
+            fill(ox + 48, ox + 62, g + 12, g + 20,
+                 oz + 115, oz + 115, Mat.blue)
+            chair(ox + 52, oz + 140, g + 1, 0, Mat.fabric)
+            bed(ox + 70, oz + 20, g + 1, Mat.fabric)
+            table(ox + 20, ox + 70, oz + 180, oz + 205,
+                  g + 1, g + 10, Mat.wood)
+            setSurfaceRect(ox - 40, ox + 150, oz + 240, oz + 300,
+                           Mat.pavement)
+            car(ox + 55, oz + 285, g + 1, alongX: true,
+                length: 45, width: 18, color: Mat.yellow,
+                name: "Sportive \(label)")
+        }
+    }
+
+    /// Ancien QG séparé (contrat 05 et réparation legacy
+    /// uniquement) : le hub campagne vit désormais dans le
+    /// monde unifié, voir installHQInOpenWorld.
     func buildPropertyHQ(id: String, trophies: [String]) {
         if id == "villa" || id == "maison-amis" {
             buildVilla(variant: 0)
