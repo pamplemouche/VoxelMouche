@@ -321,6 +321,16 @@ struct BuildingArchitectureSpec {
     var floors: Int = 1
 }
 
+/// Pièce déclarée avant l'intérieur : centre libre et
+/// connexions nommées. Le BFS de validateArchitecture prouve
+/// qu'aucune porte ne donne sur une salle inaccessible.
+struct RoomArchitectureSpec {
+    var name: String
+    var level: String
+    var center: SIMD3<Float>
+    var connections: [String]
+}
+
 struct StairArchitectureSpec {
     var name: String
     var start: SIMD3<Float>

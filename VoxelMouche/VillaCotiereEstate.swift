@@ -203,6 +203,9 @@ extension World {
             LootItem(pos: SIMD3(56.0, 4.3, 11.0), name: "Casque du circuit", value: 500),
             LootItem(pos: SIMD3(88.9, 1.4, 59.4), name: "Lingot de la chambre forte", value: 2000),
             LootItem(pos: SIMD3(66.0, 8.0, 58.0), name: "Tableau de la galerie", value: 1400),
+            LootItem(pos: SIMD3(103.0, 4.8, 47.0), name: "Tableau de la bibliothèque de l'aile est", value: 1600),
+            LootItem(pos: SIMD3(103.0, 1.4, 47.0), name: "Bouteilles de la cave de l'aile est", value: 900),
+            LootItem(pos: SIMD3(113.0, 8.0, 58.0), name: "Bijoux de la suite de l'aile est", value: 1900),
         ]
         cameras = [
             CameraUnit(pos: SIMD3(80.0, 6.8, 45.0), baseYaw: Float.pi, phase: 0.0),
@@ -249,7 +252,7 @@ extension World {
         setSurfaceRect(300, 580, 580, 659, Mat.pavement)
         setSurfaceRect(260, 299, 440, 659, Mat.pavement)
         // Terrasse, abords piscine/CLUB, chemins piétons.
-        setSurfaceRect(620, 980, 620, 699, Mat.pavement)
+        setSurfaceRect(620, 1179, 620, 699, Mat.pavement)
         setSurfaceRect(620, 1080, 700, 839, Mat.pavement)
         setSurfaceRect(620, 639, 700, 839, Mat.wood)
         setSurfaceRect(840, 879, 700, 839, Mat.wood)
@@ -414,7 +417,8 @@ extension World {
               openings: [(330, 338, g + 2, g + 23)])
         wallZ(x0, z0, z1, g + 2, g + 62, Mat.brick)
         wallZ(x1 - 1, z0, z1, g + 2, g + 62, Mat.brick,
-              openings: [(520, 528, g + 34, g + 55)])
+              openings: [(520, 528, g + 2, g + 23),
+                         (520, 528, g + 34, g + 55)])
         glazeX(z1 - 1, 320, 420, g + 40, g + 56)
         // Plancher d'étage, toit, escalier intérieur est.
         fill(x0, x1, g + 32, g + 32, z0, z1, Mat.wood)
@@ -445,8 +449,6 @@ extension World {
         tireStack(305, 486, g + 2, 3)
         paintingZ(360, 400, g + 38, g + 54, z1 - 3, Mat.red)
         paintingZ(420, 460, g + 38, g + 54, z1 - 3, Mat.blue)
-        sphere(400, g + 44, 500, 8, Mat.gold)
-        fill(396, 404, g + 33, g + 38, 496, 504, Mat.marble)
         // Pièce secrète ouest, derrière le chariot à outils.
         // Cloison à x=318, à l'ouest de l'emplacement du van
         // (x 324..344) : aucun véhicule ne spawn dans le mur,
@@ -460,7 +462,6 @@ extension World {
         table(302, 315, 545, 560, g + 2, g + 11, Mat.wood)
         bookshelfZ(304, 316, g + 2, 462)
         crate(306, g + 2, 522, 8)
-        sphere(310, g + 20, 532, 4, Mat.gold)
         // Accès couvert garage -> villa + passerelle d'étage.
         fill(500, 619, g + 1, g + 1, 500, 539, Mat.pavement)
         fill(500, 579, g + 32, g + 32, 500, 539, Mat.wood)
@@ -491,7 +492,7 @@ extension World {
         let upperY = floorY + 31    // dalle étage, pieds y=72
         declareBuildingArchitecture(
             name: "Villa Côtière",
-            footprint: MapRect(minX: 62, maxX: 98, minZ: 44, maxZ: 62),
+            footprint: MapRect(minX: 62, maxX: 118, minZ: 44, maxZ: 62),
             door: SIMD3(80, 4.1, 43.2), floors: 3)
         // Sous-sol excavé : dalle y4-5, intérieur y6..39.
         fill(x0, x1, 4, 5, z0, z1, Mat.concrete)
@@ -499,14 +500,20 @@ extension World {
         wallX(z0, x0, x1, 6, floorY - 1, Mat.stone)
         wallX(z1 - 1, x0, x1, 6, floorY - 1, Mat.stone)
         wallZ(x0, z0, z1, 6, floorY - 1, Mat.stone)
-        wallZ(x1 - 1, z0, z1, 6, floorY - 1, Mat.stone)
+        wallZ(x1 - 1, z0, z1, 6, floorY - 1, Mat.stone,
+              openings: [(555, 563, 6, 27)])
         wallZ(760, z0, z1, 6, floorY - 1, Mat.brick,
               openings: [(470, 478, 6, 27),
                          (555, 563, 6, 27)])
         wallZ(840, z0, z1, 6, floorY - 1, Mat.brick,
               openings: [(500, 508, 6, 27)])
+        // Trois portes réelles : cinéma, circulation, chambre
+        // forte. Avant, seule la circulation avait une ouverture
+        // et les deux autres salles étaient inaccessibles.
         wallX(520, x0, x1, 6, floorY - 1, Mat.brick,
-              openings: [(790, 798, 6, 27)])
+              openings: [(690, 698, 6, 27),
+                         (790, 798, 6, 27),
+                         (885, 893, 6, 27)])
         // Cave, local technique, cinéma secret, chambre forte.
         for i in 0..<5 { crate(640 + i * 16, 6, 460, 10) }
         wardrobeZ(640, 720, 6, 500, 6, 24)
@@ -520,7 +527,6 @@ extension World {
         }
         fill(900, 940, 6, 20, 560, 600, Mat.metal)
         fill(914, 926, 10, 16, 578, 582, Mat.gold)
-        sphere(920, 26, 580, 6, Mat.gold)
         // Escalier sous-sol depuis le hall + passage secret bureau.
         fill(762, 780, floorY, floorY, 460, 540, Mat.air)
         stairsZ(762, 780, 460, 80, 6, floorY - 6, Mat.stone,
@@ -538,6 +544,9 @@ extension World {
             end: SIMD3(73.9, 0.6, 56.8), widthMeters: 1.9)
         // Garde-corps de la trémie côté salon : pas de chute.
         fill(726, 728, floorY + 1, floorY + 9, 520, 562, Mat.metal)
+        // Garde-corps côté hall : sortir du bureau ne tombe
+        // plus dans la trémie, passage par les extrémités.
+        fill(781, 783, floorY + 1, floorY + 9, 470, 530, Mat.metal)
         fill(726, 750, floorY + 1, floorY + 9, 560, 562, Mat.metal)
 
         // Dalle RDC surélevée + marches d'entrée nord.
@@ -554,6 +563,12 @@ extension World {
             name: "Entrée villa nord",
             start: SIMD3(80, World.groundMeters, 42),
             end: SIMD3(80, 4.1, 44.4), widthMeters: 4.0)
+        // Marches terrasse aux portes sud : dalle 4,1 -> 3,3 m
+        // sans saut obligatoire pour rentrer.
+        for dx in [688, 898, 1018, 1118] {
+            fill(dx, dx + 15, g + 1, g + 3, 620, 623, Mat.pavement)
+            fill(dx, dx + 15, g + 1, g + 5, 616, 619, Mat.pavement)
+        }
         // Murs RDC : hall nord, baies sud vers terrasse/piscine/mer.
         wallX(z0, x0, x1, floorY + 1, upperY - 1, Mat.wallWhite,
               openings: [(795, 806, floorY + 1, floorY + 24)])
@@ -565,7 +580,8 @@ extension World {
         glazeX(z1 - 1, 630, 680, floorY + 4, floorY + 26)
         glazeX(z1 - 1, 720, 880, floorY + 4, floorY + 26)
         glazeX(z1 - 1, 920, 970, floorY + 4, floorY + 26)
-        wallZ(x0, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite)
+        wallZ(x0, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite,
+              openings: [(520, 528, floorY + 1, floorY + 22)])
         wallZ(x1 - 1, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite,
               openings: [(485, 493, floorY + 1, floorY + 22)])
         // Cloisons RDC.
@@ -574,8 +590,11 @@ extension World {
                          (545, 553, floorY + 1, floorY + 22)])
         wallZ(840, z0, z1, floorY + 1, upperY - 1, Mat.plaster,
               openings: [(545, 553, floorY + 1, floorY + 22)])
+        // Ouverture bureau/salon + hauteur libre de la volée
+        // secrète bibliothèque qui traverse z=52 en descendant.
         wallX(520, x0, 759, floorY + 1, upperY - 1, Mat.plaster,
-              openings: [(690, 710, floorY + 1, upperY - 1)])
+              openings: [(690, 710, floorY + 1, upperY - 1),
+                         (730, 748, floorY + 1, upperY - 1)])
         wallX(520, 842, x1, floorY + 1, upperY - 1, Mat.plaster,
               openings: [(885, 893, floorY + 1, floorY + 22)])
         // Sauna + débarras propane (nord-est).
@@ -592,7 +611,8 @@ extension World {
             fill(px - 1, px + 1, floorY + 13, floorY + 15,
                  pz - 1, pz + 1, Mat.metal)
         }
-        // Hall : dragon, globe, escalier principal, mezzanine.
+        // Hall : sculpture dragon (butin nommé), globe terrestre
+        // sur pied, escalier principal. Aucun prop sans fonction.
         fill(792, 808, floorY + 1, floorY + 8, 470, 486, Mat.marble)
         sphere(800, floorY + 18, 478, 7, Mat.emerald)
         fill(796, 804, floorY + 9, floorY + 13, 474, 482, Mat.gold)
@@ -618,7 +638,7 @@ extension World {
         sofaX(650, 730, 560, 585, floorY + 1, true, Mat.fabric)
         table(670, 710, 590, 605, floorY + 1, floorY + 8, Mat.wood)
         fill(640, 750, floorY + 1, floorY + 1, 545, 615, Mat.carpet)
-        bookshelfZ(640, 730, floorY + 1, 522)
+        bookshelfZ(640, 685, floorY + 1, 522)
         chandelier(700, 580, upperY - 1)
         // Cuisine + salle à manger communicantes, sortie terrasse.
         table(845, 900, 460, 480, floorY + 1, floorY + 11, Mat.marble)
@@ -628,14 +648,17 @@ extension World {
             chair(868 + i * 22, 540, floorY + 1, 1, Mat.wood)
             chair(868 + i * 22, 592, floorY + 1, 0, Mat.wood)
         }
-        fill(850, 880, floorY + 1, floorY + 18, 590, 615, Mat.metal)
+        // Buffet de la salle à manger.
+        fill(850, 880, floorY + 1, floorY + 10, 600, 615, Mat.woodDark)
         paintingX(540, 580, floorY + 10, floorY + 24, 976, Mat.yellow)
-        // Ascenseur décoratif + cachette au-dessus.
-        wallZ(842, z0, 480, floorY + 1, upperY + 40, Mat.metal,
-              openings: [(455, 463, floorY + 1, floorY + 22),
-                         (455, 463, upperY + 1, upperY + 22)])
-        wallX(478, 842, 880, floorY + 1, upperY + 40, Mat.metal)
-        wallZ(878, z0, 480, floorY + 1, upperY + 30, Mat.metal)
+        // Garde-manger de la cuisine : étagères ouvertes, aucun
+        // ascenseur décoratif ni cachette inaccessible au-dessus.
+        for shelfY in [floorY + 6, floorY + 13, floorY + 20] {
+            fill(846, 876, shelfY, shelfY + 1, 446, 452, Mat.wood)
+            fill(846, 876, shelfY, shelfY + 1, 466, 472, Mat.wood)
+        }
+        crate(852, floorY + 1, 458, 8)
+        crate(864, floorY + 1, 458, 8)
 
         // Étage : palier central, chambres, bains, galerie, suite.
         fill(x0, x1, upperY, upperY, z0, z1, Mat.wood)
@@ -649,7 +672,8 @@ extension World {
         glazeX(z1 - 1, 920, 970, upperY + 4, upperY + 26)
         wallZ(x0, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite,
               openings: [(520, 528, upperY + 1, upperY + 22)])
-        wallZ(x1 - 1, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite)
+        wallZ(x1 - 1, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite,
+              openings: [(485, 493, upperY + 1, upperY + 22)])
         wallZ(760, z0, z1, upperY + 1, upperY + 30, Mat.plaster,
               openings: [(470, 478, upperY + 1, upperY + 22),
                          (550, 558, upperY + 1, upperY + 22)])
@@ -668,7 +692,8 @@ extension World {
         fill(650, 720, upperY + 1, upperY + 1, 490, 515, Mat.carpet)
         paintingZ(640, 690, upperY + 10, upperY + 24, 526, Mat.red)
         paintingZ(700, 750, upperY + 10, upperY + 24, 526, Mat.yellow)
-        fill(900, 940, upperY + 1, upperY + 16, 560, 600, Mat.metal)
+        // Coffre de la suite, décalé : butins hors du bloc.
+        fill(922, 942, upperY + 1, upperY + 16, 582, 602, Mat.metal)
         // Chambres nord-est + bains collés, suite sud-est + balcon.
         bed(892, 450, upperY + 1, Mat.fabric)
         wardrobeZ(930, 970, upperY + 1, 442, 6, 24)
@@ -682,6 +707,280 @@ extension World {
         perimeterWalls(850, 970, 620, 645, upperY + 1, upperY + 9,
                        Mat.metal)
         flatRoofEstate(x0, x1, z0, z1, upperY + 31, Mat.roof)
+        buildVillaEastWing(floorY: floorY, upperY: upperY)
+        registerVillaRooms()
+    }
+
+    /// Aile est x[98..118] z[44..62] : villa 36x18 m -> 56x18 m.
+    /// Architecture d'abord (coque, cloisons, escaliers, portes),
+    /// intérieur ensuite, aucune pièce sans porte réelle.
+    /// RDC bibliothèque/véranda/hall/salon de thé, étage deux
+    /// chambres + palier + suite, sous-sol cave/atelier/hall/
+    /// réserve. Escalier aile empilé : sous-sol et étage depuis
+    /// le hall de l'aile, paliers et garde-corps déclarés.
+    private func buildVillaEastWing(floorY: Int, upperY: Int) {
+        let x0 = 980, x1 = 1179, z0 = 440, z1 = 619
+        setArchitecturePhase(.shell)
+        // Sous-sol excavé aligné sur la villa.
+        fill(x0, x1, 4, 5, z0, z1, Mat.concrete)
+        fill(x0, x1, 6, floorY - 1, z0, z1, Mat.air)
+        wallX(z0, x0, x1, 6, floorY - 1, Mat.stone)
+        wallX(z1 - 1, x0, x1, 6, floorY - 1, Mat.stone)
+        wallZ(x1 - 1, z0, z1, 6, floorY - 1, Mat.stone)
+        wallZ(1080, z0, z1, 6, floorY - 1, Mat.brick,
+              openings: [(470, 478, 6, 27),
+                         (555, 563, 6, 27)])
+        wallX(520, x0, x1, 6, floorY - 1, Mat.brick,
+              openings: [(1020, 1028, 6, 27),
+                         (1120, 1128, 6, 27)])
+        // Escalier hall aile -> sous-sol, trémie RDC.
+        fill(1120, 1138, floorY, floorY, 460, 540, Mat.air)
+        stairsZ(1120, 1138, 460, 80, 6, floorY - 6, Mat.stone,
+                ascendingSouth: false)
+        declareStairArchitecture(
+            name: "Aile est sous-sol",
+            start: SIMD3(112.9, 4.1, 45.2),
+            end: SIMD3(112.9, 0.6, 54.8), widthMeters: 1.9)
+        fill(1116, 1118, floorY + 1, floorY + 9, 460, 542,
+             Mat.metal)
+        // Dalle RDC + coque, baies sud véranda/salon de thé.
+        fill(x0, x1, floorY, floorY, z0, z1, Mat.marble)
+        fill(1120, 1138, floorY, floorY, 460, 540, Mat.air)
+        wallX(z0, x0, x1, floorY + 1, upperY - 1, Mat.wallWhite)
+        glazeX(z0, 1000, 1070, floorY + 8, floorY + 24)
+        glazeX(z0, 1090, 1160, floorY + 8, floorY + 24)
+        wallX(z1 - 1, x0, x1, floorY + 1, upperY - 1, Mat.wallWhite,
+              openings: [(1020, 1031, floorY + 1, floorY + 22),
+                         (1120, 1131, floorY + 1, floorY + 22)])
+        glazeX(z1 - 1, 990, 1010, floorY + 4, floorY + 26)
+        glazeX(z1 - 1, 1040, 1110, floorY + 4, floorY + 26)
+        glazeX(z1 - 1, 1140, 1170, floorY + 4, floorY + 26)
+        wallZ(x1 - 1, z0, z1, floorY + 1, upperY - 1, Mat.wallWhite)
+        glazeZ(x1 - 1, 460, 600, floorY + 8, floorY + 24)
+        wallZ(1080, z0, z1, floorY + 1, upperY - 1, Mat.plaster,
+              openings: [(470, 478, floorY + 1, floorY + 22),
+                         (555, 563, floorY + 1, floorY + 22)])
+        wallX(520, x0, x1, floorY + 1, upperY - 1, Mat.plaster,
+              openings: [(1020, 1028, floorY + 1, floorY + 22),
+                         (1120, 1128, floorY + 1, floorY + 22)])
+        // Escalier hall aile -> étage, trémie étage + garde-corps.
+        stairsZ(1144, 1162, 460, 80, floorY + 1, 30, Mat.woodDark)
+        declareStairArchitecture(
+            name: "Aile est étage",
+            start: SIMD3(115.3, 4.1, 45.2),
+            end: SIMD3(115.3, 7.2, 54.8), widthMeters: 1.9)
+        fill(x0, x1, upperY, upperY, z0, z1, Mat.wood)
+        fill(1144, 1162, upperY, upperY, 460, 540, Mat.air)
+        fill(1140, 1142, upperY + 1, upperY + 9, 460, 542,
+             Mat.metal)
+        wallX(z0, x0, x1, upperY + 1, upperY + 30, Mat.wallWhite)
+        glazeX(z0, 1000, 1070, upperY + 8, upperY + 24)
+        glazeX(z0, 1090, 1160, upperY + 8, upperY + 24)
+        wallX(z1 - 1, x0, x1, upperY + 1, upperY + 30, Mat.wallWhite,
+              openings: [(1120, 1131, upperY + 1, upperY + 22)])
+        glazeX(z1 - 1, 990, 1110, upperY + 4, upperY + 26)
+        glazeX(z1 - 1, 1140, 1170, upperY + 4, upperY + 26)
+        wallZ(x1 - 1, z0, z1, upperY + 1, upperY + 30, Mat.wallWhite)
+        glazeZ(x1 - 1, 460, 600, upperY + 8, upperY + 24)
+        wallZ(1080, z0, z1, upperY + 1, upperY + 30, Mat.plaster,
+              openings: [(470, 478, upperY + 1, upperY + 22),
+                         (555, 563, upperY + 1, upperY + 22)])
+        wallX(520, x0, x1, upperY + 1, upperY + 30, Mat.plaster,
+              openings: [(1020, 1028, upperY + 1, upperY + 22),
+                         (1120, 1128, upperY + 1, upperY + 22)])
+        fill(1090, 1170, upperY, upperY, 620, 645, Mat.wood)
+        perimeterWalls(1090, 1170, 620, 645, upperY + 1,
+                       upperY + 9, Mat.metal)
+        flatRoofEstate(x0, x1, z0, z1, upperY + 31, Mat.roof)
+        // Intérieur après architecture, loin des portes/escaliers.
+        setArchitecturePhase(.interior)
+        bookshelfX(452, 512, floorY + 1, 986)
+        bookshelfZ(990, 1060, floorY + 1, 446)
+        table(1000, 1050, 470, 495, floorY + 1, floorY + 11,
+              Mat.woodDark)
+        sofaX(990, 1060, 560, 585, floorY + 1, true, Mat.fabric)
+        table(1100, 1160, 560, 585, floorY + 1, floorY + 8,
+              Mat.wood)
+        bed(992, 452, upperY + 1, Mat.blue)
+        wardrobeZ(1020, 1070, upperY + 1, 446, 6, 24)
+        bed(992, 556, upperY + 1, Mat.fabric)
+        bed(1092, 556, upperY + 1, Mat.red)
+        sofaX(1092, 1150, 528, 545, upperY + 1, true, Mat.fabric)
+        for i in 0..<4 {
+            crate(992 + i * 18, 6, 452, 10)
+            fill(992 + i * 18, 1002 + i * 18, 6, 18, 556, 576,
+                 Mat.woodDark)
+        }
+        table(1092, 1140, 556, 580, 6, 16, Mat.wood)
+        setArchitecturePhase(.circulation)
+    }
+
+    /// Registre des pièces villa + aile est : centres libres et
+    /// connexions par portes/escaliers réels. BFS script + runtime.
+    private func registerVillaRooms() {
+        registerRoom(name: "Extérieur", level: "extérieur",
+                     center: SIMD3(80, 3.3, 40),
+                     connections: ["Hall", "Garage", "Terrasse",
+                                   "Véranda aile est",
+                                   "Salon de thé aile est"])
+        registerRoom(name: "Garage", level: "RDC",
+                     center: SIMD3(40, 3.3, 52),
+                     connections: ["Extérieur", "Pièce secrète garage",
+                                   "Étage garage", "Salon"])
+        registerRoom(name: "Pièce secrète garage", level: "RDC",
+                     center: SIMD3(31, 3.3, 52),
+                     connections: ["Garage"])
+        registerRoom(name: "Étage garage", level: "étage",
+                     center: SIMD3(40, 6.5, 50),
+                     connections: ["Garage", "Palier"])
+        registerRoom(name: "Hall", level: "RDC",
+                     center: SIMD3(80, 4.1, 47),
+                     connections: ["Extérieur", "Bureau", "Salon",
+                                   "Salle à manger", "Palier",
+                                   "Circulation sous-sol nord"])
+        registerRoom(name: "Bureau", level: "RDC",
+                     center: SIMD3(69, 4.1, 48),
+                     connections: ["Hall", "Salon",
+                                   "Circulation sous-sol sud"])
+        registerRoom(name: "Salon", level: "RDC",
+                     center: SIMD3(69, 4.1, 58),
+                     connections: ["Hall", "Bureau", "Terrasse",
+                                   "Garage"])
+        registerRoom(name: "Cuisine", level: "RDC",
+                     center: SIMD3(88, 4.1, 48),
+                     connections: ["Salle à manger", "Sauna",
+                                   "Débarras propane"])
+        registerRoom(name: "Salle à manger", level: "RDC",
+                     center: SIMD3(91, 4.1, 58),
+                     connections: ["Hall", "Cuisine", "Terrasse"])
+        registerRoom(name: "Sauna", level: "RDC",
+                     center: SIMD3(95, 4.1, 46),
+                     connections: ["Cuisine"])
+        registerRoom(name: "Débarras propane", level: "RDC",
+                     center: SIMD3(95, 4.1, 50),
+                     connections: ["Cuisine",
+                                   "Bibliothèque aile est"])
+        registerRoom(name: "Terrasse", level: "RDC",
+                     center: SIMD3(80, 3.3, 66),
+                     connections: ["Extérieur", "Salon",
+                                   "Salle à manger",
+                                   "Véranda aile est",
+                                   "Salon de thé aile est"])
+        registerRoom(name: "Palier", level: "étage",
+                     center: SIMD3(80, 7.2, 48),
+                     connections: ["Hall", "Aile ado", "Galerie",
+                                   "Chambre nord-est", "Suite",
+                                   "Étage garage"])
+        registerRoom(name: "Aile ado", level: "étage",
+                     center: SIMD3(69, 7.2, 48),
+                     connections: ["Palier", "Galerie"])
+        registerRoom(name: "Galerie", level: "étage",
+                     center: SIMD3(69, 7.2, 58),
+                     connections: ["Palier", "Aile ado"])
+        registerRoom(name: "Chambre nord-est", level: "étage",
+                     center: SIMD3(91, 7.2, 48),
+                     connections: ["Palier", "Suite",
+                                   "Palier aile est"])
+        registerRoom(name: "Suite", level: "étage",
+                     center: SIMD3(91, 7.2, 58),
+                     connections: ["Palier", "Chambre nord-est",
+                                   "Balcon suite"])
+        registerRoom(name: "Balcon suite", level: "étage",
+                     center: SIMD3(91, 7.2, 63),
+                     connections: ["Suite"])
+        registerRoom(name: "Circulation sous-sol nord",
+                     level: "sous-sol",
+                     center: SIMD3(80, 0.6, 48),
+                     connections: ["Hall", "Cave nord",
+                                   "Local technique",
+                                   "Circulation sous-sol sud"])
+        registerRoom(name: "Circulation sous-sol sud",
+                     level: "sous-sol",
+                     center: SIMD3(80, 0.6, 58),
+                     connections: ["Bureau",
+                                   "Circulation sous-sol nord",
+                                   "Cave sud"])
+        registerRoom(name: "Cave nord", level: "sous-sol",
+                     center: SIMD3(69, 0.6, 48),
+                     connections: ["Circulation sous-sol nord",
+                                   "Cinéma secret"])
+        registerRoom(name: "Cinéma secret", level: "sous-sol",
+                     center: SIMD3(69, 0.6, 58),
+                     connections: ["Cave nord"])
+        registerRoom(name: "Cave sud", level: "sous-sol",
+                     center: SIMD3(80, 0.6, 58),
+                     connections: ["Circulation sous-sol sud"])
+        registerRoom(name: "Local technique", level: "sous-sol",
+                     center: SIMD3(91, 0.6, 48),
+                     connections: ["Circulation sous-sol nord",
+                                   "Chambre forte"])
+        registerRoom(name: "Chambre forte", level: "sous-sol",
+                     center: SIMD3(91, 0.6, 58),
+                     connections: ["Local technique",
+                                   "Atelier sous-sol aile est"])
+        registerRoom(name: "Bibliothèque aile est", level: "RDC",
+                     center: SIMD3(104, 4.1, 50),
+                     connections: ["Débarras propane",
+                                   "Hall aile est",
+                                   "Véranda aile est"])
+        registerRoom(name: "Véranda aile est", level: "RDC",
+                     center: SIMD3(103, 4.1, 58),
+                     connections: ["Bibliothèque aile est",
+                                   "Salon de thé aile est",
+                                   "Terrasse", "Extérieur"])
+        registerRoom(name: "Hall aile est", level: "RDC",
+                     center: SIMD3(110, 4.1, 48),
+                     connections: ["Bibliothèque aile est",
+                                   "Salon de thé aile est",
+                                   "Palier aile est",
+                                   "Hall sous-sol aile est"])
+        registerRoom(name: "Salon de thé aile est", level: "RDC",
+                     center: SIMD3(113, 4.1, 58),
+                     connections: ["Hall aile est",
+                                   "Véranda aile est",
+                                   "Terrasse", "Extérieur"])
+        registerRoom(name: "Palier aile est", level: "étage",
+                     center: SIMD3(113, 7.2, 48),
+                     connections: ["Hall aile est",
+                                   "Chambre nord-est",
+                                   "Chambre invités aile est",
+                                   "Suite aile est"])
+        registerRoom(name: "Chambre invités aile est",
+                     level: "étage",
+                     center: SIMD3(103, 7.2, 48),
+                     connections: ["Palier aile est",
+                                   "Chambre sud aile est"])
+        registerRoom(name: "Chambre sud aile est", level: "étage",
+                     center: SIMD3(103, 7.2, 58),
+                     connections: ["Chambre invités aile est",
+                                   "Suite aile est"])
+        registerRoom(name: "Suite aile est", level: "étage",
+                     center: SIMD3(113, 7.2, 58),
+                     connections: ["Palier aile est",
+                                   "Chambre sud aile est",
+                                   "Balcon aile est"])
+        registerRoom(name: "Balcon aile est", level: "étage",
+                     center: SIMD3(113, 7.2, 63),
+                     connections: ["Suite aile est"])
+        registerRoom(name: "Cave aile est", level: "sous-sol",
+                     center: SIMD3(103, 0.6, 48),
+                     connections: ["Hall sous-sol aile est",
+                                   "Atelier sous-sol aile est"])
+        registerRoom(name: "Atelier sous-sol aile est",
+                     level: "sous-sol",
+                     center: SIMD3(103, 0.6, 58),
+                     connections: ["Cave aile est",
+                                   "Chambre forte",
+                                   "Réserve aile est"])
+        registerRoom(name: "Hall sous-sol aile est",
+                     level: "sous-sol",
+                     center: SIMD3(110, 0.6, 48),
+                     connections: ["Hall aile est", "Cave aile est",
+                                   "Réserve aile est"])
+        registerRoom(name: "Réserve aile est", level: "sous-sol",
+                     center: SIMD3(113, 0.6, 58),
+                     connections: ["Hall sous-sol aile est",
+                                   "Atelier sous-sol aile est"])
     }
 
     // MARK: Piscine, CLUB
@@ -748,7 +1047,6 @@ extension World {
         fill(920, 1000, g + 2, g + 2, 766, 792, Mat.carpet)
         sofaX(890, 950, 782, 796, g + 2, false, Mat.fabric)
         fill(1000, 1030, g + 2, g + 8, 750, 795, Mat.wood)
-        sphere(960, g + 34, 760, 6, Mat.gold)
         paintingZ(975, 1025, g + 16, g + 32, z0 + 2, Mat.red)
         alarmPanelZ(1010, g + 12, z1 - 3)
     }
@@ -807,7 +1105,6 @@ extension World {
             }
         }
         fill(576, 623, g + 31, g + 34, 876, 923, Mat.roof)
-        sphere(600, g + 16, 900, 5, Mat.gold)
         // Hangar à bateaux x[104..116] z[88..100].
         fill(1040, 1159, g + 1, g + 1, 880, 999, Mat.concrete)
         wallX(880, 1040, 1159, g + 2, g + 46, Mat.wood,
@@ -891,6 +1188,8 @@ func villaCotiereDoorDefinitions() -> [Door] {
         d("Garage pieton sud", .x, 330, 578, g + 2, .darkWood),
         d("Garage secret", .z, 512, 318, g + 2, .wood),
         d("Garage passerelle", .z, 520, 498, g + 34, .glass),
+        d("Garage acces couvert", .z, 520, 498, g + 2, .wood),
+        d("Villa acces couvert", .z, 520, 620, g + 9, .wood),
         d("Hall entree nord", .x, 795, 440, g + 9, .darkWood,
           height: 24, width: 12),
         d("Hall bureau", .z, 485, 760, g + 9, .wood),
@@ -915,12 +1214,32 @@ func villaCotiereDoorDefinitions() -> [Door] {
         d("Palier ado galerie", .x, 690, 520, g + 40, .wood),
         d("Chambre suite", .x, 900, 520, g + 40, .wood),
         d("Passerelle villa", .z, 520, 620, g + 40, .glass),
-        d("Sous-sol cinema", .x, 790, 520, 6, .darkWood),
+        d("Sous-sol cinema", .x, 690, 520, 6, .darkWood),
         d("CLUB nord", .x, 950, 720, g + 2, .glass, width: 12),
         d("CLUB ouest", .z, 755, 880, g + 2, .glass),
         d("Maison amis", .x, 140, 840, g + 2, .wood),
         d("Jardin hiver", .x, 290, 840, g + 2, .glass),
         d("Hangar atelier", .x, 1200, 238, g + 2, .wood),
         d("Hangar bateaux", .x, 1090, 880, g + 2, .wood),
+        d("Aile est bibliotheque hall", .z, 470, 1080, g + 9, .wood),
+        d("Aile est veranda salon the", .z, 555, 1080, g + 9, .glass),
+        d("Aile est bibliotheque veranda", .x, 1020, 520, g + 9, .wood),
+        d("Aile est hall salon the", .x, 1120, 520, g + 9, .wood),
+        d("Aile est veranda terrasse", .x, 1020, 618, g + 9, .glass,
+          width: 12),
+        d("Aile est salon the terrasse", .x, 1120, 618, g + 9, .glass,
+          width: 12),
+        d("Palier aile est", .z, 485, 978, g + 40, .wood),
+        d("Aile est palier chambre", .z, 470, 1080, g + 40, .wood),
+        d("Aile est palier suite", .z, 555, 1080, g + 40, .darkWood),
+        d("Aile est chambre sud", .x, 1020, 520, g + 40, .wood),
+        d("Aile est palier suite sud", .x, 1120, 520, g + 40, .wood),
+        d("Aile est suite balcon", .x, 1120, 618, g + 40, .glass,
+          width: 12),
+        d("Sous-sol aile est chambre forte", .z, 555, 978, 6, .darkWood),
+        d("Sous-sol aile est cave", .z, 470, 1080, 6, .wood),
+        d("Sous-sol aile est reserve", .z, 555, 1080, 6, .wood),
+        d("Sous-sol aile est atelier", .x, 1020, 520, 6, .wood),
+        d("Sous-sol aile est hall reserve", .x, 1120, 520, 6, .wood),
     ]
 }

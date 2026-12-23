@@ -246,43 +246,31 @@ check("BFS extérieur spawn->zones", all(result.values()),
       "garage, bateau, CLUB, amis, jardin d'hiver, hangar bateaux, "
       "piscine sud, circuit, hangar, parking, ponton)")
 
-# BFS villa par niveau (pièces = noeuds, portes/escaliers = arêtes).
-levels = {
-    "RDC": ({"hall": ["bureau", "salon", "salle_manger", "etage",
-                      "sous_sol", "terrasse"],
-             "bureau": ["hall", "cinema_secret"],
-             "salon": ["hall", "terrasse"],
-             "salle_manger": ["hall", "cuisine", "terrasse"],
-             "cuisine": ["salle_manger", "service", "sauna",
-                         "debarras"],
-             "sauna": ["cuisine"], "debarras": ["cuisine"],
-             "service": ["cuisine"], "terrasse": ["hall", "salon",
-                                                  "salle_manger"],
-             "etage": ["hall"], "sous_sol": ["hall"],
-             "cinema_secret": ["bureau"]}, "hall"),
-    "etage": ({"palier": ["ado", "galerie", "chambre", "suite",
-                          "rdc"],
-               "ado": ["palier"], "galerie": ["palier"],
-               "chambre": ["palier", "bain"], "bain": ["chambre"],
-               "suite": ["palier", "balcon"], "balcon": ["suite"],
-               "rdc": ["palier"]}, "palier"),
-    "sous_sol": ({"couloir": ["cave", "technique", "cinema",
-                              "chambre_forte", "rdc"],
-                  "cave": ["couloir"], "technique": ["couloir"],
-                  "cinema": ["couloir"],
-                  "chambre_forte": ["couloir"],
-                  "rdc": ["couloir"]}, "couloir"),
-}
-for name, (graph, start) in levels.items():
-    seen, queue = {start}, deque([start])
-    while queue:
-        node = queue.popleft()
-        for nxt in graph.get(node, []):
-            if nxt not in seen:
-                seen.add(nxt)
-                queue.append(nxt)
-    check(f"BFS villa {name}", seen == set(graph),
-          f"({len(seen)}/{len(graph)} pièces)")
+# BFS villa exhaustif : registre de pièces parsé depuis le
+# builder Swift (registerVillaRooms), pas un graphe recopié.
+_villa_src = (ROOT / "VoxelMouche" / "VillaCotiereEstate.swift").read_text()
+_rooms = {}
+_levels = {}
+for _m in re.finditer(
+        r'registerRoom\(name: "([^"]+)",\s+level: "([^"]+)".*?'
+        r'connections: \[(.*?)\]\)', _villa_src, re.S):
+    _rooms[_m.group(1)] = re.findall(r'"([^"]+)"', _m.group(3))
+    _levels[_m.group(1)] = _m.group(2)
+_seen, _queue = set(), deque(["Extérieur"])
+while _queue:
+    _node = _queue.popleft()
+    if _node in _seen:
+        continue
+    _seen.add(_node)
+    _queue.extend(_rooms.get(_node, []))
+for _level in ["RDC", "étage", "sous-sol"]:
+    _in_level = {n for n, lv in _levels.items() if lv == _level}
+    check(f"BFS villa {_level}",
+          _in_level <= _seen and len(_in_level) > 0,
+          f"({len(_in_level & _seen)}/{len(_in_level)} pièces, "
+          f"registre parsé, aile est incluse)")
+check("BFS villa total", _seen == set(_rooms),
+      f"({len(_seen)}/{len(_rooms)} pièces depuis l'extérieur)")
 
 # --- 5. Estimation briques depuis le builder Swift ---
 src = (ROOT / "VoxelMouche" / "VillaCotiereEstate.swift").read_text()

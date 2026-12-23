@@ -11,7 +11,7 @@ import UIKit
 // avant que la copie canonique existe.
 
 enum UserStorage {
-    static let builderVersion = 27
+    static let builderVersion = 28
 
     static var documents: URL {
         FileManager.default.urls(
@@ -77,6 +77,17 @@ enum UserStorage {
                 "voxelmouche-\(safe)-delta.bin"),
             to: saves.appendingPathComponent(
                 "delta-\(safe).bin"))
+    }
+    /// Delta persistant d'un chunk streamé modifié, dans
+    /// Sauvegardes/ pour partir dans l'export .vmsave.
+    static func chunkDeltaURL(kind: String, chunkX: Int,
+                              chunkZ: Int) -> URL {
+        ensureDirectories()
+        let safe = kind.filter {
+            $0.isLetter || $0.isNumber || $0 == "-"
+        }
+        return saves.appendingPathComponent(
+            "chunk-\(safe)-\(chunkX)-\(chunkZ).bin")
     }
     static func sandboxURL(slot: Int) -> URL {
         migrate(
@@ -273,7 +284,8 @@ enum UserStorage {
             return (try? JSONDecoder().decode(
                 CampaignState.self, from: data)) != nil
         }
-        if path.hasPrefix("Sauvegardes/delta-") {
+        if path.hasPrefix("Sauvegardes/delta-")
+            || path.hasPrefix("Sauvegardes/chunk-") {
             return data.count >= 4
                 && Array(data.prefix(3)) == [0x43, 0x53, 0x44]
         }

@@ -23,7 +23,7 @@ Varenne tient les docks.
 
 - **QG déplaçable** : départ au Hangar Côtier, puis propriétés
   achetables (Villa Côtière, maison d'amis, loft des docks,
-  atelier de l'Est, penthouse, ferme, Villa du Sud) — acheter
+  atelier de l'Est, penthouse, ferme, Villa du Sud, Villa du Cap du Phare) — acheter
   déplace le QG **et le PC** (spawn, garage, trophées, mails,
   contrats, réparations). Le PC donne accès aux **MAILS**,
   **CONTRATS**, **ATELIER / BOUTIQUE**, **PROPRIÉTÉS** et
@@ -40,16 +40,21 @@ Varenne tient les docks.
   Brouillage de piste (relais et cargaison truquée), Hangar
   encerclé (évasion du QG). Transition par la corniche au lever
   du soleil, skyline HLOD de Cap-Saphir dans la brume.
-- **Partie 2 — Open world 640 × 512 m** (×4 surface vs 320×256) :
-  quartiers d'origine au nord-ouest, concessionnaire de la plaine
-  centrale, armurier des ateliers, ville Est, port profond Est,
-  lac, forêt, village Sud, station balnéaire Sud-Est, campagne,
-  champs, collines et Villa du Sud, autoroutes entre quartiers.
-  Macro-chunks 32×32 m (20×16), fenêtre active 3×3 destructible
-  et simulée, anneau 5×5 résident, briques hors anneau évincées
-  en snapshots RLE (slot atlas libéré, restaurées à l'approche),
-  HLOD low-poly au-delà, delta CSD2 par briques modifiées
-  (anciens deltas 320×256 et 160×128 migrés nord-ouest). Actes I « Permis de casser », II « Terrain
+- **Partie 2 — Open world énorme 1280 × 1024 m** (×4 surface vs
+  640×512, ×64 vs 160×128) : cœur historique 640×512 au
+  nord-ouest généré au chargement (spawn instantané), puis
+  quartiers **streamés chunk par chunk** à l'approche — Port
+  Brumeux, Ville Haute, Forêt de l'Observatoire, Lac Verger,
+  Plaine Sud, Station Sud, Cap du Phare — reliés par routes et
+  ponts sur les chenaux, silhouettes HLOD avant génération.
+  Macro-chunks 32×32 m (40×32), fenêtre active 3×3 destructible
+  et simulée, anneau 5×5 résident, génération budgétée
+  (1 chunk / 0,12 s, plus proche d'abord), briques hors anneau
+  évincées en snapshots RLE bornés à 24 Mio, déchargement des
+  chunks régénérables sous pression mémoire, delta CSD2 global
+  + **delta persistant par chunk** dans le stockage utilisateur
+  (anciens deltas/sauvegardes 640×512, 320×256 et 160×128
+  migrés nord-ouest, mêmes coordonnées). Actes I « Permis de casser », II « Terrain
   glissant », III « Tout raser, tout rebâtir », puis épilogue
   sandbox : courses chronométrées, contrats express « Zéro
   trace », 22 secrets.
@@ -103,18 +108,21 @@ Varenne tient les docks.
   bateaux), lever du soleil, fin d'après-midi puis nuit de gala.
   6 tableaux de mission (poste de garde, atelier de course, tente de
   réception, boîte de nuit, sauna, chambre principale) et 14 petits
-  butins bonus cachés (pièces secrètes, gaine d'ascenseur, annexes).
+  butins bonus cachés (pièces secrètes, annexes).
 - **Mode sandbox** : tout est débloqué dès le départ, avec plusieurs
   emplacements de sauvegarde pour reprendre sa destruction plus tard.
-- **Destruction voxel fine** : domaine creux de 640 × 512 m
-  (6400 × 192 × 5120 voxels de 0,1 m, sous-sol inclus) ; presque
+- **Destruction voxel fine** : domaine creux de 1280 × 1024 m
+  (12800 × 192 × 10240 voxels de 0,1 m, sous-sol inclus) ; presque
   tout peut être cassé, creusé
   ou soufflé, du mobilier au bateau. Les 3 bonbonnes de propane du
   débarras explosent au feu ou aux dégâts, en chaîne possible.
 - **Villa Côtière** : garage principal 2 étages (4 voitures,
   passerelle vers le hall), pièce secrète derrière le chariot à
   outils, hall (sculpture dragon, globe), résidence
-  3 niveaux (cuisine, bar, sauna, ascenseur décoratif, bureau, salon 3 TV, chambre principale),
+  3 niveaux (cuisine et garde-manger, bar, sauna, bureau, salon 3 TV, chambre principale),
+  **aile est neuve** (56 × 18 m au total : bibliothèque, véranda,
+  hall, salon de thé, deux chambres, suite avec balcon, cave et
+  atelier au sous-sol, escaliers empilés avec garde-corps),
   aile ado en désordre avec bain à remous, salle cinéma secrète
   (crédits à l'écran), circuit privé arrière, piscines dont une
   vide, front de mer et hangar à bateaux, garage-atelier (voiture de
@@ -303,9 +311,10 @@ script, le repo ne contient que du texte.
 - **Swift natif + Metal**, iOS 17, iPhone + iPad, paysage.
 - **Rendu par ray-marching voxel** dans un shader Metal : pas de maillage
   à reconstruire quand on casse, la grille est lue directement par le GPU.
-- **Stockage voxel creux** : emprise logique 6400 × 192 × 5120
-  voxels de 0,1 m (640 × 19,2 × 512 m), index de briques 16³
-  (100 × 12 × 80). Brique vide = zéro RAM, brique sentinelle
+- **Stockage voxel creux** : emprise logique 12800 × 192 × 10240
+  voxels de 0,1 m (1280 × 19,2 × 1024 m), index de briques 16³
+  (800 × 12 × 640 = 6 144 000 entrées, ~29,3 Mio CPU +
+  ~11,7 Mio GPU, hashes pristine 32 bits ~23,4 Mio). Brique vide = zéro RAM, brique sentinelle
   (sol, routes, sous-sol uniforme) = une recette, brique allouée
   = 4 Kio CPU + 4 Kio dans l'atlas GPU. Plafond dur de 6 000
   briques allouées, refus propre au-delà, compteur dans le menu

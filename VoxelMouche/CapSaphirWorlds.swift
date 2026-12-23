@@ -3,17 +3,18 @@ import simd
 
 // MARK: - Builders Cap-Saphir (hub, contrats, open world)
 //
-// Emprise creuse 640×512 m (x4 surface vs 320×256), sol y=32.
+// Emprise creuse 1280×1024 m (x4 surface vs 640×512), sol y=32.
 // Les petites maps n'occupent qu'une partie de l'emprise : le reste
-// est pelouse/mer analytique, zéro brique allouée. L'open world
-// remplit l'emprise avec 4 quartiers ; la fenêtre active 3×3
-// macro-chunks (32×32 m) borne simulation et destruction, l'anneau
-// 5×5 reste en lecture seule, au-delà les landmarks HLOD prennent
-// le relais en boîtes low-poly dans la brume.
+// est pelouse/mer sentinelle, zéro brique allouée. L'open world
+// génère le cœur historique au chargement et streame les quartiers
+// lointains chunk par chunk (voir StreamWorld.swift) ; la fenêtre
+// active 3×3 macro-chunks (32×32 m) borne simulation et
+// destruction, l'anneau 5×5 reste résident, au-delà les landmarks
+// HLOD prennent le relais en boîtes low-poly dans la brume.
 
 struct ChunkWindow {
     static let chunkMeters: Float = 32
-    /// Centre macro-chunk courant (indices 0...19 x, 0...15 z).
+    /// Centre macro-chunk courant (indices 0...39 x, 0...31 z).
     var centerX: Int = 2
     var centerZ: Int = 2
     private(set) var slideCount: Int = 0
@@ -27,31 +28,38 @@ struct ChunkWindow {
         var moved = false
         if player.x < cx - 6 && centerX > 0 {
             centerX -= 1; moved = true
-        } else if player.x > cx + Self.chunkMeters + 6 && centerX < 19 {
+        } else if player.x > cx + Self.chunkMeters + 6 && centerX < 39 {
             centerX += 1; moved = true
         }
         if player.z < cz - 6 && centerZ > 0 {
             centerZ -= 1; moved = true
-        } else if player.z > cz + Self.chunkMeters + 6 && centerZ < 15 {
+        } else if player.z > cz + Self.chunkMeters + 6 && centerZ < 31 {
             centerZ += 1; moved = true
         }
         if moved { slideCount += 1 }
         return moved
     }
 
-    /// Rectangle actif 3×3 (96×96 m) en mètres.
-    var activeRect: (minX: Float, maxX: Float, minZ: Float, maxZ: Float) {
-        (Float(centerX - 1) * Self.chunkMeters,
-         Float(centerX + 2) * Self.chunkMeters,
-         Float(centerZ - 1) * Self.chunkMeters,
-         Float(centerZ + 2) * Self.chunkMeters)
+    /// Recentrage direct après téléport/respawn : la fenêtre ne
+    /// glisse pas d'un chunk par appel depuis l'autre bout de la
+    /// map, elle se place sur le joueur immédiatement.
+    mutating func recenter(player: SIMD3<Float>) {
+        centerX = min(39, max(0, Int(player.x / Self.chunkMeters)))
+        centerZ = min(31, max(0, Int(player.z / Self.chunkMeters)))
     }
-    /// Anneau lecture seule 5×5 (160×160 m) dans 640×512.
+    /// Rectangle actif 3×3 (96×96 m), borné à l'emprise.
+    var activeRect: (minX: Float, maxX: Float, minZ: Float, maxZ: Float) {
+        (max(0, Float(centerX - 1) * Self.chunkMeters),
+         min(1280, Float(centerX + 2) * Self.chunkMeters),
+         max(0, Float(centerZ - 1) * Self.chunkMeters),
+         min(1024, Float(centerZ + 2) * Self.chunkMeters))
+    }
+    /// Anneau résident 5×5 (160×160 m) dans 1280×1024.
     var ringRect: (minX: Float, maxX: Float, minZ: Float, maxZ: Float) {
-        (Float(centerX - 2) * Self.chunkMeters,
-         Float(centerX + 3) * Self.chunkMeters,
-         Float(centerZ - 2) * Self.chunkMeters,
-         Float(centerZ + 3) * Self.chunkMeters)
+        (max(0, Float(centerX - 2) * Self.chunkMeters),
+         min(1280, Float(centerX + 3) * Self.chunkMeters),
+         max(0, Float(centerZ - 2) * Self.chunkMeters),
+         min(1024, Float(centerZ + 3) * Self.chunkMeters))
     }
     func isActive(_ p: SIMD3<Float>) -> Bool {
         let r = activeRect
@@ -504,10 +512,9 @@ extension World {
 
     // MARK: - Open world Cap-Saphir
 
-    /// Ville complète 640×512 : Villa QG nord-ouest, docks,
-    /// ateliers, centre-ville, puis expansion est/sud. Vérité
-    /// CPU creuse ; fenêtre 3×3 active, anneau 5×5 résident,
-    /// briques hors anneau évincées en snapshots RLE.
+    /// Ville complète 1280×1024 : cœur historique 640×512
+    /// généré au chargement (spawn instantané), quartiers
+    /// lointains streamés chunk par chunk à l'approche.
     func buildCapSaphirOpenWorld(trophies: [String]) {
         // Base : domaine Villa Côtière complet (quartier QG + circuit).
         buildVilla(variant: 0)
@@ -667,6 +674,7 @@ extension World {
         car(960, 850, g + 1, alongX: true, length: 53, width: 21,
             color: Mat.black, van: true, name: "Van blindé du CLUB")
         buildCapSaphirExpansion()
+        buildStreamLandBase()
         marker("pc", 80, 4.2, 47)
         marker("villa-hall", 80, 4.1, 47)
         setSpawn(SIMD3(8, World.groundMeters, 41))

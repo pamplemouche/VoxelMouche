@@ -455,6 +455,8 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var bloodTrail: [BloodTrailMark] = []
     private var deliveryTimer: Float = 0
     private var residencyTimer: Float = 0
+    /// Chunks streamés dont le delta disque est à jour.
+    private var persistedStreamChunks: Set<World.ChunkCoord> = []
     private var suppressNextDeltaSave = false
     struct TemporaryBarrage {
         var cells: [(x: Int, y: Int, z: Int,
@@ -486,7 +488,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var policeCrimeCooldown: Float = 0
     private var preserveAlertOnLoad = false
     private var chunkWindow = ChunkWindow()
-    private var pristineHashes: [UInt64] = []
+    private var pristineHashes: [UInt32] = []
     private var pristineKind = ""
     private var loadingSteps: [(label: String, work: () -> Void)] = []
     private var loadingStepIndex = 0
@@ -7911,6 +7913,10 @@ extension GameViewController {
             + "\n upload restant \(world.pendingUploadBrickCount)"
             + " briques · chunks modifiés "
             + "\(world.modifiedChunks().count)"
+            + "\n chunks streamés générés "
+            + "\(world.generatedStreamChunks.count)/"
+            + "\(StreamWorld.streamChunkCount)"
+            + " · évincées \(world.evictedBrickCount)"
             + "\n stockage \(UserStorage.formattedSize)"
             + " · \(GameCenterService.shared.statusText)"
     }
@@ -7940,7 +7946,7 @@ extension GameViewController {
                !FileManager.default.fileExists(
                 atPath: hashesURL.path) {
                 var data = Data()
-                data.reserveCapacity(hashes.count * 8)
+                data.reserveCapacity(hashes.count * 4)
                 for hash in hashes {
                     var value = hash.littleEndian
                     withUnsafeBytes(of: &value) {
@@ -7952,17 +7958,17 @@ extension GameViewController {
         }
     }
 
-    func loadPristineHashes(kind: String) -> [UInt64]? {
+    func loadPristineHashes(kind: String) -> [UInt32]? {
         let url = UserStorage.pristineHashesURL(
             kind: kind, trophies: campaign.state.trophies)
         guard let data = try? Data(contentsOf: url),
-              data.count == World.brickCount * 8 else {
+              data.count == World.brickCount * 4 else {
             return nil
         }
         return data.withUnsafeBytes { raw in
             (0..<World.brickCount).map {
-                UInt64(littleEndian: raw.loadUnaligned(
-                    fromByteOffset: $0 * 8, as: UInt64.self))
+                UInt32(littleEndian: raw.loadUnaligned(
+                    fromByteOffset: $0 * 4, as: UInt32.self))
             }
         }
     }
@@ -8094,6 +8100,7 @@ extension GameViewController {
                 max(0, contractObjectives.count - 1))
             objectiveBaseLoot = 0
             chunkWindow = ChunkWindow(centerX: 0, centerZ: 1)
+            persistedStreamChunks = []
             world.simulationRect = chunkWindow.activeRect
             // Éviction différée hors anneau 5×5 : premier pas
             // borné ici, convergence en arrière-plan par le
@@ -8254,11 +8261,126 @@ extension GameViewController {
                 || pristineKind.hasPrefix("hub-"),
               !pristineHashes.isEmpty else { return }
         let kind = pristineKind
+        if kind == "openworld" { persistModifiedStreamChunks() }
         let data = world.encodeDelta(pristineHashes: pristineHashes)
         let url = deltaURL(kind: kind)
         // Écriture synchrone atomique : aucune course avec la
         // suppression réparation ni perte si l'app est tuée.
         try? data.write(to: url, options: .atomic)
+    }
+
+    // MARK: Streaming map énorme
+
+    /// Un tick de streaming (0,12 s) : génère le chunk streamé
+    /// non généré le plus proche dans l'anneau, persiste un
+    /// chunk modifié sorti de l'anneau, décharge sous pression
+    /// mémoire. Budget frame : un chunk par tick, jamais la
+    /// ville entière, le HLOD couvre l'attente.
+    func updateStreamChunks() {
+        guard mode == .openWorld,
+              pristineHashes.count == World.brickCount else { return }
+        let ring = chunkWindow.ringRect
+        let wanted = world.streamChunks(in: ring)
+            .filter { !world.generatedStreamChunks.contains($0) }
+            .sorted {
+                let ax = Float($0.x * 32 + 16) - playerPos.x
+                let az = Float($0.z * 32 + 16) - playerPos.z
+                let bx = Float($1.x * 32 + 16) - playerPos.x
+                let bz = Float($1.z * 32 + 16) - playerPos.z
+                return ax * ax + az * az < bx * bx + bz * bz
+            }
+        // Chunk revisité : son delta sera réécrit à la sortie.
+        for chunk in world.streamChunks(in: ring) {
+            persistedStreamChunks.remove(chunk)
+        }
+        if let chunk = wanted.first {
+            generateStreamChunkWithDelta(chunk)
+            return
+        }
+        // Persistance par chunk : un chunk modifié hors anneau
+        // par tick, écriture atomique dans Sauvegardes/.
+        for chunk in world.generatedStreamChunks
+        where !persistedStreamChunks.contains(chunk)
+            && !chunkWindow.isInRing(SIMD3(
+                Float(chunk.x * 32 + 16), 0,
+                Float(chunk.z * 32 + 16))) {
+            persistStreamChunk(chunk)
+            break
+        }
+        // Pression mémoire : snapshots évincés bornés, les
+        // chunks streamés lointains régénérables partent en
+        // premier (delta disque écrit avant déchargement).
+        if world.evictedSnapshotBytes
+            > World.maxEvictedSnapshotBytes {
+            let far = world.generatedStreamChunks
+                .filter {
+                    !chunkWindow.isInRing(SIMD3(
+                        Float($0.x * 32 + 16), 0,
+                        Float($0.z * 32 + 16)))
+                }
+                .sorted {
+                    let ax = Float($0.x * 32 + 16) - playerPos.x
+                    let az = Float($0.z * 32 + 16) - playerPos.z
+                    let bx = Float($1.x * 32 + 16) - playerPos.x
+                    let bz = Float($1.z * 32 + 16) - playerPos.z
+                    return ax * ax + az * az > bx * bx + bz * bz
+                }
+            for chunk in far
+            where world.evictedSnapshotBytes
+                > World.maxEvictedSnapshotBytes {
+                persistStreamChunk(chunk)
+                world.dropStreamChunk(chunk)
+                persistedStreamChunks.remove(chunk)
+            }
+        }
+    }
+
+    /// Génération pristine + hashes à jour + delta disque
+    /// réappliqué : les dégâts du chunk reviennent exactement,
+    /// le reste est neuf, aucun candidat delta fantôme.
+    func generateStreamChunkWithDelta(_ chunk: World.ChunkCoord) {
+        let url = UserStorage.chunkDeltaURL(
+            kind: "openworld", chunkX: chunk.x, chunkZ: chunk.z)
+        // Migration : dégâts anciens venus du delta global sans
+        // fichier chunk, capturés avant que le builder écrase.
+        if !FileManager.default.fileExists(atPath: url.path),
+           let legacy = world.encodeChunkDelta(
+               chunk: chunk, pristineHashes: pristineHashes) {
+            try? legacy.write(to: url, options: .atomic)
+        }
+        guard world.generateStreamChunk(chunk) else { return }
+        for bi in world.chunkBrickIndices(chunk) {
+            pristineHashes[bi] = world.brickHash32(bi)
+        }
+        world.clearModifiedBricks(in: chunk)
+        if let data = try? Data(contentsOf: url),
+           world.applyDelta(data) {
+            world.markModifiedBricks(in: chunk)
+            persistedStreamChunks.insert(chunk)
+        }
+        _ = world.updateChunkResidency(ring: chunkWindow.ringRect,
+                                       restoreBudget: 0,
+                                       evictBudget: 0)
+    }
+
+    func persistStreamChunk(_ chunk: World.ChunkCoord) {
+        let url = UserStorage.chunkDeltaURL(
+            kind: "openworld", chunkX: chunk.x, chunkZ: chunk.z)
+        if let data = world.encodeChunkDelta(
+            chunk: chunk, pristineHashes: pristineHashes) {
+            try? data.write(to: url, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+        persistedStreamChunks.insert(chunk)
+    }
+
+    func persistModifiedStreamChunks() {
+        let modified = world.modifiedChunks()
+        for chunk in world.generatedStreamChunks
+        where modified[chunk] != nil {
+            persistStreamChunk(chunk)
+        }
     }
 
     func syncAmmoToInventory() {
@@ -8524,9 +8646,10 @@ extension GameViewController {
             world.uploadFocus = playerPos
             residencyTimer -= dt
             if residencyTimer <= 0 {
-                residencyTimer = 0.25
+                residencyTimer = 0.12
                 _ = world.updateChunkResidency(
                     ring: chunkWindow.ringRect)
+                updateStreamChunks()
             }
             // Sauvegarde delta périodique bornée : à chaque
             // changement de chunk, pas à chaque frame.
@@ -9411,6 +9534,10 @@ extension GameViewController {
         if s.ownsProperty("villa-sud") && inZone(248, 280, 198, 222) {
             return true
         }
+        if s.ownsProperty("villa-cap")
+            && inZone(1072, 1136, 784, 848) {
+            return true
+        }
         // Pas de bulle PC générique : seule une propriété
         // réellement possédée désactive sa sécurité.
         return false
@@ -9459,13 +9586,16 @@ extension GameViewController {
             return MapRect(minX: 218, maxX: 246, minZ: 140, maxZ: 172)
         case "villa-sud":
             return MapRect(minX: 248, maxX: 280, minZ: 198, maxZ: 222)
+        case "villa-cap":
+            return MapRect(minX: 1072, maxX: 1136,
+                           minZ: 784, maxZ: 848)
         default: return nil
         }
     }
 
     func safeRespawnPosition(preferred: SIMD3<Float>) -> SIMD3<Float> {
         func free(_ pos: SIMD3<Float>) -> Bool {
-            guard pos.x > 2, pos.x < 638, pos.z > 2, pos.z < 510,
+            guard pos.x > 2, pos.x < 1278, pos.z > 2, pos.z < 1022,
                   let ground = world.groundHeightAt(
                     x: pos.x, z: pos.z,
                     fromY: World.groundMeters + 8),
@@ -9660,6 +9790,18 @@ extension GameViewController {
         if city {
             try? FileManager.default.removeItem(
                 at: deltaURL(kind: "openworld"))
+            // Deltas par chunk streamé : même périmètre ville.
+            if let names = try? FileManager.default
+                .contentsOfDirectory(
+                    atPath: UserStorage.saves.path) {
+                for name in names
+                where name.hasPrefix("chunk-openworld-") {
+                    try? FileManager.default.removeItem(
+                        at: UserStorage.saves
+                            .appendingPathComponent(name))
+                }
+            }
+            persistedStreamChunks = []
         }
         if hubs {
             try? FileManager.default.removeItem(
@@ -9702,8 +9844,8 @@ extension GameViewController {
             return
         }
         let playerChunk = World.ChunkCoord(
-            x: min(19, max(0, Int(playerPos.x / 32))),
-            z: min(15, max(0, Int(playerPos.z / 32))))
+            x: min(39, max(0, Int(playerPos.x / 32))),
+            z: min(31, max(0, Int(playerPos.z / 32))))
         var propertyChunks: Set<World.ChunkCoord> = []
         if mode == .openWorld {
             var targetID = campaign.state.activeHQ
@@ -9808,10 +9950,36 @@ extension GameViewController {
         // ne se redépose sur la zone réparée.
         settleAllVoxelBodies()
         world.finalizeDoorAnimations()
-        let result = world.repairChunks(
-            fromPristineCache: cache, chunks: chunks,
-            pristineHashes: pristineHashes)
-        guard result.repaired >= 0 else {
+        // Chunks streamés : régénération déterministe pristine
+        // + delta disque effacé. Autres chunks : cache pristine.
+        let streamChunks = chunks.filter {
+            StreamWorld.district(of: $0) != nil
+        }
+        let coreChunks = chunks.subtracting(streamChunks)
+        var streamRepaired = 0
+        for chunk in streamChunks {
+            if world.regenerateStreamChunk(chunk) {
+                streamRepaired += 1
+                for bi in world.chunkBrickIndices(chunk) {
+                    pristineHashes[bi] = world.brickHash32(bi)
+                }
+                world.clearModifiedBricks(in: chunk)
+                try? FileManager.default.removeItem(
+                    at: UserStorage.chunkDeltaURL(
+                        kind: "openworld", chunkX: chunk.x,
+                        chunkZ: chunk.z))
+                persistedStreamChunks.insert(chunk)
+            }
+        }
+        let coreResult = coreChunks.isEmpty
+            ? (repaired: 0, failed: 0)
+            : world.repairChunks(
+                fromPristineCache: cache, chunks: coreChunks,
+                pristineHashes: pristineHashes)
+        let result = (repaired: coreResult.repaired
+                          + streamRepaired,
+                      failed: coreResult.failed)
+        guard coreResult.repaired >= 0 else {
             toast("Cache pristine invalide : réparation annulée")
             return
         }

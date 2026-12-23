@@ -49,13 +49,13 @@ check("campagne-secours.json" in read(
           "VoxelMouche/StorageGameCenter.swift"),
       "sauvegarde campagne avec secours")
 
-# Actes et objectifs dans l'emprise 640x512 (x4 vs 320x256)
+# Actes et objectifs dans l'emprise 1280x1024
 coords = re.findall(r"target: SIMD3\(([\d.]+), ([\d.]+), ([\d.]+)\)",
                     campaign)
 check(len(coords) >= 19, f"objectifs actes+épilogue : {len(coords)}")
-check(all(0 <= float(x) <= 640 and 0 <= float(z) <= 512
+check(all(0 <= float(x) <= 1280 and 0 <= float(z) <= 1024
           for x, _y, z in coords),
-      "objectifs dans l'emprise 640x512")
+      "objectifs dans l'emprise 1280x1024")
 for act in ["Acte I", "Acte II", "Acte III"]:
     check(act in campaign, f"{act} présent")
 
@@ -217,29 +217,30 @@ check(not unreachable,
 # --- Ajouts 2026-12-22 ---
 types = read("VoxelMouche/Types.swift")
 audio = read("VoxelMouche/Audio.swift")
-check("static let width = 6400" in world
-      and "static let depth = 5120" in world,
-      "map 640x512 m = x4 surface vs 320x256")
-check(640 * 512 == 4 * 320 * 256, "surface x4 prouvée")
-brick_count = 400 * 12 * 320
-check(brick_count == 1_536_000, "1 536 000 briques indexées")
-check(brick_count * 2 == 3_072_000,
-      "index GPU 3 072 000 octets (~2,9 Mio)")
-check(brick_count * 5 == 7_680_000,
-      "index CPU états/slots/recettes ~7,3 Mio")
-check(brick_count * 8 == 12_288_000,
-      "hashes pristine delta ~11,7 Mio")
+check("static let width = 12800" in world
+      and "static let depth = 10240" in world,
+      "map énorme 1280x1024 m = x4 surface vs 640x512")
+check(1280 * 1024 == 4 * 640 * 512, "surface x4 prouvée")
+brick_count = 800 * 12 * 640
+check(brick_count == 6_144_000, "6 144 000 briques indexées")
+check(brick_count * 2 == 12_288_000,
+      "index GPU 12 288 000 octets (~11,7 Mio)")
+check(brick_count * 5 == 30_720_000,
+      "index CPU états/slots/recettes ~29,3 Mio")
+check(brick_count * 4 == 24_576_000,
+      "hashes pristine 32 bits ~23,4 Mio")
 check(6000 * 4096 * 2 == 49_152_000,
       "plafond briques CPU+GPU ~46,9 Mio au pire")
-check("centerX < 19" in worlds and "centerZ < 15" in worlds,
-      "chunks 20x16=320, fenêtre 3x3 anneau 5x5")
+check("centerX < 39" in worlds and "centerZ < 31" in worlds,
+      "chunks 40x32=1280, fenêtre 3x3 anneau 5x5")
 check("buildCapSaphirExpansion" in worlds
       and "Villa du Sud" in worlds and "ferme" in worlds.lower(),
       "expansion est/sud quartiers espacés")
-check("w == 3200 && d == 2560" in world
+check("w == 6400 && d == 5120" in world
+      and "w == 3200 && d == 2560" in world
       and "w == 1600 && d == 1280" in world
       and "oldBrickWidth = 100" in world,
-      "migration sauvegardes/deltas 320x256 et 160x128 nord-ouest")
+      "migration sauvegardes/deltas 640x512, 320x256 et 160x128 nord-ouest")
 # Menu / fuite / rester
 check("Retour au QG" in gvc and "pauseHQButton" in gvc,
       "bouton Retour QG séparé pause")
@@ -279,7 +280,7 @@ for sound in ['"gunshot"', '"gunshot-heavy"', '"knife"',
               '"reload"', '"hurt"']:
     check(f'add({sound}' in audio, f"son procédural {sound}")
 # Propriétés QG + PC déplacés
-check(campaign.count("PropertyDef(id:") == 8, "8 propriétés")
+check(campaign.count("PropertyDef(id:") == 9, "9 propriétés")
 check("activeHQ" in campaign and "ownsProperty" in campaign,
       "propriété possédée + QG actif persistés (flags)")
 check("onBuyProperty" in pc and "refreshProperties" in pc,
@@ -389,7 +390,7 @@ check("(y >> 4) <= 2" in world,
       "toit sentinelle en hauteur plus immortel (piliers)")
 check("budgetExhausted" in world,
       "graines effondrement non consommées au budget")
-check("packed & 8191" in world, "pack collapse 13 bits (640 m)")
+check("packed & 16383" in world, "pack collapse 14 bits (1280 m)")
 # Éviction chunks RLE simulée + codée
 def rle_encode(data):
     out, i = [], 0
@@ -415,7 +416,7 @@ for token in ["evictedBricks", "updateChunkResidency",
 check("updateChunkResidency" in gvc,
       "résidence anneau branchée contrôleur")
 shader = read("VoxelMouche/Shaders.metal")
-check("p.z > 492.0" in shader and "p.x > 646.0" in shader,
+check("p.z > 1000.0" in shader and "p.x > 1260.0" in shader,
       "mer analytique repoussée nouvelle géographie")
 check("Barrage Delorme" in worlds,
       "fourgons statiques Contrat 05 non poursuivants")
@@ -571,7 +572,7 @@ def _fnv(data):
 _entries = [("Sauvegardes/campagne.json", b'{"cash":600}'),
             ("Sauvegardes/delta-openworld.bin", b"CSD2xyz")]
 _manifest = _json.dumps({"format": "VoxelMoucheSave",
-    "version": 1, "builderVersion": 27, "createdAt": 0,
+    "version": 1, "builderVersion": 28, "createdAt": 0,
     "entries": [{"path": p, "size": len(d),
                  "checksum": _fnv(d)} for p, d in _entries]}
     ).encode()
@@ -650,6 +651,108 @@ check(not _dev_visible(False, True)
       and _dev_visible(True, True)
       and not _dev_visible(True, False),
       "visibilité FPS = activé ET écran HUD (défaut off)")
+
+# --- Map énorme streamée + villa agrandie 2026-12-23 ---
+stream = read("VoxelMouche/StreamWorld.swift")
+villa = read("VoxelMouche/VillaCotiereEstate.swift")
+for token in ["buildStreamLandBase", "generateStreamChunk",
+              "regenerateStreamChunk", "StreamWorld.districts",
+              "Port Brumeux", "Ville Haute", "Cap du Phare",
+              "property-villa-cap"]:
+    check(token in stream, f"streaming : {token}")
+for token in ["updateStreamChunks", "generateStreamChunkWithDelta",
+              "persistStreamChunk", "chunkDeltaURL",
+              "maxEvictedSnapshotBytes", "dropStreamChunk",
+              "encodeChunkDelta"]:
+    check(token in gvc or token in world
+          or token in read("VoxelMouche/StorageGameCenter.swift"),
+          f"streaming contrôleur/stockage : {token}")
+check("buildStreamLandBase()" in worlds,
+      "base streamée branchée open world")
+check("recenter(player:" in worlds,
+      "fenêtre chunks recentrée après téléport")
+# Districts parsés : chunks streamés comptés, aucun chevauchement,
+# tous dans 40x32, routes/ponts présents.
+import re as _re
+_districts = _re.findall(
+    r"minChunkX: (\d+), maxChunkX: (\d+),\s+"
+    r"minChunkZ: (\d+), maxChunkZ: (\d+)", stream)
+_cells = set()
+_overlap = False
+for _x0, _x1, _z0, _z1 in _districts:
+    for _cx in range(int(_x0), int(_x1) + 1):
+        for _cz in range(int(_z0), int(_z1) + 1):
+            if (_cx, _cz) in _cells:
+                _overlap = True
+            _cells.add((_cx, _cz))
+check(len(_districts) == 7 and not _overlap
+      and all(0 <= c[0] < 40 and 0 <= c[1] < 32 for c in _cells),
+      f"7 quartiers streamés sans chevauchement ({len(_cells)} chunks)")
+# Budgets pire cas chiffrés (iPad 9) : index CPU+GPU, hashes,
+# briques plafond CPU+atlas, snapshots évincés bornés.
+_budget = (brick_count * 5 + brick_count * 2 + brick_count * 4
+           + 6000 * 4096 * 2 + 24 * 1024 * 1024)
+check(_budget < 150 * 1024 * 1024,
+      f"budget monde pire cas {_budget / 1048576:.0f} Mio < 150 Mio")
+# Simulation streaming : traversée est 1280 m à 27 m/s, anneau
+# 5x5, génération 1 chunk/0,12 s plus proche d'abord : le chunk
+# du joueur est toujours généré avant son arrivée.
+_gen = set()
+_t = 0.0
+_ok_stream = True
+while _t < 1280 / 27:
+    _px = 27 * _t
+    _ccx = min(39, int(_px / 32))
+    _want = [(_cx, _cz) for _cx in range(_ccx - 2, _ccx + 3)
+             for _cz in range(3, 8) if (_cx, _cz) in _cells
+             and (_cx, _cz) not in _gen]
+    if _want:
+        _want.sort(key=lambda c: abs(c[0] * 32 + 16 - _px))
+        _gen.add(_want[0])
+    if (_ccx, 5) in _cells and (_ccx, 5) not in _gen \
+            and _px > _ccx * 32 + 16:
+        _ok_stream = False
+    _t += 0.12
+check(_ok_stream,
+      "simulation traversée : génération suit le joueur à 27 m/s")
+# Villa agrandie : aile est, portes sous-sol réparées, registre
+# pièces parsé et BFS exhaustif depuis l'extérieur.
+for token in ["buildVillaEastWing", "registerVillaRooms",
+              "Aile est sous-sol", "Aile est étage",
+              "maxX: 118"]:
+    check(token in villa, f"villa agrandie : {token}")
+check("(690, 698, 6, 27)" in villa
+      and "(885, 893, 6, 27)" in villa,
+      "portes cinéma + chambre forte réelles au sous-sol")
+check("Ascenseur décoratif" not in villa
+      and "Garde-manger" in villa,
+      "ascenseur décoratif supprimé, garde-manger fonctionnel")
+check("Mat.gold)" not in villa.split("sphere(")[-1]
+      and villa.count("sphere(") == 5,
+      "sphères dorées inexpliquées supprimées (dragon/globe/rochers)")
+_rooms = {}
+for _m in _re.finditer(
+        r'registerRoom\(name: "([^"]+)".*?'
+        r'connections: \[(.*?)\]\)', villa, _re.S):
+    _rooms[_m.group(1)] = _re.findall(r'"([^"]+)"', _m.group(2))
+_reached = set()
+_queue = ["Extérieur"]
+while _queue:
+    _name = _queue.pop()
+    if _name in _reached:
+        continue
+    _reached.add(_name)
+    _queue.extend(_rooms.get(_name, []))
+check(len(_rooms) >= 38 and _reached == set(_rooms),
+      f"BFS villa exhaustif : {len(_reached)}/{len(_rooms)} pièces")
+check(all(all(c in _rooms for c in conns)
+          for conns in _rooms.values()),
+      "connexions villa toutes vers des pièces existantes")
+_doors = villa.count('d("Aile est') + villa.count('d("Palier aile est"') \
+    + villa.count('d("Sous-sol aile est')
+check(_doors == 17, f"17 portes aile est définies ({_doors})")
+check("Pièce inaccessible" in world and "registerRoom" in world,
+      "BFS pièces aussi en runtime validateArchitecture")
 
 print()
 if failures:

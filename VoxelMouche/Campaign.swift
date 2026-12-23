@@ -619,7 +619,10 @@ enum CampaignCatalog {
                     price: 5000),
         PropertyDef(id: "villa-sud", title: "Villa du Sud",
                     detail: "Villa neuve face à la plage du sud, ponton privé.",
-                    price: 18000)
+                    price: 18000),
+        PropertyDef(id: "villa-cap", title: "Villa du Cap du Phare",
+                    detail: "Au pied du phare, bout de la map énorme : QG et PC face à la mer de l'est.",
+                    price: 24000)
     ]
 
     static let epilogueObjectives: [CampaignObjective] = [

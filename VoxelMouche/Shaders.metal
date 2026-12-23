@@ -1659,7 +1659,13 @@ float3 decorColor(float3 roMeters, float3 rd, constant Uniforms &u,
         float t = (3.15 - roMeters.y) / rd.y;
         if (t > 0.0) {
             float3 p = roMeters + rd * t;
-            if (p.z > 492.0 || p.x < -6.0 || p.x > 646.0 || p.z < -6.0) {
+            // Mer analytique : côtes sud/est de la map
+            // 1280x1024 et chenaux historiques du cœur 640x512.
+            bool sea = p.z > 1000.0 || p.x > 1260.0
+                || p.x < -6.0 || p.z < -6.0
+                || (p.z > 450.0 && p.z < 512.0 && p.x < 640.0)
+                || (p.x > 615.0 && p.x < 640.0 && p.z < 450.0);
+            if (sea) {
                 distMeters = t;
                 float wave = sin(p.x * 0.55 + time * 0.9)
                            + sin(p.z * 0.42 - time * 0.7);

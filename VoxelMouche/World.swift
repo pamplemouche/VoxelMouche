@@ -2,24 +2,27 @@ import Foundation
 import simd
 
 /// Monde voxel creux de VoxelMouche : emprise logique
-/// 6400 x 192 x 5120 voxels de 0,1 m (640 x 19,2 x 512 m, x4
-/// surface vs 320x256, x16 vs 160x128), mais
-/// aucun buffer dense proportionnel à ce volume. Le sol du domaine
+/// 12800 x 192 x 10240 voxels de 0,1 m (1280 x 19,2 x 1024 m,
+/// x4 surface vs 640x512, x64 vs 160x128), mais aucun buffer
+/// dense de voxels proportionnel à ce volume. Le sol du domaine
 /// est à y=32 (3,2 m), le sous-sol occupe les briques inférieures.
 ///
-/// Stockage : index de briques 16^3 (400 x 12 x 320 = 1 536 000
-/// entrées, ~7,7 Mo d'index CPU + 3,1 Mo GPU, sentinelles
-/// gratuites). Hors anneau 5x5, les briques allouées sont évincées
-/// en snapshots RLE et leur slot atlas est libéré.
+/// Stockage : index de briques 16^3 (800 x 12 x 640 = 6 144 000
+/// entrées, 30,7 Mo d'index CPU + 12,3 Mo GPU, sentinelles
+/// gratuites). Les quartiers lointains sont générés chunk par
+/// chunk à l'entrée dans l'anneau 5x5 ; hors anneau, les briques
+/// allouées sont évincées en snapshots RLE bornés et leur slot
+/// atlas est libéré, les chunks modifiés partent en delta disque
+/// par chunk.
 /// Chaque entrée est vide, sentinelle (recette uniforme ou sol en
 /// strates, zéro voxel stocké) ou allouée dans un atlas de briques.
 /// Plafond dur : 6 000 briques allouées, soit 24,6 Mo CPU au plafond
 /// et autant côté atlas GPU. Le vide, le ciel, la mer analytique et
 /// le sous-sol uniforme ne coûtent que leur entrée d'index.
 final class World {
-    static let width = 6400   // x, voxels de 0,1 m => 640 m
+    static let width = 12800  // x, voxels de 0,1 m => 1280 m
     static let height = 192   // y => 19,2 m, sous-sol inclus
-    static let depth = 5120   // z => 512 m
+    static let depth = 10240  // z => 1024 m
     static let voxelSize: Float = 0.1
     /// Première couche de surface du domaine (pieds à 3,3 m).
     static let groundY = 32
@@ -34,9 +37,9 @@ final class World {
     static let previousDepth = 544
 
     static let brickSize = 16
-    static let brickWidth = width / brickSize        // 400
+    static let brickWidth = width / brickSize        // 800
     static let brickHeight = height / brickSize      // 12
-    static let brickDepth = depth / brickSize        // 320
+    static let brickDepth = depth / brickSize        // 640
     static let brickCount = brickWidth * brickHeight * brickDepth
     static let brickVoxelCount = brickSize * brickSize * brickSize
     static let maxAllocatedBricks = 6000
@@ -156,6 +159,7 @@ final class World {
     private(set) var protectedRects: [ProtectedRect] = []
     private(set) var buildingSpecs: [BuildingArchitectureSpec] = []
     private(set) var stairSpecs: [StairArchitectureSpec] = []
+    private(set) var roomSpecs: [RoomArchitectureSpec] = []
     private(set) var architectureViolations: [String] = []
     private(set) var architecturePhase: ArchitecturePhase = .site
 
@@ -237,6 +241,15 @@ final class World {
             }
         }
     }
+    func registerRoom(name: String, level: String,
+                      center: SIMD3<Float>,
+                      connections: [String]) {
+        if !roomSpecs.contains(where: { $0.name == name }) {
+            roomSpecs.append(RoomArchitectureSpec(
+                name: name, level: level, center: center,
+                connections: connections))
+        }
+    }
     /// Validation géométrique légère mais réelle : portes et
     /// paliers d'escalier doivent avoir de l'air à hauteur corps,
     /// aucun bâtiment entrable sans porte déclarée.
@@ -255,6 +268,37 @@ final class World {
         for spec in stairSpecs {
             if blocked(spec.start) || blocked(spec.end) {
                 issues.append("\(spec.name): palier bouché")
+            }
+        }
+        // BFS pièces : depuis l'extérieur, chaque pièce déclarée
+        // doit être atteinte par des connexions existantes, et
+        // son centre doit être libre à hauteur de corps.
+        if !roomSpecs.isEmpty {
+            let byName = Dictionary(
+                uniqueKeysWithValues: roomSpecs.map { ($0.name, $0) })
+            var reached: Set<String> = []
+            var queue = ["Extérieur"]
+            while let name = queue.popLast() {
+                guard reached.insert(name).inserted,
+                      let room = byName[name] else { continue }
+                for next in room.connections {
+                    if byName[next] == nil {
+                        issues.append(
+                            "\(name): connexion inconnue \(next)")
+                    } else if !reached.contains(next) {
+                        queue.append(next)
+                    }
+                }
+            }
+            for room in roomSpecs {
+                if !reached.contains(room.name) {
+                    issues.append(
+                        "Pièce inaccessible: \(room.name)")
+                }
+                if room.name != "Extérieur" && blocked(room.center) {
+                    issues.append(
+                        "Centre de pièce bouché: \(room.name)")
+                }
             }
         }
         architectureViolations = Array(Set(issues)).sorted()
@@ -289,6 +333,18 @@ final class World {
     private(set) var modifiedBrickIndices: Set<Int> = []
     private(set) var lastAppliedDeltaBrickIndices: Set<Int> = []
     private var pristineTrackingEnabled = false
+    /// Streaming map énorme : chunks lointains déjà générés
+    /// (briques présentes ou évincées) et chunks dont les
+    /// entités (butin, véhicules, caméras) existent déjà.
+    /// Un chunk déchargé sous pression mémoire repasse non
+    /// généré et sera régénéré déterministiquement, entités
+    /// jamais dupliquées.
+    var generatedStreamChunks: Set<ChunkCoord> = []
+    var streamEntityChunks: Set<ChunkCoord> = []
+    /// Plafond snapshots évincés en RAM : au-delà, les chunks
+    /// streamés régénérables sont déchargés (delta disque si
+    /// modifiés), jamais de croissance sans borne en traversée.
+    static let maxEvictedSnapshotBytes = 24 * 1024 * 1024
     private(set) var dirtyRecipes = true
     /// Compatibilité de lecture : union des zones sales, nil si propre.
     var dirtyBox: (min: (Int, Int, Int), max: (Int, Int, Int))? {
@@ -372,14 +428,149 @@ final class World {
     /// redevenus pristine (éviction, compaction) sont élagués,
     /// seuls les vrais dégâts comptent pour le prix.
     func verifiedModifiedChunks(
-        pristineHashes: [UInt64]) -> [ChunkCoord: Int] {
+        pristineHashes: [UInt32]) -> [ChunkCoord: Int] {
         guard pristineHashes.count == World.brickCount else {
             return modifiedChunks()
         }
         modifiedBrickIndices = modifiedBrickIndices.filter {
-            brickHash($0) != pristineHashes[$0]
+            UInt32(truncatingIfNeeded: brickHash($0)) != pristineHashes[$0]
         }
         return modifiedChunks()
+    }
+    /// Toutes les briques d'un macro-chunk 32 m, hauteur entière.
+    func chunkBrickIndices(_ chunk: ChunkCoord) -> [Int] {
+        var out: [Int] = []
+        out.reserveCapacity(World.chunkBrickSpan
+            * World.chunkBrickSpan * World.brickHeight)
+        for by in 0..<World.brickHeight {
+            for bz in (chunk.z * World.chunkBrickSpan)..<min(
+                World.brickDepth,
+                (chunk.z + 1) * World.chunkBrickSpan) {
+                for bx in (chunk.x * World.chunkBrickSpan)..<min(
+                    World.brickWidth,
+                    (chunk.x + 1) * World.chunkBrickSpan) {
+                    out.append(brickIndex(bx: bx, by: by, bz: bz))
+                }
+            }
+        }
+        return out
+    }
+    /// Génération pristine d'un chunk streamé : les écritures
+    /// du builder ne sont pas des dégâts joueur.
+    func withPristineTrackingSuspended(_ work: () -> Void) {
+        let was = pristineTrackingEnabled
+        pristineTrackingEnabled = false
+        work()
+        pristineTrackingEnabled = was
+    }
+    func clearModifiedBricks(in chunk: ChunkCoord) {
+        for bi in chunkBrickIndices(chunk) {
+            modifiedBrickIndices.remove(bi)
+        }
+    }
+    func markModifiedBricks(in chunk: ChunkCoord) {
+        for bi in chunkBrickIndices(chunk)
+        where brickStates[bi] != BrickState.empty.rawValue {
+            modifiedBrickIndices.insert(bi)
+        }
+    }
+    /// Décharge un chunk streamé régénérable : snapshots
+    /// évincés et briques allouées libérés, sol sentinelle
+    /// conservé (routes/côte posées au chargement). Le delta
+    /// disque du chunk, s'il existe, sera réappliqué à la
+    /// régénération. Retourne les octets libérés.
+    @discardableResult
+    func dropStreamChunk(_ chunk: ChunkCoord) -> Int {
+        var freed = 0
+        for bi in chunkBrickIndices(chunk) {
+            if let snap = evictedBricks[bi] {
+                freed += snap.count
+                evictedBricks.removeValue(forKey: bi)
+                brickStates[bi] = BrickState.empty.rawValue
+                brickRecipeIDs[bi] = 0
+                markBrickDirty(bi)
+            } else if brickStates[bi]
+                        == BrickState.allocated.rawValue {
+                // Brique de bâtiment au-dessus du sol seulement :
+                // la couche sol (by=2) reste en place.
+                let c = brickCoords(bi)
+                if c.1 > 2 {
+                    freeAllocatedBrick(bi)
+                    brickStates[bi] = BrickState.empty.rawValue
+                    brickRecipeIDs[bi] = 0
+                    freed += World.brickVoxelCount
+                    markBrickDirty(bi)
+                }
+            }
+        }
+        generatedStreamChunks.remove(chunk)
+        cachedBrick = -1
+        return freed
+    }
+    /// Delta CSD2 limité à un chunk : persistance par chunk
+    /// dans le stockage utilisateur, réappliqué après
+    /// régénération pristine du chunk.
+    func encodeChunkDelta(chunk: ChunkCoord,
+                          pristineHashes: [UInt32]) -> Data? {
+        guard pristineHashes.count == World.brickCount else {
+            return nil
+        }
+        var changed: [Int] = []
+        for bi in chunkBrickIndices(chunk)
+        where brickHash32(bi) != pristineHashes[bi] {
+            changed.append(bi)
+        }
+        guard !changed.isEmpty else { return nil }
+        var bytes: [UInt8] = [0x43, 0x53, 0x44, 0x32]
+        appendUInt16LE(&bytes, UInt16(World.width))
+        appendUInt16LE(&bytes, UInt16(World.height))
+        appendUInt16LE(&bytes, UInt16(World.depth))
+        appendUInt32LE(&bytes, UInt32(changed.count))
+        for bi in changed {
+            appendUInt32LE(&bytes, UInt32(bi))
+            if brickStates[bi] == BrickState.empty.rawValue {
+                bytes.append(0)
+            } else if brickStates[bi]
+                        == BrickState.sentinel.rawValue {
+                bytes.append(1)
+                let rid = Int(brickRecipeIDs[bi]) - 1
+                let r = rid >= 0 && rid < recipes.count
+                    ? recipes[rid] : BrickRecipe.uniform(Mat.air)
+                bytes.append(contentsOf: [r.kind, r.fillMat,
+                    r.surfaceMat, r.overlayMat,
+                    UInt8(bitPattern: r.topLocal),
+                    r.rectX0, r.rectX1, r.rectZ0, r.rectZ1])
+                if r.kind == 2 {
+                    for ly in 0..<16 {
+                        bytes.append(ly < r.layerMats.count
+                                     ? r.layerMats[ly] : Mat.air)
+                    }
+                }
+            } else {
+                bytes.append(2)
+                let data = allocatedBrickData(bi)
+                    ?? [UInt8](repeating: Mat.air,
+                               count: World.brickVoxelCount)
+                var i = 0
+                while i < data.count {
+                    let value = data[i] == Mat.fire
+                        ? Mat.air : data[i]
+                    var run = 1
+                    while i + run < data.count
+                        && (data[i + run] == Mat.fire
+                            ? Mat.air : data[i + run]) == value {
+                        run += 1
+                    }
+                    bytes.append(value)
+                    appendUInt16LE(&bytes, UInt16(run))
+                    i += run
+                }
+            }
+        }
+        // Aucun butin/véhicule dans le delta chunk : le delta
+        // global reste la source pour les entités.
+        appendUInt16LE(&bytes, 0)
+        return Data(bytes)
     }
     func chunksIntersecting(rect: MapRect) -> Set<ChunkCoord> {
         var out: Set<ChunkCoord> = []
@@ -943,8 +1134,11 @@ final class World {
         protectedRects = []
         buildingSpecs = []
         stairSpecs = []
+        roomSpecs = []
         architectureViolations = []
         architecturePhase = .site
+        generatedStreamChunks = []
+        streamEntityChunks = []
     }
 
     /// Déchargement complet avant chargement d'une autre map
@@ -1952,9 +2146,9 @@ final class World {
         var removedMat: [UInt8] = []
         var removedComponents: [[(Int, Int, Int, UInt8)]] = []
         var budget = World.collapseVisitBudget
-        // Coordonnées packées : x/z 13 bits (6400/5120), y au-dessus.
+        // Coordonnées packées : x/z 14 bits (12800/10240), y au-dessus.
         func pack(_ x: Int, _ y: Int, _ z: Int) -> Int {
-            (y << 26) | (z << 13) | x
+            (y << 28) | (z << 14) | x
         }
         for seed in seeds {
             if budget <= 0 { break }
@@ -1973,9 +2167,9 @@ final class World {
                     budgetExhausted = true
                     break
                 }
-                let x = packed & 8191
-                let z = (packed >> 13) & 8191
-                let y = packed >> 26
+                let x = packed & 16383
+                let z = (packed >> 14) & 16383
+                let y = packed >> 28
                 // Soutien : surface du domaine, dalle de sous-sol,
                 // ou voxel sentinelle (sol/terre uniforme).
                 // Ancre : sol/dalle seulement. Une recette
@@ -2010,9 +2204,9 @@ final class World {
             var removedComponent: [(Int, Int, Int, UInt8)] = []
             removedComponent.reserveCapacity(component.count)
             for packed in component {
-                let x = packed & 8191
-                let z = (packed >> 13) & 8191
-                let y = packed >> 26
+                let x = packed & 16383
+                let z = (packed >> 14) & 16383
+                let y = packed >> 28
                 let m = voxel(x, y, z)
                 if writeVoxel(x, y, z, Mat.air) {
                     removedIdx.append(index(x, y, z))
@@ -2397,18 +2591,22 @@ final class World {
         return h
     }
 
-    func brickHashes() -> [UInt64] {
-        // Seules les briques non vides portent de l'information :
-        // les vides partagent le même hash, calculé une fois.
-        // Évite 1,5 M de mix() au chargement open world.
-        let emptyHash = brickHashOfEmpty()
-        var hashes = [UInt64](repeating: emptyHash,
+    /// Hashes pristine tronqués 32 bits : 24,6 Mo pour
+    /// 6 144 000 briques au lieu de 49,2 Mo en 64 bits. Seules
+    /// les briques non vides portent de l'information : les
+    /// vides partagent le même hash, calculé une fois.
+    func brickHashes() -> [UInt32] {
+        let emptyHash = UInt32(truncatingIfNeeded: brickHashOfEmpty())
+        var hashes = [UInt32](repeating: emptyHash,
                               count: World.brickCount)
         for bi in 0..<World.brickCount
         where brickStates[bi] != BrickState.empty.rawValue {
-            hashes[bi] = brickHash(bi)
+            hashes[bi] = UInt32(truncatingIfNeeded: brickHash(bi))
         }
         return hashes
+    }
+    func brickHash32(_ bi: Int) -> UInt32 {
+        UInt32(truncatingIfNeeded: brickHash(bi))
     }
     private func brickHashOfEmpty() -> UInt64 {
         var h: UInt64 = 1469598103934665603
@@ -2506,7 +2704,7 @@ final class World {
     @discardableResult
     func repairChunks(fromPristineCache data: Data,
                       chunks: Set<ChunkCoord>,
-                      pristineHashes: [UInt64] = [])
+                      pristineHashes: [UInt32] = [])
         -> (repaired: Int, failed: Int) {
         let bytes = [UInt8](data)
         guard bytes.count >= 15,
@@ -2592,7 +2790,7 @@ final class World {
                             modifiedBrickIndices.contains(bi)
                         // Brique déjà pristine : ni copie ni upload.
                         if pristineHashes.count == World.brickCount,
-                           brickHash(bi) == pristineHashes[bi] {
+                           brickHash32(bi) == pristineHashes[bi] {
                             modifiedBrickIndices.remove(bi)
                             continue
                         }
@@ -2722,7 +2920,7 @@ final class World {
     /// pour tourner en arrière-plan sur un snapshot de hashes :
     /// aucun accès concurrent au monde mutable pendant l'écriture
     /// disque (voir le pipeline chargement du contrôleur).
-    func encodeDelta(pristineHashes: [UInt64]) -> Data {
+    func encodeDelta(pristineHashes: [UInt32]) -> Data {
         finalizeDoorAnimations()
         var bytes: [UInt8] = [0x43, 0x53, 0x44, 0x32] // CSD2 + dimensions
         appendUInt16LE(&bytes, UInt16(World.width))
@@ -2734,7 +2932,7 @@ final class World {
                 // Candidats suivis depuis le pristine : hash
                 // seulement ceux-là, jamais les 1,5 M de briques.
                 for bi in modifiedBrickIndices.sorted()
-                where brickHash(bi) != pristineHashes[bi] {
+                where brickHash32(bi) != pristineHashes[bi] {
                     changed.append(bi)
                 }
             } else {
@@ -3020,6 +3218,7 @@ final class World {
         if bytes[3] == 0x32 { // VMW2
             guard h == World.height, bytes.count >= 12,
                   (w == World.width && d == World.depth)
+                    || (w == 6400 && d == 5120)
                     || (w == 3200 && d == 2560)
                     || (w == 1600 && d == 1280) else { return false }
             let oldBrickWidth = w / World.brickSize
