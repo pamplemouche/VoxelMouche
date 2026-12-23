@@ -251,6 +251,8 @@ final class CampaignStore {
                 s.inventory["rocket", default: 0] += 3
             case "bullet-pack":
                 s.inventory["bullet", default: 0] += 48
+            case "soin", "snack":
+                s.inventory[item.id, default: 0] += 1
             default:
                 if !s.upgrades.contains(item.id) {
                     s.upgrades.append(item.id)
@@ -520,6 +522,12 @@ enum CampaignCatalog {
         ShopItem(id: "repair-vehicle", title: "Réparer le véhicule du QG",
                  detail: "Carrosserie, roues et moteur remis à neuf par Milo.",
                  price: 350),
+        ShopItem(id: "soin", title: "Kit de soin",
+                 detail: "Pansements et antiseptique : +50 santé, tout de suite.",
+                 price: 120),
+        ShopItem(id: "snack", title: "Snack du café",
+                 detail: "Sandwich et café serré : +25 santé, tout de suite.",
+                 price: 45),
         ShopItem(id: "repair-world", title: "Équipe réparation Milo",
                  detail: "Reboucher cratères et murs du QG / de la ville.",
                  price: 800)
@@ -622,7 +630,11 @@ enum CampaignCatalog {
                     price: 18000),
         PropertyDef(id: "villa-cap", title: "Villa du Cap du Phare",
                     detail: "Au pied du phare, bout de la map énorme : QG et PC face à la mer de l'est.",
-                    price: 24000)
+                    price: 24000),
+        PropertyDef(id: "villa-cap-lointain",
+                    title: "Villa du Cap Lointain",
+                    detail: "Second phare, sud-est extrême de Cap-Saphir : QG et PC au bout du monde.",
+                    price: 32000)
     ]
 
     static let epilogueObjectives: [CampaignObjective] = [

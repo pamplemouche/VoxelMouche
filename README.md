@@ -40,21 +40,31 @@ Varenne tient les docks.
   Brouillage de piste (relais et cargaison truquée), Hangar
   encerclé (évasion du QG). Transition par la corniche au lever
   du soleil, skyline HLOD de Cap-Saphir dans la brume.
-- **Partie 2 — Open world énorme 1280 × 1024 m** (×4 surface vs
-  640×512, ×64 vs 160×128) : cœur historique 640×512 au
+- **Partie 2 — Open world énorme 1920 × 1536 m** (×2,25 surface
+  vs 1280×1024, ×9 vs 640×512) : cœur historique 640×512 au
   nord-ouest généré au chargement (spawn instantané), puis
-  quartiers **streamés chunk par chunk** à l'approche — Port
+  **16 quartiers streamés chunk par chunk** à l'approche — Port
   Brumeux, Ville Haute, Forêt de l'Observatoire, Lac Verger,
-  Plaine Sud, Station Sud, Cap du Phare — reliés par routes et
-  ponts sur les chenaux, silhouettes HLOD avant génération.
-  Macro-chunks 32×32 m (40×32), fenêtre active 3×3 destructible
+  Plaine Sud, Station Sud, Cap du Phare, Ville Neuve, Quartier
+  des Cimes, Forêt Haute, Lac Miroir, Bourg de l'Ouest, Plaine
+  Profonde, Station du Large, Cap Lointain, Port du Nord-Est —
+  reliés par routes, ponts sur les chenaux et une diagonale en
+  escalier. Lots urbains **irréguliers** (largeurs, profondeurs,
+  hauteurs et retraits variables, rues décalées, diagonales,
+  places et parcs), silhouettes HLOD par lot avant génération.
+  **Mini-map Plan de casse** dans le coin (nord fixe, joueur et
+  orientation, objectif, QG, commerces, propriétés, police ;
+  échelle intérieur/extérieur/véhicule, toggle dev Carte).
+  Macro-chunks 32×32 m (60×48), fenêtre active 3×3 destructible
   et simulée, anneau 5×5 résident, génération budgétée
   (1 chunk / 0,12 s, plus proche d'abord), briques hors anneau
-  évincées en snapshots RLE bornés à 24 Mio, déchargement des
+  évincées en snapshots RLE bornés à 12 Mio, déchargement des
   chunks régénérables sous pression mémoire, delta CSD2 global
   + **delta persistant par chunk** dans le stockage utilisateur
-  (anciens deltas/sauvegardes 640×512, 320×256 et 160×128
-  migrés nord-ouest, mêmes coordonnées). Actes I « Permis de casser », II « Terrain
+  (anciens deltas/sauvegardes 1280×1024, 640×512, 320×256 et
+  160×128 migrés nord-ouest, mêmes coordonnées). Index de
+  briques en **code combiné UInt16** et hashes pristine 16 bits
+  pour tenir le budget iPad 9. Actes I « Permis de casser », II « Terrain
   glissant », III « Tout raser, tout rebâtir », puis épilogue
   sandbox : courses chronométrées, contrats express « Zéro
   trace », 22 secrets.
@@ -80,8 +90,12 @@ Varenne tient les docks.
   couverture, panique, boiterie, saignement continu avec traces
   voxel au sol, mort en explosion de morceaux voxel.
 - **Boutiques** : concessionnaire physique (5 véhicules, clés en
-  main sur le parvis) et armurier physique (armes, cartouches,
-  explosifs) en achat immédiat ; les achats en ligne du PC ont un
+  main sur le parvis), armurier physique (armes, cartouches,
+  explosifs) et **commerces de quartier streamés** (épicerie,
+  quincaillerie, pharmacie, café, garage — un par chunk urbain,
+  vitrine, auvent, enseigne, achat immédiat, kits de soin et
+  snacks qui soignent) ; passants dynamiques près des commerces
+  et des routes. les achats en ligne du PC ont un
   délai de livraison (90 s consommables, 240 s armes et
   améliorations) puis un colis à récupérer près du PC du QG.
   Couteau, pistolet 9 mm, revolver lourd et pistolet mitrailleur
@@ -111,8 +125,8 @@ Varenne tient les docks.
   butins bonus cachés (pièces secrètes, annexes).
 - **Mode sandbox** : tout est débloqué dès le départ, avec plusieurs
   emplacements de sauvegarde pour reprendre sa destruction plus tard.
-- **Destruction voxel fine** : domaine creux de 1280 × 1024 m
-  (12800 × 192 × 10240 voxels de 0,1 m, sous-sol inclus) ; presque
+- **Destruction voxel fine** : domaine creux de 1920 × 1536 m
+  (19200 × 192 × 15360 voxels de 0,1 m, sous-sol inclus) ; presque
   tout peut être cassé, creusé
   ou soufflé, du mobilier au bateau. Les 3 bonbonnes de propane du
   débarras explosent au feu ou aux dégâts, en chaîne possible.
@@ -136,6 +150,11 @@ Varenne tient les docks.
   déclarés avec paliers et orientation validés, circulation
   vérifiée, puis seulement meubles, props, butins et véhicules ;
   porte rejetée ou palier bouché = violation nommée (menu dev).
+  Escaliers validés par échantillonnage réel de chaque volée
+  (support monotone, contremarche ≤ 0,55 m, hauteur libre
+  capsule 1,8 m y compris au droit des cloisons traversées) ;
+  battants de porte ouverts seulement sur sol supporté et hors
+  emprise d'escalier, encadrement et seuil vérifiés.
   Rendu initial : capacité d'atlas fondée sur le slot maximal
   résident (slots creux après compaction/éviction), upload de
   la zone proche terminé avant le spawn, dirty conservé en cas

@@ -2,13 +2,14 @@ import Foundation
 import simd
 
 /// Monde voxel creux de VoxelMouche : emprise logique
-/// 12800 x 192 x 10240 voxels de 0,1 m (1280 x 19,2 x 1024 m,
-/// x4 surface vs 640x512, x64 vs 160x128), mais aucun buffer
+/// 19200 x 192 x 15360 voxels de 0,1 m (1920 x 19,2 x 1536 m,
+/// x2,25 surface vs 1280x1024, x9 vs 640x512), mais aucun buffer
 /// dense de voxels proportionnel à ce volume. Le sol du domaine
 /// est à y=32 (3,2 m), le sous-sol occupe les briques inférieures.
 ///
-/// Stockage : index de briques 16^3 (800 x 12 x 640 = 6 144 000
-/// entrées, 30,7 Mo d'index CPU + 12,3 Mo GPU, sentinelles
+/// Stockage : index de briques 16^3 (1200 x 12 x 960 =
+/// 13 824 000 entrées, un seul code UInt16 par brique :
+/// 27,6 Mo CPU + 27,6 Mo GPU, sentinelles
 /// gratuites). Les quartiers lointains sont générés chunk par
 /// chunk à l'entrée dans l'anneau 5x5 ; hors anneau, les briques
 /// allouées sont évincées en snapshots RLE bornés et leur slot
@@ -20,9 +21,9 @@ import simd
 /// et autant côté atlas GPU. Le vide, le ciel, la mer analytique et
 /// le sous-sol uniforme ne coûtent que leur entrée d'index.
 final class World {
-    static let width = 12800  // x, voxels de 0,1 m => 1280 m
+    static let width = 19200  // x, voxels de 0,1 m => 1920 m
     static let height = 192   // y => 19,2 m, sous-sol inclus
-    static let depth = 10240  // z => 1024 m
+    static let depth = 15360  // z => 1536 m
     static let voxelSize: Float = 0.1
     /// Première couche de surface du domaine (pieds à 3,3 m).
     static let groundY = 32
@@ -37,9 +38,9 @@ final class World {
     static let previousDepth = 544
 
     static let brickSize = 16
-    static let brickWidth = width / brickSize        // 800
+    static let brickWidth = width / brickSize        // 1200
     static let brickHeight = height / brickSize      // 12
-    static let brickDepth = depth / brickSize        // 640
+    static let brickDepth = depth / brickSize        // 960
     static let brickCount = brickWidth * brickHeight * brickDepth
     static let brickVoxelCount = brickSize * brickSize * brickSize
     static let maxAllocatedBricks = 6000
@@ -98,14 +99,49 @@ final class World {
         }
     }
 
-    private(set) var brickStates = [UInt8](
-        repeating: BrickState.empty.rawValue, count: World.brickCount)
-    /// Slot atlas + 1 pour les briques allouées, 0 sinon.
-    private(set) var brickSlots = [UInt16](
+    /// Code combiné par brique (2 octets, pas 5) : 0 vide,
+    /// 1...6000 allouée (slot atlas + 1), 6001 évincée,
+    /// 8192+index recette pour une sentinelle. C'est ce qui
+    /// rend 1920x1536 m tenable sur iPad 9 : l'ancien trio
+    /// état/slot/recette aurait coûté 69 Mo d'index CPU.
+    private(set) var brickCodes = [UInt16](
         repeating: 0, count: World.brickCount)
-    /// Recette + 1 pour les sentinelles, 0 sinon.
-    private(set) var brickRecipeIDs = [UInt16](
-        repeating: 0, count: World.brickCount)
+    static let evictedBrickCode: UInt16 = 6001
+    static let sentinelBrickCodeBase: UInt16 = 8192
+
+    static func brickState(code: UInt16) -> BrickState {
+        if code == 0 { return .empty }
+        if code <= UInt16(World.maxAllocatedBricks) {
+            return .allocated
+        }
+        if code == World.evictedBrickCode { return .evicted }
+        return .sentinel
+    }
+    static func brickSlotCode(code: UInt16) -> UInt16 {
+        brickState(code: code) == .allocated ? code : 0
+    }
+    static func brickRecipeCode(code: UInt16) -> UInt16 {
+        brickState(code: code) == .sentinel
+            ? code - World.sentinelBrickCodeBase + 1 : 0
+    }
+    func brickState(_ bi: Int) -> BrickState {
+        let code = brickCodes[bi]
+        if code == 0 { return .empty }
+        if code <= UInt16(World.maxAllocatedBricks) {
+            return .allocated
+        }
+        if code == World.evictedBrickCode { return .evicted }
+        return .sentinel
+    }
+    /// Slot atlas + 1 si allouée, 0 sinon.
+    func brickSlotCode(_ bi: Int) -> UInt16 {
+        brickState(bi) == .allocated ? brickCodes[bi] : 0
+    }
+    /// Recette + 1 si sentinelle, 0 sinon.
+    func brickRecipeCode(_ bi: Int) -> UInt16 {
+        brickState(bi) == .sentinel
+            ? brickCodes[bi] - World.sentinelBrickCodeBase + 1 : 0
+    }
     private(set) var recipes: [BrickRecipe] = []
     private var recipeLookup: [BrickRecipe: Int] = [:]
     private var allocatedData: [[UInt8]?] = Array(
@@ -269,6 +305,71 @@ final class World {
             if blocked(spec.start) || blocked(spec.end) {
                 issues.append("\(spec.name): palier bouché")
             }
+            // Échantillonnage réel de la volée tous les ~0,2 m :
+            // support monotone sous les pieds et hauteur libre
+            // capsule 1,8 m, y compris au droit d'une cloison
+            // traversée. C'est ce contrôle qui manquait quand
+            // quatre volées villa étaient coupées par z=52 m.
+            let dx = spec.end.x - spec.start.x
+            let dz = spec.end.z - spec.start.z
+            let run = max(0.1, (dx * dx + dz * dz).squareRoot())
+            let steps = max(4, Int(run / 0.2))
+            var lastFeet: Float? = nil
+            var badSupport = false
+            var badHeadroom = false
+            var badStep = false
+            for i in 1..<steps {
+                let t = Float(i) / Float(steps)
+                let px = spec.start.x + dx * t
+                let pz = spec.start.z + dz * t
+                let expected = spec.start.y
+                    + (spec.end.y - spec.start.y) * t
+                // Plus haut support dans la fenêtre attendue.
+                var support: Float? = nil
+                var y = expected + 0.35
+                while y > expected - 0.65 {
+                    if isSolidAt(SIMD3(px, y, pz)) {
+                        support = (floor(y * 10) + 1) / 10
+                        break
+                    }
+                    y -= 0.05
+                }
+                guard let feet = support else {
+                    badSupport = true
+                    continue
+                }
+                if let last = lastFeet,
+                   abs(feet - last) > 0.55 {
+                    badStep = true
+                }
+                lastFeet = feet
+                // Hauteur libre au centre et à ±1/4 de largeur.
+                let perpX = -dz / run
+                let perpZ = dx / run
+                for side in [Float(0), spec.widthMeters / 4,
+                             -spec.widthMeters / 4] {
+                    let cx = px + perpX * side
+                    let cz = pz + perpZ * side
+                    var hy = feet + 0.15
+                    while hy < feet + 1.75 {
+                        if isSolidAt(SIMD3(cx, hy, cz)) {
+                            badHeadroom = true
+                            break
+                        }
+                        hy += 0.15
+                    }
+                }
+            }
+            if badSupport {
+                issues.append("\(spec.name): volée sans support")
+            }
+            if badStep {
+                issues.append("\(spec.name): contremarche > 0,55 m")
+            }
+            if badHeadroom {
+                issues.append(
+                    "\(spec.name): hauteur libre < 1,8 m sur la volée")
+            }
         }
         // BFS pièces : depuis l'extérieur, chaque pièce déclarée
         // doit être atteinte par des connexions existantes, et
@@ -341,10 +442,14 @@ final class World {
     /// jamais dupliquées.
     var generatedStreamChunks: Set<ChunkCoord> = []
     var streamEntityChunks: Set<ChunkCoord> = []
+    /// Noms de butins pris lus dans le delta avant génération
+    /// des chunks streamés : un butin lointain pris lors d'une
+    /// session précédente ne réapparaît pas à la régénération.
+    var takenLootNames: Set<String> = []
     /// Plafond snapshots évincés en RAM : au-delà, les chunks
     /// streamés régénérables sont déchargés (delta disque si
     /// modifiés), jamais de croissance sans borne en traversée.
-    static let maxEvictedSnapshotBytes = 24 * 1024 * 1024
+    static let maxEvictedSnapshotBytes = 12 * 1024 * 1024
     private(set) var dirtyRecipes = true
     /// Compatibilité de lecture : union des zones sales, nil si propre.
     var dirtyBox: (min: (Int, Int, Int), max: (Int, Int, Int))? {
@@ -368,7 +473,7 @@ final class World {
         // nombre de briques résidentes. Scan borné aux allouées.
         var m = -1
         for bi in allocatedBrickSet {
-            m = max(m, Int(brickSlots[bi]) - 1)
+            m = max(m, Int(brickSlotCode(bi)) - 1)
         }
         return m
     }
@@ -389,7 +494,7 @@ final class World {
         if dirtyRecipes { return true }
         let r2 = radius * radius
         for bi in dirtyBrickIndices
-        where brickStates[bi] == BrickState.allocated.rawValue {
+        where brickState(bi) == .allocated {
             let c = brickCenterMeters(bi)
             let dx = c.x - uploadFocus.x
             let dz = c.z - uploadFocus.z
@@ -428,12 +533,12 @@ final class World {
     /// redevenus pristine (éviction, compaction) sont élagués,
     /// seuls les vrais dégâts comptent pour le prix.
     func verifiedModifiedChunks(
-        pristineHashes: [UInt32]) -> [ChunkCoord: Int] {
+        pristineHashes: [UInt16]) -> [ChunkCoord: Int] {
         guard pristineHashes.count == World.brickCount else {
             return modifiedChunks()
         }
         modifiedBrickIndices = modifiedBrickIndices.filter {
-            UInt32(truncatingIfNeeded: brickHash($0)) != pristineHashes[$0]
+            brickHash16($0) != pristineHashes[$0]
         }
         return modifiedChunks()
     }
@@ -470,7 +575,7 @@ final class World {
     }
     func markModifiedBricks(in chunk: ChunkCoord) {
         for bi in chunkBrickIndices(chunk)
-        where brickStates[bi] != BrickState.empty.rawValue {
+        where brickState(bi) != .empty {
             modifiedBrickIndices.insert(bi)
         }
     }
@@ -486,18 +591,15 @@ final class World {
             if let snap = evictedBricks[bi] {
                 freed += snap.count
                 evictedBricks.removeValue(forKey: bi)
-                brickStates[bi] = BrickState.empty.rawValue
-                brickRecipeIDs[bi] = 0
+                brickCodes[bi] = 0
                 markBrickDirty(bi)
-            } else if brickStates[bi]
-                        == BrickState.allocated.rawValue {
+            } else if brickState(bi) == .allocated {
                 // Brique de bâtiment au-dessus du sol seulement :
                 // la couche sol (by=2) reste en place.
                 let c = brickCoords(bi)
                 if c.1 > 2 {
                     freeAllocatedBrick(bi)
-                    brickStates[bi] = BrickState.empty.rawValue
-                    brickRecipeIDs[bi] = 0
+                    brickCodes[bi] = 0
                     freed += World.brickVoxelCount
                     markBrickDirty(bi)
                 }
@@ -511,13 +613,13 @@ final class World {
     /// dans le stockage utilisateur, réappliqué après
     /// régénération pristine du chunk.
     func encodeChunkDelta(chunk: ChunkCoord,
-                          pristineHashes: [UInt32]) -> Data? {
+                          pristineHashes: [UInt16]) -> Data? {
         guard pristineHashes.count == World.brickCount else {
             return nil
         }
         var changed: [Int] = []
         for bi in chunkBrickIndices(chunk)
-        where brickHash32(bi) != pristineHashes[bi] {
+        where brickHash16(bi) != pristineHashes[bi] {
             changed.append(bi)
         }
         guard !changed.isEmpty else { return nil }
@@ -528,12 +630,11 @@ final class World {
         appendUInt32LE(&bytes, UInt32(changed.count))
         for bi in changed {
             appendUInt32LE(&bytes, UInt32(bi))
-            if brickStates[bi] == BrickState.empty.rawValue {
+            if brickState(bi) == .empty {
                 bytes.append(0)
-            } else if brickStates[bi]
-                        == BrickState.sentinel.rawValue {
+            } else if brickState(bi) == .sentinel {
                 bytes.append(1)
-                let rid = Int(brickRecipeIDs[bi]) - 1
+                let rid = Int(brickRecipeCode(bi)) - 1
                 let r = rid >= 0 && rid < recipes.count
                     ? recipes[rid] : BrickRecipe.uniform(Mat.air)
                 bytes.append(contentsOf: [r.kind, r.fillMat,
@@ -596,7 +697,7 @@ final class World {
     func worldMemoryBytes(atlasCapacityBricks: Int) -> Int {
         allocatedBrickCount * World.brickVoxelCount
             + atlasCapacityBricks * World.brickVoxelCount
-            + World.brickCount * 5 + recipes.count * 16
+            + World.brickCount * 2 + recipes.count * 16
             + evictedSnapshotBytes
     }
 
@@ -658,16 +759,16 @@ final class World {
         if y < 0 { return Mat.stone }
         if !inBounds(x, y, z) { return Mat.air }
         let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
-        switch BrickState(rawValue: brickStates[bi]) ?? .empty {
+        switch brickState(bi) {
         case .empty, .evicted:
             return Mat.air
         case .sentinel:
-            let rid = Int(brickRecipeIDs[bi]) - 1
+            let rid = Int(brickRecipeCode(bi)) - 1
             guard rid >= 0 && rid < recipes.count else { return Mat.air }
             return recipeMaterial(recipes[rid], lx: x & 15,
                                   ly: y & 15, lz: z & 15)
         case .allocated:
-            let slot = Int(brickSlots[bi]) - 1
+            let slot = Int(brickSlotCode(bi)) - 1
             guard slot >= 0, let data = allocatedData[slot] else {
                 return Mat.air
             }
@@ -709,13 +810,13 @@ final class World {
 
     /// Contenu complet d'une brique allouée (upload atlas).
     func allocatedBrickData(_ bi: Int) -> [UInt8]? {
-        if brickStates[bi] == BrickState.evicted.rawValue {
+        if brickState(bi) == .evicted {
             return evictedBricks[bi].map { World.decodeBrickRLE($0) }
         }
-        guard brickStates[bi] == BrickState.allocated.rawValue else {
+        guard brickState(bi) == .allocated else {
             return nil
         }
-        let slot = Int(brickSlots[bi]) - 1
+        let slot = Int(brickSlotCode(bi)) - 1
         return slot >= 0 ? allocatedData[slot] : nil
     }
 
@@ -792,16 +893,14 @@ final class World {
             for bi in allocatedBrickSet
                 .sorted(by: { brickDistance2($0) > brickDistance2($1) }) {
                 if evicted >= evictBudget { break }
-                guard brickStates[bi]
-                        == BrickState.allocated.rawValue,
+                guard brickState(bi) == .allocated,
                       !inRing(bi),
                       let data = allocatedBrickData(bi) else {
                     continue
                 }
                 evictedBricks[bi] = World.encodeBrickRLE(data)
                 freeAllocatedBrick(bi)
-                brickStates[bi] = BrickState.evicted.rawValue
-                brickRecipeIDs[bi] = 0
+                brickCodes[bi] = World.evictedBrickCode
                 cachedBrick = -1
                 markBrickDirty(bi)
                 evicted += 1
@@ -810,20 +909,20 @@ final class World {
         return (restored, evicted)
     }
     func allocatedSlot(_ bi: Int) -> Int? {
-        guard brickStates[bi] == BrickState.allocated.rawValue else {
+        guard brickState(bi) == .allocated else {
             return nil
         }
-        let slot = Int(brickSlots[bi]) - 1
+        let slot = Int(brickSlotCode(bi)) - 1
         return slot >= 0 ? slot : nil
     }
     /// Code d'index GPU : 0 vide, 1...6000 slot+1,
     /// 8192+recette pour une sentinelle.
     func gpuIndexCode(_ bi: Int) -> UInt16 {
-        switch BrickState(rawValue: brickStates[bi]) ?? .empty {
+        switch brickState(bi) {
         case .empty, .evicted: return 0
-        case .allocated: return brickSlots[bi]
+        case .allocated: return brickCodes[bi]
         case .sentinel:
-            return UInt16(8192 + max(0, Int(brickRecipeIDs[bi]) - 1))
+            return brickCodes[bi]
         }
     }
 
@@ -834,11 +933,11 @@ final class World {
         // File atlas = allouées seulement : une sentinelle n'a
         // que son code d'index à publier. Sans ça, les 384 000
         // sentinelles du sol bloquaient le spawn ~375 frames.
-        if brickStates[bi] == BrickState.allocated.rawValue {
+        if brickState(bi) == .allocated {
             dirtyBrickIndices.insert(bi)
         }
         dirtyIndexBricks.insert(bi)
-        if brickStates[bi] == BrickState.allocated.rawValue {
+        if brickState(bi) == .allocated {
             compactionCandidates.insert(bi)
         }
     }
@@ -876,7 +975,7 @@ final class World {
     }
 
     private func freeAllocatedBrick(_ bi: Int) {
-        let slot = Int(brickSlots[bi]) - 1
+        let slot = Int(brickSlotCode(bi)) - 1
         if slot >= 0 {
             allocatedData[slot] = nil
             allocatedNonAir[slot] = 0
@@ -884,18 +983,16 @@ final class World {
             allocatedBrickCount -= 1
         }
         allocatedBrickSet.remove(bi)
-        brickSlots[bi] = 0
     }
 
     func clearBrick(_ bi: Int) {
-        switch BrickState(rawValue: brickStates[bi]) ?? .empty {
+        switch brickState(bi) {
         case .allocated: freeAllocatedBrick(bi)
         case .sentinel: sentinelBrickCount -= 1
         case .empty, .evicted: break
         }
         evictedBricks.removeValue(forKey: bi)
-        brickStates[bi] = BrickState.empty.rawValue
-        brickRecipeIDs[bi] = 0
+        brickCodes[bi] = 0
         cachedBrick = -1
         markBrickDirty(bi)
     }
@@ -905,15 +1002,14 @@ final class World {
             clearBrick(bi)
             return
         }
-        switch BrickState(rawValue: brickStates[bi]) ?? .empty {
+        switch brickState(bi) {
         case .allocated: freeAllocatedBrick(bi)
         case .sentinel: sentinelBrickCount -= 1
         case .empty, .evicted: break
         }
         evictedBricks.removeValue(forKey: bi)
-        brickStates[bi] = BrickState.sentinel.rawValue
-        brickSlots[bi] = 0
-        brickRecipeIDs[bi] = UInt16(recipeID(recipe) + 1)
+        brickCodes[bi] = World.sentinelBrickCodeBase
+            + UInt16(recipeID(recipe))
         sentinelBrickCount += 1
         cachedBrick = -1
         markBrickDirty(bi)
@@ -924,8 +1020,8 @@ final class World {
     /// plafond dur est atteint : l'appelant refuse proprement.
     @discardableResult
     func materializeBrick(_ bi: Int, lowPriority: Bool = false) -> Int? {
-        if brickStates[bi] == BrickState.allocated.rawValue {
-            return Int(brickSlots[bi]) - 1
+        if brickState(bi) == .allocated {
+            return Int(brickSlotCode(bi)) - 1
         }
         // Priorité destruction : dépôts/pose bloqués dès 5800,
         // la casse garde les 200 derniers slots. Compaction
@@ -947,12 +1043,12 @@ final class World {
         var data = [UInt8](repeating: Mat.air,
                            count: World.brickVoxelCount)
         var nonAir = 0
-        if brickStates[bi] == BrickState.evicted.rawValue,
+        if brickState(bi) == .evicted,
            let snapshot = evictedBricks.removeValue(forKey: bi) {
             data = World.decodeBrickRLE(snapshot)
             nonAir = data.reduce(0) { $0 + ($1 == Mat.air ? 0 : 1) }
-        } else if brickStates[bi] == BrickState.sentinel.rawValue {
-            let rid = Int(brickRecipeIDs[bi]) - 1
+        } else if brickState(bi) == .sentinel {
+            let rid = Int(brickRecipeCode(bi)) - 1
             if rid >= 0 && rid < recipes.count {
                 let recipe = recipes[rid]
                 for ly in 0..<16 {
@@ -970,9 +1066,7 @@ final class World {
         }
         allocatedData[slot] = data
         allocatedNonAir[slot] = UInt16(nonAir)
-        brickStates[bi] = BrickState.allocated.rawValue
-        brickSlots[bi] = UInt16(slot + 1)
-        brickRecipeIDs[bi] = 0
+        brickCodes[bi] = UInt16(slot + 1)
         allocatedBrickCount += 1
         allocatedBrickSet.insert(bi)
         cachedBrick = bi
@@ -987,7 +1081,7 @@ final class World {
     private func writeVoxel(_ x: Int, _ y: Int, _ z: Int,
                             _ m: UInt8, lowPriority: Bool = false) -> Bool {
         let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
-        if brickStates[bi] == BrickState.evicted.rawValue {
+        if brickState(bi) == .evicted {
             // Écrire dans une brique évincée la restaure d'abord :
             // voxel() y lit de l'air, l'ancien contenu compte.
             guard materializeBrick(bi, lowPriority: lowPriority)
@@ -1064,7 +1158,7 @@ final class World {
             ? Array(allocatedBrickSet) : Array(compactionCandidates)
         for bi in candidates {
             if scanned >= maxScan { break }
-            guard brickStates[bi] == BrickState.allocated.rawValue,
+            guard brickState(bi) == .allocated,
                   let slot = allocatedSlot(bi),
                   let data = allocatedData[slot] else {
                 compactionCandidates.remove(bi)
@@ -1100,10 +1194,8 @@ final class World {
 
     /// Réinitialise tout le stockage creux (nouvelle map).
     func resetSparseWorld() {
-        brickStates = [UInt8](repeating: BrickState.empty.rawValue,
+        brickCodes = [UInt16](repeating: 0,
                               count: World.brickCount)
-        brickSlots = [UInt16](repeating: 0, count: World.brickCount)
-        brickRecipeIDs = [UInt16](repeating: 0, count: World.brickCount)
         recipes = []
         recipeLookup = [:]
         allocatedData = Array(repeating: nil,
@@ -1139,6 +1231,7 @@ final class World {
         architecturePhase = .site
         generatedStreamChunks = []
         streamEntityChunks = []
+        takenLootNames = []
     }
 
     /// Déchargement complet avant chargement d'une autre map
@@ -1676,14 +1769,11 @@ final class World {
                 for (by, rid) in [(0, stoneID), (1, dirtID),
                                   (2, surfaceID)] {
                     let bi = brickIndex(bx: bx, by: by, bz: bz)
-                    if brickStates[bi]
-                        == BrickState.empty.rawValue {
+                    if brickState(bi) == .empty {
                         sentinelBrickCount += 1
                     }
-                    brickStates[bi] =
-                        BrickState.sentinel.rawValue
-                    brickRecipeIDs[bi] = rid
-                    brickSlots[bi] = 0
+                    brickCodes[bi] =
+                        World.sentinelBrickCodeBase + rid - 1
                 }
             }
         }
@@ -1706,8 +1796,8 @@ final class World {
                 let lx1 = min(xb, bx * 16 + 15) - bx * 16
                 let lz0 = max(za, bz * 16) - bz * 16
                 let lz1 = min(zb, bz * 16 + 15) - bz * 16
-                if brickStates[bi] == BrickState.sentinel.rawValue {
-                    let rid = Int(brickRecipeIDs[bi]) - 1
+                if brickState(bi) == .sentinel {
+                    let rid = Int(brickRecipeCode(bi)) - 1
                     if rid >= 0 && rid < recipes.count {
                         var recipe = recipes[rid]
                         if recipe.kind == 1 && recipe.topLocal == 0 {
@@ -2146,9 +2236,9 @@ final class World {
         var removedMat: [UInt8] = []
         var removedComponents: [[(Int, Int, Int, UInt8)]] = []
         var budget = World.collapseVisitBudget
-        // Coordonnées packées : x/z 14 bits (12800/10240), y au-dessus.
+        // Coordonnées packées : x 15 bits (19200), z 14 bits (15360).
         func pack(_ x: Int, _ y: Int, _ z: Int) -> Int {
-            (y << 28) | (z << 14) | x
+            (y << 29) | (z << 15) | x
         }
         for seed in seeds {
             if budget <= 0 { break }
@@ -2167,9 +2257,9 @@ final class World {
                     budgetExhausted = true
                     break
                 }
-                let x = packed & 16383
-                let z = (packed >> 14) & 16383
-                let y = packed >> 28
+                let x = packed & 32767
+                let z = (packed >> 15) & 16383
+                let y = packed >> 29
                 // Soutien : surface du domaine, dalle de sous-sol,
                 // ou voxel sentinelle (sol/terre uniforme).
                 // Ancre : sol/dalle seulement. Une recette
@@ -2177,9 +2267,9 @@ final class World {
                 // rend plus une structure flottante immortelle.
                 if y <= World.groundY || y <= 6
                     || ((y >> 4) <= 2
-                        && brickStates[brickIndex(
-                            bx: x >> 4, by: y >> 4, bz: z >> 4)]
-                            == BrickState.sentinel.rawValue) {
+                        && brickState(brickIndex(
+                            bx: x >> 4, by: y >> 4, bz: z >> 4))
+                            == .sentinel) {
                     grounded = true
                     break
                 }
@@ -2204,9 +2294,9 @@ final class World {
             var removedComponent: [(Int, Int, Int, UInt8)] = []
             removedComponent.reserveCapacity(component.count)
             for packed in component {
-                let x = packed & 16383
-                let z = (packed >> 14) & 16383
-                let y = packed >> 28
+                let x = packed & 32767
+                let z = (packed >> 15) & 16383
+                let y = packed >> 29
                 let m = voxel(x, y, z)
                 if writeVoxel(x, y, z, Mat.air) {
                     removedIdx.append(index(x, y, z))
@@ -2413,7 +2503,7 @@ final class World {
         var y = min(fromY, World.height - 2)
         while y >= 0 {
             let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
-            if brickStates[bi] == BrickState.empty.rawValue {
+            if brickState(bi) == .empty {
                 y = (y & ~15) - 1
                 continue
             }
@@ -2566,11 +2656,11 @@ final class World {
             h ^= v &+ 0x9e3779b97f4a7c15
             h = h &* 1099511628211
         }
-        mix(UInt64(brickStates[bi]
-            == BrickState.evicted.rawValue
-            ? BrickState.allocated.rawValue : brickStates[bi]))
-        if brickStates[bi] == BrickState.sentinel.rawValue {
-            let rid = Int(brickRecipeIDs[bi]) - 1
+        mix(UInt64(brickState(bi) == .evicted
+            ? BrickState.allocated.rawValue
+            : brickState(bi).rawValue))
+        if brickState(bi) == .sentinel {
+            let rid = Int(brickRecipeCode(bi)) - 1
             if rid >= 0 && rid < recipes.count {
                 let r = recipes[rid]
                 mix(UInt64(r.kind)); mix(UInt64(r.fillMat))
@@ -2582,31 +2672,35 @@ final class World {
                     for m in r.layerMats { mix(UInt64(m)) }
                 }
             }
-        } else if (brickStates[bi] == BrickState.allocated.rawValue
-                   || brickStates[bi]
-                       == BrickState.evicted.rawValue),
+        } else if (brickState(bi) == .allocated
+                   || brickState(bi) == .evicted),
                   let data = allocatedBrickData(bi) {
             for v in data { mix(UInt64(v == Mat.fire ? Mat.air : v)) }
         }
         return h
     }
 
-    /// Hashes pristine tronqués 32 bits : 24,6 Mo pour
-    /// 6 144 000 briques au lieu de 49,2 Mo en 64 bits. Seules
-    /// les briques non vides portent de l'information : les
-    /// vides partagent le même hash, calculé une fois.
-    func brickHashes() -> [UInt32] {
-        let emptyHash = UInt32(truncatingIfNeeded: brickHashOfEmpty())
-        var hashes = [UInt32](repeating: emptyHash,
+    /// Hashes pristine tronqués 16 bits : 27,6 Mo pour
+    /// 13 824 000 briques. Le suivi des briques modifiées est
+    /// la source primaire du delta ; le hash ne sert qu'à
+    /// élaguer les candidats redevenus pristine (collision
+    /// 1/65536 par brique, sans effet sur la sauvegarde des
+    /// autres). Seules les briques non vides sont calculées.
+    func brickHashes() -> [UInt16] {
+        let emptyHash = World.hash16(brickHashOfEmpty())
+        var hashes = [UInt16](repeating: emptyHash,
                               count: World.brickCount)
         for bi in 0..<World.brickCount
-        where brickStates[bi] != BrickState.empty.rawValue {
-            hashes[bi] = UInt32(truncatingIfNeeded: brickHash(bi))
+        where brickState(bi) != .empty {
+            hashes[bi] = World.hash16(brickHash(bi))
         }
         return hashes
     }
-    func brickHash32(_ bi: Int) -> UInt32 {
-        UInt32(truncatingIfNeeded: brickHash(bi))
+    static func hash16(_ h: UInt64) -> UInt16 {
+        UInt16(truncatingIfNeeded: h ^ (h >> 16) ^ (h >> 32))
+    }
+    func brickHash16(_ bi: Int) -> UInt16 {
+        World.hash16(brickHash(bi))
     }
     private func brickHashOfEmpty() -> UInt64 {
         var h: UInt64 = 1469598103934665603
@@ -2621,16 +2715,13 @@ final class World {
     /// buffers jusqu'à mutation, l'encodage cache peut donc
     /// tourner en arrière-plan après le spawn sans course.
     struct PristineSnapshot {
-        var states: [UInt8]
-        var slots: [UInt16]
-        var recipeIDs: [UInt16]
+        var codes: [UInt16]
         var recipes: [BrickRecipe]
         var allocatedData: [[UInt8]?]
         var evicted: [Int: [UInt8]]
     }
     func capturePristineSnapshot() -> PristineSnapshot {
-        PristineSnapshot(states: brickStates, slots: brickSlots,
-                         recipeIDs: brickRecipeIDs,
+        PristineSnapshot(codes: brickCodes,
                          recipes: recipes,
                          allocatedData: allocatedData,
                          evicted: evictedBricks)
@@ -2665,25 +2756,25 @@ final class World {
         }
         var entries: [Int] = []
         for bi in 0..<World.brickCount
-        where snap.states[bi] != BrickState.empty.rawValue {
+        where World.brickState(code: snap.codes[bi]) != .empty {
             entries.append(bi)
         }
         u32(entries.count)
         for bi in entries {
             u32(bi)
-            if snap.states[bi] == BrickState.sentinel.rawValue {
+            if World.brickState(code: snap.codes[bi]) == .sentinel {
                 bytes.append(1)
-                u16(max(0, Int(snap.recipeIDs[bi]) - 1))
+                u16(max(0, Int(World.brickRecipeCode(code: snap.codes[bi])) - 1))
             } else {
                 bytes.append(2)
                 let data: [UInt8]
-                if snap.states[bi] == BrickState.evicted.rawValue {
+                if World.brickState(code: snap.codes[bi]) == .evicted {
                     data = snap.evicted[bi].map {
                         World.decodeBrickRLE($0)
                     } ?? [UInt8](repeating: Mat.air,
                                  count: World.brickVoxelCount)
                 } else {
-                    let slot = Int(snap.slots[bi]) - 1
+                    let slot = Int(World.brickSlotCode(code: snap.codes[bi])) - 1
                     data = slot >= 0
                         ? (snap.allocatedData[slot]
                            ?? [UInt8](repeating: Mat.air,
@@ -2704,7 +2795,7 @@ final class World {
     @discardableResult
     func repairChunks(fromPristineCache data: Data,
                       chunks: Set<ChunkCoord>,
-                      pristineHashes: [UInt32] = [])
+                      pristineHashes: [UInt16] = [])
         -> (repaired: Int, failed: Int) {
         let bytes = [UInt8](data)
         guard bytes.count >= 15,
@@ -2790,7 +2881,7 @@ final class World {
                             modifiedBrickIndices.contains(bi)
                         // Brique déjà pristine : ni copie ni upload.
                         if pristineHashes.count == World.brickCount,
-                           brickHash32(bi) == pristineHashes[bi] {
+                           brickHash16(bi) == pristineHashes[bi] {
                             modifiedBrickIndices.remove(bi)
                             continue
                         }
@@ -2807,23 +2898,18 @@ final class World {
                                             || center.z < $0.minZ - 32
                                             || center.z > $0.maxZ + 32
                                     } ?? false
-                                if brickStates[bi]
-                                    == BrickState.evicted.rawValue
+                                if brickState(bi) == .evicted
                                     || outsideRing {
                                     // Hors anneau : snapshot RLE,
                                     // pas de brique résidente.
-                                    if brickStates[bi]
-                                        == BrickState.allocated
-                                            .rawValue {
+                                    if brickState(bi) == .allocated {
                                         freeAllocatedBrick(bi)
-                                    } else if brickStates[bi]
-                                        == BrickState.sentinel
-                                            .rawValue {
+                                    } else if brickState(bi)
+                                                == .sentinel {
                                         sentinelBrickCount -= 1
                                     }
-                                    brickStates[bi] =
-                                        BrickState.evicted.rawValue
-                                    brickRecipeIDs[bi] = 0
+                                    brickCodes[bi] =
+                                        World.evictedBrickCode
                                     evictedBricks[bi] =
                                         World.encodeBrickRLE(brick)
                                     markBrickDirty(bi)
@@ -2844,8 +2930,7 @@ final class World {
                                     restored = false
                                 }
                             }
-                        } else if brickStates[bi]
-                            != BrickState.empty.rawValue {
+                        } else if brickState(bi) != .empty {
                             clearBrick(bi)
                         }
                         if restored {
@@ -2877,16 +2962,14 @@ final class World {
             for bz in bz0...bz1 {
                 for bx in bx0...bx1 {
                     let bi = brickIndex(bx: bx, by: by, bz: bz)
-                    let sourceState = BrickState(
-                        rawValue: other.brickStates[bi]) ?? .empty
+                    let sourceState = other.brickState(bi)
                     switch sourceState {
                     case .empty:
-                        if brickStates[bi]
-                            != BrickState.empty.rawValue {
+                        if brickState(bi) != .empty {
                             clearBrick(bi); copied += 1
                         }
                     case .sentinel:
-                        let rid = Int(other.brickRecipeIDs[bi]) - 1
+                        let rid = Int(other.brickRecipeCode(bi)) - 1
                         if rid >= 0 && rid < other.recipes.count {
                             setSentinelBrick(
                                 bi, recipe: other.recipes[rid])
@@ -2895,8 +2978,7 @@ final class World {
                     case .allocated, .evicted:
                         guard let data = other.allocatedBrickData(bi)
                         else { continue }
-                        if brickStates[bi]
-                            == BrickState.evicted.rawValue {
+                        if brickState(bi) == .evicted {
                             evictedBricks[bi] = World.encodeBrickRLE(data)
                             markBrickDirty(bi)
                             copied += 1
@@ -2920,7 +3002,7 @@ final class World {
     /// pour tourner en arrière-plan sur un snapshot de hashes :
     /// aucun accès concurrent au monde mutable pendant l'écriture
     /// disque (voir le pipeline chargement du contrôleur).
-    func encodeDelta(pristineHashes: [UInt32]) -> Data {
+    func encodeDelta(pristineHashes: [UInt16]) -> Data {
         finalizeDoorAnimations()
         var bytes: [UInt8] = [0x43, 0x53, 0x44, 0x32] // CSD2 + dimensions
         appendUInt16LE(&bytes, UInt16(World.width))
@@ -2932,7 +3014,7 @@ final class World {
                 // Candidats suivis depuis le pristine : hash
                 // seulement ceux-là, jamais les 1,5 M de briques.
                 for bi in modifiedBrickIndices.sorted()
-                where brickHash32(bi) != pristineHashes[bi] {
+                where brickHash16(bi) != pristineHashes[bi] {
                     changed.append(bi)
                 }
             } else {
@@ -2946,11 +3028,11 @@ final class World {
         appendUInt32LE(&bytes, UInt32(changed.count))
         for bi in changed {
             appendUInt32LE(&bytes, UInt32(bi))
-            if brickStates[bi] == BrickState.empty.rawValue {
+            if brickState(bi) == .empty {
                 bytes.append(0)
-            } else if brickStates[bi] == BrickState.sentinel.rawValue {
+            } else if brickState(bi) == .sentinel {
                 bytes.append(1)
-                let rid = Int(brickRecipeIDs[bi]) - 1
+                let rid = Int(brickRecipeCode(bi)) - 1
                 let r = rid >= 0 && rid < recipes.count
                     ? recipes[rid] : BrickRecipe.uniform(Mat.air)
                 bytes.append(contentsOf: [r.kind, r.fillMat, r.surfaceMat,
@@ -2985,7 +3067,10 @@ final class World {
             }
         }
         // Butins déjà pris (par nom) + véhicules (trailer VMV1).
-        let taken = loot.filter { $0.taken }.map { $0.name }
+        // Union avec les noms persistés dont le chunk streamé
+        // n'a pas encore été régénéré dans cette session.
+        let taken = Array(takenLootNames.union(
+            loot.filter { $0.taken }.map { $0.name })).sorted()
         appendUInt16LE(&bytes, UInt16(min(taken.count, 512)))
         for name in taken.prefix(512) {
             let utf8 = Array(name.utf8.prefix(64))
@@ -3112,6 +3197,7 @@ final class World {
                 clearBrick(entry.0)
             }
         }
+        takenLootNames.formUnion(takenNames)
         for i in loot.indices where takenNames.contains(loot[i].name) {
             loot[i].taken = true
         }
@@ -3152,16 +3238,16 @@ final class World {
         }
         var entries: [Int] = []
         for bi in 0..<World.brickCount
-        where brickStates[bi] != BrickState.empty.rawValue {
+        where brickState(bi) != .empty {
             entries.append(bi)
         }
         appendUInt32LE(&bytes, UInt32(entries.count))
         for bi in entries {
             appendUInt32LE(&bytes, UInt32(bi))
-            if brickStates[bi] == BrickState.sentinel.rawValue {
+            if brickState(bi) == .sentinel {
                 bytes.append(1)
                 appendUInt16LE(&bytes,
-                               UInt16(max(0, Int(brickRecipeIDs[bi]) - 1)))
+                               UInt16(max(0, Int(brickRecipeCode(bi)) - 1)))
             } else {
                 bytes.append(2)
                 let data = allocatedBrickData(bi)
@@ -3218,6 +3304,7 @@ final class World {
         if bytes[3] == 0x32 { // VMW2
             guard h == World.height, bytes.count >= 12,
                   (w == World.width && d == World.depth)
+                    || (w == 12800 && d == 10240)
                     || (w == 6400 && d == 5120)
                     || (w == 3200 && d == 2560)
                     || (w == 1600 && d == 1280) else { return false }

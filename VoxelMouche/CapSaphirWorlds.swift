@@ -3,7 +3,7 @@ import simd
 
 // MARK: - Builders Cap-Saphir (hub, contrats, open world)
 //
-// Emprise creuse 1280×1024 m (x4 surface vs 640×512), sol y=32.
+// Emprise creuse 1920×1536 m (x2,25 vs 1280×1024), sol y=32.
 // Les petites maps n'occupent qu'une partie de l'emprise : le reste
 // est pelouse/mer sentinelle, zéro brique allouée. L'open world
 // génère le cœur historique au chargement et streame les quartiers
@@ -14,7 +14,7 @@ import simd
 
 struct ChunkWindow {
     static let chunkMeters: Float = 32
-    /// Centre macro-chunk courant (indices 0...39 x, 0...31 z).
+    /// Centre macro-chunk courant (indices 0...59 x, 0...47 z).
     var centerX: Int = 2
     var centerZ: Int = 2
     private(set) var slideCount: Int = 0
@@ -28,12 +28,12 @@ struct ChunkWindow {
         var moved = false
         if player.x < cx - 6 && centerX > 0 {
             centerX -= 1; moved = true
-        } else if player.x > cx + Self.chunkMeters + 6 && centerX < 39 {
+        } else if player.x > cx + Self.chunkMeters + 6 && centerX < World.width / 320 - 1 {
             centerX += 1; moved = true
         }
         if player.z < cz - 6 && centerZ > 0 {
             centerZ -= 1; moved = true
-        } else if player.z > cz + Self.chunkMeters + 6 && centerZ < 31 {
+        } else if player.z > cz + Self.chunkMeters + 6 && centerZ < World.depth / 320 - 1 {
             centerZ += 1; moved = true
         }
         if moved { slideCount += 1 }
@@ -44,22 +44,28 @@ struct ChunkWindow {
     /// glisse pas d'un chunk par appel depuis l'autre bout de la
     /// map, elle se place sur le joueur immédiatement.
     mutating func recenter(player: SIMD3<Float>) {
-        centerX = min(39, max(0, Int(player.x / Self.chunkMeters)))
-        centerZ = min(31, max(0, Int(player.z / Self.chunkMeters)))
+        centerX = min(World.width / 320 - 1,
+                      max(0, Int(player.x / Self.chunkMeters)))
+        centerZ = min(World.depth / 320 - 1,
+                      max(0, Int(player.z / Self.chunkMeters)))
     }
     /// Rectangle actif 3×3 (96×96 m), borné à l'emprise.
     var activeRect: (minX: Float, maxX: Float, minZ: Float, maxZ: Float) {
         (max(0, Float(centerX - 1) * Self.chunkMeters),
-         min(1280, Float(centerX + 2) * Self.chunkMeters),
+         min(Float(World.width) / 10,
+             Float(centerX + 2) * Self.chunkMeters),
          max(0, Float(centerZ - 1) * Self.chunkMeters),
-         min(1024, Float(centerZ + 2) * Self.chunkMeters))
+         min(Float(World.depth) / 10,
+             Float(centerZ + 2) * Self.chunkMeters))
     }
-    /// Anneau résident 5×5 (160×160 m) dans 1280×1024.
+    /// Anneau résident 5×5 (160×160 m) dans 1920×1536.
     var ringRect: (minX: Float, maxX: Float, minZ: Float, maxZ: Float) {
         (max(0, Float(centerX - 2) * Self.chunkMeters),
-         min(1280, Float(centerX + 3) * Self.chunkMeters),
+         min(Float(World.width) / 10,
+             Float(centerX + 3) * Self.chunkMeters),
          max(0, Float(centerZ - 2) * Self.chunkMeters),
-         min(1024, Float(centerZ + 3) * Self.chunkMeters))
+         min(Float(World.depth) / 10,
+             Float(centerZ + 3) * Self.chunkMeters))
     }
     func isActive(_ p: SIMD3<Float>) -> Bool {
         let r = activeRect
@@ -135,7 +141,7 @@ extension World {
                                maxZ: Float(z1 + 1) / 10),
             door: SIMD3(Float(dx) / 10, World.groundMeters,
                         Float(z1 + 8) / 10),
-            floors: height >= 56 ? 2 : 1)
+            floors: height >= 56 && x1 - x0 >= 100 && z1 - z0 >= 130 ? 2 : 1)
         setSurfaceRect(x0, x1, z0, z1, Mat.concrete)
         perimeterWalls(x0, x1, z0, z1, y0, y1, wall)
         perimeterWalls(x0 + 1, x1 - 1, z0 + 1, z1 - 1,
@@ -173,7 +179,7 @@ extension World {
             for i in 0..<steps {
                 let za = sz0 + (sz1 - sz0) * i / steps
                 let zb = sz0 + (sz1 - sz0) * (i + 1) / steps - 1
-                let top = g + 2 + (slabY - g - 1) * (i + 1) / steps
+                let top = min(slabY, g + 2 + (slabY - g - 1) * (i + 1) / steps)
                 fill(sx0, sx1, g + 1, top, za, zb, Mat.woodDark)
             }
             // Garde-corps côté vide de la trémie.
@@ -512,7 +518,7 @@ extension World {
 
     // MARK: - Open world Cap-Saphir
 
-    /// Ville complète 1280×1024 : cœur historique 640×512
+    /// Ville complète 1920×1536 : cœur historique 640×512
     /// généré au chargement (spawn instantané), quartiers
     /// lointains streamés chunk par chunk à l'approche.
     func buildCapSaphirOpenWorld(trophies: [String]) {
@@ -614,6 +620,10 @@ extension World {
             fill(1294, 1326, 10, 12 + i * 2, za, za + 2,
                  Mat.concrete)
         }
+        // Garde-corps de la fosse, volée et passage nord libres.
+        fill(1260, 1360, g + 1, g + 9, 958, 960, Mat.metal)
+        fill(1258, 1260, g + 1, g + 9, 960, 1000, Mat.metal)
+        fill(1360, 1362, g + 1, g + 9, 960, 1000, Mat.metal)
         declareStairArchitecture(
             name: "Banque fosse",
             start: SIMD3(131, 1.3, 96.5),

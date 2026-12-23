@@ -317,6 +317,18 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         get { UserDefaults.standard.bool(forKey: "vm.devUnlockTools") }
         set { UserDefaults.standard.set(newValue, forKey: "vm.devUnlockTools") }
     }
+    /// Mini-map du coin : activée par défaut (demandée), toggle
+    /// dev persistant, clé absente = oui.
+    private var devMiniMapEnabled: Bool {
+        get {
+            UserDefaults.standard.object(forKey: "vm.devMiniMap")
+                as? Bool ?? true
+        }
+        set {
+            UserDefaults.standard.set(newValue,
+                                      forKey: "vm.devMiniMap")
+        }
+    }
     private var devForcedTier: Int {
         get { UserDefaults.standard.object(forKey: "vm.devTier") as? Int ?? -1 }
         set { UserDefaults.standard.set(newValue, forKey: "vm.devTier") }
@@ -328,6 +340,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var devFrameWindow: [Float] = []
     private var devLabelTimer = 0
     private var devButtons: [UIButton] = []
+    private var miniMapView: MiniMapView!
+    private var miniMapTimer: Float = 1
+    private var miniMapRadius: Float = 140
 
     // Joueur
     private var playerPos = SIMD3<Float>(8.0, World.groundMeters, 41.0)   // pieds, mètres
@@ -370,6 +385,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var reloadTimer: Float = 0
     private var people: [PersonState] = []
     private var peopleSpawnTimer: Float = 0
+    private var civilianSpawnTimer: Float = 0
     private var actionHeld = false
     /// Porte visée à portée d'interaction (rafraîchie avec le
     /// viseur) : le bouton d'action devient OUVRIR/FERMER.
@@ -488,7 +504,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
     private var policeCrimeCooldown: Float = 0
     private var preserveAlertOnLoad = false
     private var chunkWindow = ChunkWindow()
-    private var pristineHashes: [UInt32] = []
+    private var pristineHashes: [UInt16] = []
     private var pristineKind = ""
     private var loadingSteps: [(label: String, work: () -> Void)] = []
     private var loadingStepIndex = 0
@@ -1200,6 +1216,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
                              ("Palier", #selector(devCycleTier)),
                              ("Outils", #selector(devToggleTools)),
                              ("Heure", #selector(devCycleDaylight)),
+                             ("Carte", #selector(devToggleMiniMap)),
                              ("Recharger", #selector(restartTapped))] {
             let b = makeButton(title, size: 11, marker: false, minHeight: 36)
             b.addTarget(self, action: sel, for: .touchUpInside)
@@ -1469,6 +1486,24 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             devLabel.topAnchor.constraint(
                 equalTo: pauseButton.bottomAnchor, constant: 6),
             devLabel.widthAnchor.constraint(equalToConstant: 230 * hudScale)
+        ])
+
+        // Mini-map coin haut droit, sous argent/alerte, au-dessus
+        // de la colonne saut/action : aucune zone tactile masquée.
+        miniMapView = MiniMapView()
+        miniMapView.isHidden = !devMiniMapEnabled
+        hud(miniMapView)
+        NSLayoutConstraint.activate([
+            miniMapView.trailingAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.trailingAnchor,
+                constant: -12),
+            miniMapView.topAnchor.constraint(
+                equalTo: view.safeAreaLayoutGuide.topAnchor,
+                constant: 76 * hudScale),
+            miniMapView.widthAnchor.constraint(
+                equalToConstant: 124 * hudScale),
+            miniMapView.heightAnchor.constraint(
+                equalToConstant: 124 * hudScale)
         ])
 
         // Joystick de plan : cadre carré à croix de repérage, curseur
@@ -2014,6 +2049,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         // compteur FPS désactivé (bug device : impossible à masquer
         // après reprise, car showScreen(.playing) le réaffichait).
         refreshDevLabelVisibility(hudVisible: hudVisible)
+        refreshMiniMapVisibility()
         toastLabel.isHidden = false   // alpha 0 au repos, visible partout
         if hudVisible {
             // Étiquettes conditionnelles : ne pas les rallumer à vide
@@ -2027,6 +2063,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
             detectionFill.isHidden = !showDetection
         }
         if s == .editor {
+            miniMapView?.isHidden = true
             // Édition : joystick + viseur + toast seulement ; les
             // barres de l'éditeur remplacent hotbar/action/saut.
             hotbarStack.isHidden = true
@@ -2190,12 +2227,13 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         devMenuButton?.setTitle(planText(
             "05 / Dev — compteur FPS : \(devFPSEnabled ? "oui" : "non")"),
             for: .normal)
-        guard devButtons.count == 5 else { return }
+        guard devButtons.count == 6 else { return }
         let tierName = devForcedTier < 0 ? "auto" : "\(devForcedTier)"
         let titles = ["FPS \(devFPSEnabled ? "oui" : "non")",
                       "Palier \(tierName)",
                       "Outils \(devUnlockTools ? "libres" : "normaux")",
                       "Heure \(String(format: "%.2f", daylight))",
+                      "Carte \(devMiniMapEnabled ? "oui" : "non")",
                       "Recharger"]
         for (b, t) in zip(devButtons, titles) {
             b.setTitle(planText(t), for: .normal)
@@ -2209,6 +2247,132 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         refreshDevLabelVisibility()
         refreshDevButtons()
         toast(devFPSEnabled ? "Compteur FPS activé" : "Compteur FPS masqué")
+    }
+
+    @objc private func devToggleMiniMap() {
+        devMiniMapEnabled = !devMiniMapEnabled
+        refreshMiniMapVisibility()
+        refreshDevButtons()
+        toast(devMiniMapEnabled ? "Mini-map affichée"
+                                : "Mini-map masquée")
+    }
+
+    /// Source unique de visibilité mini-map : activée ET en jeu
+    /// (pas menu/éditeur/PC/boutique). showScreen ne la rallume
+    /// jamais si le toggle est coupé.
+    private func refreshMiniMapVisibility() {
+        miniMapView?.isHidden = !(devMiniMapEnabled
+            && (screen == .playing || screen == .paused))
+    }
+
+    /// Instantané mini-map à 10 Hz : routes/bâtiments filtrés au
+    /// rayon affiché, objectif, QG, commerces, propriétés,
+    /// police, personnes et véhicules proches. Rayon intérieur
+    /// resserré, extérieur moyen, véhicule large, lissé.
+    private func updateMiniMap() {
+        guard devMiniMapEnabled, screen == .playing,
+              let miniMapView else { return }
+        miniMapTimer += frameTimeEMA
+        guard miniMapTimer >= 0.1 else { return }
+        miniMapTimer = 0
+        let targetRadius: Float = drivingIndex != nil ? 260
+            : (interiorFactor > 0.5 ? 70 : 140)
+        miniMapRadius += (targetRadius - miniMapRadius) * 0.25
+        let radius = miniMapRadius
+        let viewRect = MapRect(
+            minX: playerPos.x - radius * 1.6,
+            maxX: playerPos.x + radius * 1.6,
+            minZ: playerPos.z - radius * 1.6,
+            maxZ: playerPos.z + radius * 1.6)
+        var points: [MiniMapPoint] = []
+        if let objective = currentObjective() {
+            points.append(MiniMapPoint(
+                pos: objective.target, kind: .objective,
+                label: objective.title, active: true))
+        } else if isMission {
+            points.append(MiniMapPoint(
+                pos: world.escapeCenter, kind: .objective,
+                label: "Fuite", active: true))
+        }
+        if isCampaign {
+            let activeMarkerID =
+                "property-\(campaign.state.activeHQ)"
+            for (id, pos) in world.campaignMarkers {
+                if id == "pc" {
+                    // Le marqueur PC de la villa ne doit pas être
+                    // présenté comme QG quand le QG actif est le
+                    // Hangar ou une autre propriété déjà marquée.
+                    guard isHub
+                            || world.campaignMarkers[activeMarkerID]
+                                == nil
+                                && campaign.state.activeHQ == "villa"
+                    else { continue }
+                    points.append(MiniMapPoint(
+                        pos: pos, kind: .headquarters,
+                        label: activeProperty().title,
+                        active: true))
+                } else if id == "dealer" || id == "armurier"
+                            || (id.hasPrefix("shop-")
+                                && simd_length(pos - playerPos)
+                                    < radius * 1.6) {
+                    points.append(MiniMapPoint(
+                        pos: pos, kind: .shop, label: id))
+                } else if id.hasPrefix("property-") {
+                    let propertyID = String(id.dropFirst(9))
+                    let isHQ = campaign.state.activeHQ == propertyID
+                    points.append(MiniMapPoint(
+                        pos: pos,
+                        kind: isHQ ? .headquarters : .property,
+                        label: propertyID, active: isHQ))
+                }
+            }
+        }
+        for person in people where person.deadTimer < 0 {
+            let dx = person.pos.x - playerPos.x
+            let dz = person.pos.z - playerPos.z
+            guard dx * dx + dz * dz
+                    <= radius * radius * 2.1 else { continue }
+            let isPolice = person.role == .police
+                || person.role == .delorme
+            points.append(MiniMapPoint(
+                pos: person.pos,
+                kind: isPolice ? .police : .person,
+                label: person.name))
+        }
+        for vehicle in world.vehicles {
+            let dx = vehicle.pos.x - playerPos.x
+            let dz = vehicle.pos.z - playerPos.z
+            guard dx * dx + dz * dz
+                    <= radius * radius * 2.1 else { continue }
+            points.append(MiniMapPoint(
+                pos: vehicle.pos,
+                kind: vehicle.policeID != nil ? .police : .vehicle,
+                label: vehicle.name))
+        }
+        var districts = StreamWorld.districts.map {
+            MiniMapDistrict(
+                title: $0.title,
+                rect: MapRect(
+                    minX: Float($0.minChunkX * 32),
+                    maxX: Float(($0.maxChunkX + 1) * 32),
+                    minZ: Float($0.minChunkZ * 32),
+                    maxZ: Float(($0.maxChunkZ + 1) * 32)))
+        }
+        districts.append(MiniMapDistrict(
+            title: "Villa Côtière",
+            rect: MapRect(minX: 0, maxX: 160, minZ: 0, maxZ: 128)))
+        miniMapView.snapshot = MiniMapSnapshot(
+            playerPos: playerPos, yaw: yaw,
+            radiusMeters: radius,
+            roads: world.roadRects.filter {
+                $0.intersects(viewRect)
+            },
+            buildings: world.buildingSpecs
+                .map(\.footprint)
+                .filter { $0.intersects(viewRect) },
+            districts: districts,
+            points: points,
+            alertLevel: isCampaign ? alertLevel : 0)
     }
 
     @objc private func devCycleTier() {
@@ -2815,6 +2979,7 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         }
         refreshVehiclePrompt()
         refreshCampaignHUD()
+        updateMiniMap()
     }
 
     /// Porte visée à portée d'interaction (~3 m), battant touché
@@ -4468,6 +4633,15 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         for (i, item) in world.loot.enumerated() where !item.taken {
             let bobY = sin(elapsed * 2.2 + Float(i) * 1.3) * 0.07
             let isObjective = objectiveLoot.contains(item.name)
+            // Culling : la map streamée accumule les butins des
+            // chunks visités, seuls les proches coûtent des boîtes.
+            if !isObjective {
+                let dx = item.pos.x - cameraPos.x
+                let dz = item.pos.z - cameraPos.z
+                guard dx * dx + dz * dz <= 130 * 130 else {
+                    continue
+                }
+            }
             boxes.append(BoxInstance(
                 center: item.pos + SIMD3(0, bobY, 0),
                 size: isObjective ? SIMD3(0.52, 0.36, 0.52)
@@ -4489,6 +4663,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         // Caméras + cônes
         for (i, cam) in world.cameras.enumerated() where cam.alive {
+            let dx = cam.pos.x - cameraPos.x
+            let dz = cam.pos.z - cameraPos.z
+            guard dx * dx + dz * dz <= 130 * 130 else { continue }
             let cy = cameraYaw(cam)
             let dir = forwardVector(yaw: cy, pitch: -0.38)
             boxes.append(BoxInstance(center: cam.pos, size: SIMD3(0.34, 0.22, 0.50),
@@ -4514,6 +4691,9 @@ final class GameViewController: UIViewController, MTKViewDelegate {
 
         // Panneaux d'alarme (objets des maps joueur)
         for panel in world.alarmPanels where panel.alive {
+            let dx = panel.pos.x - cameraPos.x
+            let dz = panel.pos.z - cameraPos.z
+            guard dx * dx + dz * dz <= 130 * 130 else { continue }
             let blink: Float = alarmTriggered
                 ? (sin(elapsed * 9) > 0 ? 1.3 : 0.25) : 0.55
             boxes.append(BoxInstance(
@@ -7946,7 +8126,7 @@ extension GameViewController {
                !FileManager.default.fileExists(
                 atPath: hashesURL.path) {
                 var data = Data()
-                data.reserveCapacity(hashes.count * 4)
+                data.reserveCapacity(hashes.count * 2)
                 for hash in hashes {
                     var value = hash.littleEndian
                     withUnsafeBytes(of: &value) {
@@ -7958,17 +8138,17 @@ extension GameViewController {
         }
     }
 
-    func loadPristineHashes(kind: String) -> [UInt32]? {
+    func loadPristineHashes(kind: String) -> [UInt16]? {
         let url = UserStorage.pristineHashesURL(
             kind: kind, trophies: campaign.state.trophies)
         guard let data = try? Data(contentsOf: url),
-              data.count == World.brickCount * 4 else {
+              data.count == World.brickCount * 2 else {
             return nil
         }
         return data.withUnsafeBytes { raw in
             (0..<World.brickCount).map {
-                UInt32(littleEndian: raw.loadUnaligned(
-                    fromByteOffset: $0 * 4, as: UInt32.self))
+                UInt16(littleEndian: raw.loadUnaligned(
+                    fromByteOffset: $0 * 2, as: UInt16.self))
             }
         }
     }
@@ -8350,7 +8530,7 @@ extension GameViewController {
         }
         guard world.generateStreamChunk(chunk) else { return }
         for bi in world.chunkBrickIndices(chunk) {
-            pristineHashes[bi] = world.brickHash32(bi)
+            pristineHashes[bi] = world.brickHash16(bi)
         }
         world.clearModifiedBricks(in: chunk)
         if let data = try? Data(contentsOf: url),
@@ -8395,6 +8575,23 @@ extension GameViewController {
     // MARK: Boutique / règlement
 
     func buyCampaignItem(_ item: ShopItem) {
+        if item.id == "soin" || item.id == "snack" {
+            guard campaign.state.cash >= item.price else {
+                toast("Cash insuffisant")
+                return
+            }
+            campaign.update { state in
+                state.cash -= item.price
+                state.totalSpent += item.price
+            }
+            let cap: Float = campaign.state.hasUpgrade("armor")
+                ? 150 : 100
+            health = min(cap, health
+                         + (item.id == "soin" ? 50 : 25))
+            sound.play("success", volume: 0.7)
+            toast("\(item.title) — santé \(Int(health))")
+            return
+        }
         if item.id == "repair-world" {
             repairPropertyTapped()
             return
@@ -8503,6 +8700,10 @@ extension GameViewController {
             openPhysicalShop(kind: "armurier")
             return
         }
+        if let shop = nearbyStreamShop() {
+            openPhysicalShop(kind: shop.kind)
+            return
+        }
         if mode == .openWorld,
            let property = nearbyPropertySign() {
             buyProperty(property)
@@ -8513,6 +8714,29 @@ extension GameViewController {
            simd_length(playerPos - objective.target) < objective.radius + 1 {
             completeCurrentObjective()
         }
+    }
+
+    /// Commerce physique streamé le plus proche (marqueur
+    /// shop-<type>-<chunk>), rayon d'interaction 5 m.
+    func nearbyStreamShop() -> (kind: String, title: String)? {
+        guard mode == .openWorld else { return nil }
+        var best: (String, Float)? = nil
+        for (id, pos) in world.campaignMarkers
+        where id.hasPrefix("shop-") {
+            let dist = simd_length(playerPos - pos)
+            if dist < 5, dist < (best?.1 ?? .infinity) {
+                best = (id, dist)
+            }
+        }
+        guard let id = best?.0 else { return nil }
+        let kind = id.dropFirst(5).split(separator: "-")
+            .first.map(String.init) ?? ""
+        let titles = ["epicerie": "Épicerie de quartier",
+                      "quincaillerie": "Quincaillerie",
+                      "pharmacie": "Pharmacie",
+                      "cafe": "Café du coin",
+                      "garage": "Garage de quartier"]
+        return (kind, titles[kind] ?? "Commerce")
     }
 
     func nearbyPropertySign() -> PropertyDef? {
@@ -8565,6 +8789,8 @@ extension GameViewController {
                       let pc = world.campaignMarkers["pc"],
                       simd_length(playerPos - pc) < 4.2 {
                 prompt = "Récupérer le colis livré au QG"
+            } else if let shop = nearbyStreamShop() {
+                prompt = "\(shop.title) — achat sur place"
             } else if mode == .openWorld,
                       let property = nearbyPropertySign() {
                 prompt = campaign.state.ownsProperty(property.id)
@@ -9373,6 +9599,21 @@ extension GameViewController {
                 yaw: 0, pitch: 0,
                 color: SIMD4(0.25, 0.55, 1, 1), emissive: blink))
         }
+        // Enseignes des commerces streamés proches.
+        for (id, m) in world.campaignMarkers
+        where id.hasPrefix("shop-") {
+            let dx = m.x - playerPos.x
+            let dz = m.z - playerPos.z
+            guard dx * dx + dz * dz < 120 * 120 else { continue }
+            boxes.append(BoxInstance(
+                center: m + SIMD3(0, 3.4, 0),
+                size: SIMD3(4.6, 1.1, 0.14), yaw: 0, pitch: 0,
+                color: SIMD4(1, 0.353, 0, 1), emissive: 0.75))
+            boxes.append(BoxInstance(
+                center: m + SIMD3(0, 1.4, 0),
+                size: SIMD3(0.16, 2.8, 0.16), yaw: 0, pitch: 0,
+                color: SIMD4(0.16, 0.16, 0.18, 1), emissive: 0))
+        }
         // Enseignes concessionnaire / armurier + colis QG.
         for (markerID, color) in [
             ("dealer", SIMD4<Float>(1, 0.353, 0, 1)),
@@ -9431,6 +9672,9 @@ extension GameViewController {
         // fondues par la brume du shader, zéro pop-in brutal car
         // les volumes réels prennent le relais en approchant.
         for landmark in world.campaignLandmarks {
+            let ldx = landmark.center.x - playerPos.x
+            let ldz = landmark.center.z - playerPos.z
+            if ldx * ldx + ldz * ldz > 460 * 460 { continue }
             let dist = simd_length(landmark.center - playerPos)
             // Emprise entière, pas seulement le centre : un
             // bâtiment à cheval sur l'anneau garde sa silhouette
@@ -9538,6 +9782,10 @@ extension GameViewController {
             && inZone(1072, 1136, 784, 848) {
             return true
         }
+        if s.ownsProperty("villa-cap-lointain")
+            && inZone(1712, 1776, 1248, 1312) {
+            return true
+        }
         // Pas de bulle PC générique : seule une propriété
         // réellement possédée désactive sa sécurité.
         return false
@@ -9589,13 +9837,16 @@ extension GameViewController {
         case "villa-cap":
             return MapRect(minX: 1072, maxX: 1136,
                            minZ: 784, maxZ: 848)
+        case "villa-cap-lointain":
+            return MapRect(minX: 1712, maxX: 1776,
+                           minZ: 1248, maxZ: 1312)
         default: return nil
         }
     }
 
     func safeRespawnPosition(preferred: SIMD3<Float>) -> SIMD3<Float> {
         func free(_ pos: SIMD3<Float>) -> Bool {
-            guard pos.x > 2, pos.x < 1278, pos.z > 2, pos.z < 1022,
+            guard pos.x > 2, pos.x < 1918, pos.z > 2, pos.z < 1534,
                   let ground = world.groundHeightAt(
                     x: pos.x, z: pos.z,
                     fromY: World.groundMeters + 8),
@@ -9716,6 +9967,7 @@ extension GameViewController {
             where rect.contains(x: world.loot[i].pos.x,
                                 z: world.loot[i].pos.z) {
                 world.loot[i].taken = false
+                world.takenLootNames.remove(world.loot[i].name)
             }
             playerPos = safeRespawnPosition(preferred: playerPos)
             playerVel = .zero
@@ -9961,7 +10213,7 @@ extension GameViewController {
             if world.regenerateStreamChunk(chunk) {
                 streamRepaired += 1
                 for bi in world.chunkBrickIndices(chunk) {
-                    pristineHashes[bi] = world.brickHash32(bi)
+                    pristineHashes[bi] = world.brickHash16(bi)
                 }
                 world.clearModifiedBricks(in: chunk)
                 try? FileManager.default.removeItem(
@@ -10126,6 +10378,18 @@ extension GameViewController {
         chargeAmmo = campaign.state.inventory["charge"] ?? chargeAmmo
         rocketAmmo = campaign.state.inventory["rocket"] ?? rocketAmmo
         bulletAmmo = campaign.state.inventory["bullet"] ?? bulletAmmo
+        let soins = campaign.state.inventory["soin"] ?? 0
+        let snacks = campaign.state.inventory["snack"] ?? 0
+        if soins + snacks > 0 {
+            let cap: Float = campaign.state.hasUpgrade("armor")
+                ? 150 : 100
+            health = min(cap, health + Float(soins * 50
+                                             + snacks * 25))
+            campaign.update { state in
+                state.inventory["soin"] = 0
+                state.inventory["snack"] = 0
+            }
+        }
         if campaign.state.hasUpgrade("armor") {
             health = max(health, 150)
         }
@@ -10174,6 +10438,33 @@ extension GameViewController {
                     + "Le véhicule acheté attend sur le parvis, "
                     + "prêt à conduire.",
                 items: [], vehicles: CampaignCatalog.dealerVehicles)
+        } else if kind != "armurier" {
+            let catalogs: [String: (String, String, Set<String>)] = [
+                "epicerie": ("Épicerie de quartier",
+                             "Snacks, kits de soin et cartouches, sans délai.",
+                             ["snack", "soin", "bullet-pack"]),
+                "quincaillerie": ("Quincaillerie",
+                                  "Outils de démolition et explosifs sur place.",
+                                  ["knife", "sledge-plus",
+                                   "torch-plus", "charge-pack"]),
+                "pharmacie": ("Pharmacie",
+                              "Kits de soin et veste renforcée, tout de suite.",
+                              ["soin", "snack", "armor"]),
+                "cafe": ("Café du coin",
+                         "Sandwich, café serré, on repart d'aplomb.",
+                         ["snack", "soin"]),
+                "garage": ("Garage de quartier",
+                           "Réparations et moteur, clés en main.",
+                           ["repair-vehicle", "engine",
+                            "charge-pack"])]
+            let entry = catalogs[kind]
+                ?? ("Commerce", "Achat sur place.", ["snack"])
+            physicalShopView.show(
+                title: entry.0, subtitle: entry.1,
+                items: CampaignCatalog.shop.filter {
+                    entry.2.contains($0.id)
+                },
+                vehicles: [])
         } else {
             let armurierIDs: Set<String> = [
                 "knife", "pistol", "revolver", "auto-pistol",
@@ -10884,6 +11175,77 @@ extension GameViewController {
         bloodTrail.removeAll { $0.life <= 0 }
         if bloodTrail.count > 220 {
             bloodTrail.removeFirst(bloodTrail.count - 220)
+        }
+        // Passants dynamiques open world : près des commerces et
+        // des routes autour du joueur, plafond total 28, retrait
+        // loin (>130 m). Les nommés/vendeurs ne sont jamais retirés.
+        if mode == .openWorld {
+            people.removeAll {
+                $0.name == "Passant"
+                    && simd_length(SIMD3($0.pos.x - playerPos.x, 0,
+                                         $0.pos.z - playerPos.z))
+                        > 130
+            }
+            civilianSpawnTimer -= dt
+            if civilianSpawnTimer <= 0 && people.count < 28 {
+                civilianSpawnTimer = 2.5
+                let anchors = world.campaignMarkers
+                    .filter {
+                        $0.key.hasPrefix("shop-")
+                            || $0.key == "dealer"
+                            || $0.key == "armurier"
+                    }
+                    .map(\.value)
+                    .filter {
+                        let d = simd_length($0 - playerPos)
+                        return d > 18 && d < 85
+                    }
+                var spot: SIMD3<Float>? = nil
+                if let anchor = anchors.randomElement() {
+                    spot = anchor + SIMD3(
+                        Float.random(in: -7...7), 0,
+                        Float.random(in: -7...7))
+                } else if let road = world.roadRects
+                    .filter({ $0.intersects(MapRect(
+                        minX: playerPos.x - 85,
+                        maxX: playerPos.x + 85,
+                        minZ: playerPos.z - 85,
+                        maxZ: playerPos.z + 85)) })
+                    .randomElement() {
+                    spot = SIMD3(
+                        Float.random(in: road.minX...road.maxX),
+                        World.groundMeters,
+                        Float.random(in: road.minZ...road.maxZ))
+                }
+                if let spot {
+                    let feet = SIMD3(spot.x, World.groundMeters,
+                                     spot.z)
+                    let dist = simd_length(SIMD3(
+                        feet.x - playerPos.x, 0,
+                        feet.z - playerPos.z))
+                    let groundMat = world.materialAt(
+                        feet - SIMD3(0, 0.05, 0))
+                    if dist > 16 && dist < 95
+                        && groundMat != Mat.water
+                        && !world.isSolidAt(feet + SIMD3(0, 0.4, 0))
+                        && !world.isSolidAt(feet + SIMD3(0, 1.5, 0))
+                        && world.protectedKind(x: feet.x,
+                                               z: feet.z) == nil {
+                        let shirts: [SIMD4<Float>] = [
+                            SIMD4(0.75, 0.30, 0.22, 1),
+                            SIMD4(0.25, 0.45, 0.75, 1),
+                            SIMD4(0.30, 0.62, 0.35, 1),
+                            SIMD4(0.85, 0.70, 0.25, 1),
+                            SIMD4(0.90, 0.88, 0.85, 1)]
+                        people.append(makePerson(
+                            name: "Passant", role: .civilian,
+                            x: feet.x, z: feet.z,
+                            shirt: shirts.randomElement()
+                                ?? shirts[0],
+                            pants: SIMD4(0.18, 0.20, 0.28, 1)))
+                    }
+                }
+            }
         }
         // Police à pied : renforts bornés par étoile, sur routes.
         peopleSpawnTimer -= dt

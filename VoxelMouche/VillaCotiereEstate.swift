@@ -418,7 +418,7 @@ extension World {
         wallZ(x0, z0, z1, g + 2, g + 62, Mat.brick)
         wallZ(x1 - 1, z0, z1, g + 2, g + 62, Mat.brick,
               openings: [(520, 528, g + 2, g + 23),
-                         (520, 528, g + 34, g + 55)])
+                         (520, 528, g + 33, g + 54)])
         glazeX(z1 - 1, 320, 420, g + 40, g + 56)
         // Plancher d'étage, toit, escalier intérieur est.
         fill(x0, x1, g + 32, g + 32, z0, z1, Mat.wood)
@@ -430,6 +430,8 @@ extension World {
             fill(sx0, sx0 + 3, g + 2, g + 3 + i * 2, 560, 577,
                  Mat.woodDark)
         }
+        // Garde-corps nord de la trémie d'escalier à l'étage.
+        fill(400, 464, g + 33, g + 41, 555, 557, Mat.metal)
         flatRoofEstate(x0, x1, z0, z1, g + 63, Mat.roof)
         declareStairArchitecture(
             name: "Garage étage",
@@ -445,7 +447,7 @@ extension World {
             color: Mat.red, frontNorth: true, name: "Sportive du garage")
         car(468, 485, g + 2, alongX: false, length: 45, width: 18,
             color: Mat.yellow, frontNorth: true, name: "Sportive jaune")
-        wardrobeZ(360, 395, g + 2, 562, 6, 22)
+        wardrobeZ(360, 385, g + 2, 562, 6, 22)
         tireStack(305, 486, g + 2, 3)
         paintingZ(360, 400, g + 38, g + 54, z1 - 3, Mat.red)
         paintingZ(420, 460, g + 38, g + 54, z1 - 3, Mat.blue)
@@ -474,6 +476,11 @@ extension World {
             name: "Passerelle garage villa",
             start: SIMD3(57.6, 6.5, 52),
             end: SIMD3(62.4, 7.2, 52.4), widthMeters: 4.0)
+        // Marches de l'accès couvert vers le seuil villa (4,1 m) :
+        // plus de ressaut de 0,7 m devant la porte.
+        fill(592, 600, g + 2, g + 4, 516, 532, Mat.pavement)
+        fill(601, 609, g + 2, g + 6, 516, 532, Mat.pavement)
+        fill(610, 619, g + 2, g + 8, 516, 532, Mat.pavement)
         glazeX(500, 500, 619, g + 34, g + 58)
         glazeX(538, 500, 619, g + 34, g + 58)
         fill(500, 619, g + 62, g + 63, 498, 541, Mat.roof)
@@ -510,8 +517,13 @@ extension World {
         // Trois portes réelles : cinéma, circulation, chambre
         // forte. Avant, seule la circulation avait une ouverture
         // et les deux autres salles étaient inaccessibles.
+        // Fentes de hauteur libre à l'emprise exacte des deux
+        // volées qui traversent z=52 m : sans elles la cloison
+        // coupait l'escalier en deux (hauteur libre zéro).
         wallX(520, x0, x1, 6, floorY - 1, Mat.brick,
               openings: [(690, 698, 6, 27),
+                         (730, 748, 31, floorY - 1),
+                         (762, 780, 17, 34),
                          (790, 798, 6, 27),
                          (885, 893, 6, 27)])
         // Cave, local technique, cinéma secret, chambre forte.
@@ -543,16 +555,21 @@ extension World {
             start: SIMD3(73.9, 4.1, 49.2),
             end: SIMD3(73.9, 0.6, 56.8), widthMeters: 1.9)
         // Garde-corps de la trémie côté salon : pas de chute.
-        fill(726, 728, floorY + 1, floorY + 9, 520, 562, Mat.metal)
+        fill(726, 728, floorY + 1, floorY + 9, 502, 562, Mat.metal)
         // Garde-corps côté hall : sortir du bureau ne tombe
         // plus dans la trémie, passage par les extrémités.
         fill(781, 783, floorY + 1, floorY + 9, 470, 530, Mat.metal)
         fill(726, 750, floorY + 1, floorY + 9, 560, 562, Mat.metal)
+        // Garde-corps sud de la trémie du hall (chute RDC).
+        fill(762, 780, floorY + 1, floorY + 9, 541, 543, Mat.metal)
 
         // Dalle RDC surélevée + marches d'entrée nord.
         fill(x0, x1, floorY, floorY, z0, z1, Mat.marble)
         fill(762, 780, floorY, floorY, 460, 540, Mat.air)
         fill(730, 748, floorY, floorY, 500, 560, Mat.air)
+        // Dernière marche reposée affleurante après perçage.
+        fill(762, 780, floorY, floorY, 460, 464, Mat.stone)
+        fill(730, 748, floorY, floorY, 500, 503, Mat.woodDark)
         // Marches d'entrée dans le bon sens : basse côté allée
         // au nord, haute affleurante à la dalle villa au sud.
         fill(780, 820, g + 1, g + 2, 424, 427, Mat.pavement)
@@ -568,6 +585,12 @@ extension World {
         for dx in [688, 898, 1018, 1118] {
             fill(dx, dx + 15, g + 1, g + 3, 620, 623, Mat.pavement)
             fill(dx, dx + 15, g + 1, g + 5, 616, 619, Mat.pavement)
+            declareStairArchitecture(
+                name: "Marches terrasse \(dx / 10)",
+                start: SIMD3(Float(dx + 8) / 10, 4.1, 61.4),
+                end: SIMD3(Float(dx + 8) / 10,
+                           World.groundMeters, 62.8),
+                widthMeters: 1.6)
         }
         // Murs RDC : hall nord, baies sud vers terrasse/piscine/mer.
         wallX(z0, x0, x1, floorY + 1, upperY - 1, Mat.wallWhite,
@@ -663,6 +686,10 @@ extension World {
         // Étage : palier central, chambres, bains, galerie, suite.
         fill(x0, x1, upperY, upperY, z0, z1, Mat.wood)
         fill(820, 838, upperY, upperY, 460, 540, Mat.air)
+        fill(820, 838, upperY, upperY, 535, 540, Mat.woodDark)
+        // Garde-corps des deux côtés de la trémie, sortie sud libre.
+        fill(817, 819, upperY + 1, upperY + 9, 460, 539, Mat.metal)
+        fill(839, 841, upperY + 1, upperY + 9, 460, 539, Mat.metal)
         wallX(z0, x0, x1, upperY + 1, upperY + 30, Mat.wallWhite)
         glazeX(z0, 640, 740, upperY + 8, upperY + 24)
         glazeX(z0, 860, 960, upperY + 8, upperY + 24)
@@ -732,7 +759,7 @@ extension World {
                          (555, 563, 6, 27)])
         wallX(520, x0, x1, 6, floorY - 1, Mat.brick,
               openings: [(1020, 1028, 6, 27),
-                         (1120, 1128, 6, 27)])
+                         (1120, 1138, 17, 34)])
         // Escalier hall aile -> sous-sol, trémie RDC.
         fill(1120, 1138, floorY, floorY, 460, 540, Mat.air)
         stairsZ(1120, 1138, 460, 80, 6, floorY - 6, Mat.stone,
@@ -746,6 +773,9 @@ extension World {
         // Dalle RDC + coque, baies sud véranda/salon de thé.
         fill(x0, x1, floorY, floorY, z0, z1, Mat.marble)
         fill(1120, 1138, floorY, floorY, 460, 540, Mat.air)
+        fill(1120, 1138, floorY, floorY, 460, 464, Mat.stone)
+        fill(1120, 1138, floorY + 1, floorY + 9, 541, 543,
+             Mat.metal)
         wallX(z0, x0, x1, floorY + 1, upperY - 1, Mat.wallWhite)
         glazeX(z0, 1000, 1070, floorY + 8, floorY + 24)
         glazeX(z0, 1090, 1160, floorY + 8, floorY + 24)
@@ -762,7 +792,8 @@ extension World {
                          (555, 563, floorY + 1, floorY + 22)])
         wallX(520, x0, x1, floorY + 1, upperY - 1, Mat.plaster,
               openings: [(1020, 1028, floorY + 1, floorY + 22),
-                         (1120, 1128, floorY + 1, floorY + 22)])
+                         (1120, 1128, floorY + 1, floorY + 22),
+                         (1144, 1162, 66, upperY - 1)])
         // Escalier hall aile -> étage, trémie étage + garde-corps.
         stairsZ(1144, 1162, 460, 80, floorY + 1, 30, Mat.woodDark)
         declareStairArchitecture(
@@ -771,6 +802,7 @@ extension World {
             end: SIMD3(115.3, 7.2, 54.8), widthMeters: 1.9)
         fill(x0, x1, upperY, upperY, z0, z1, Mat.wood)
         fill(1144, 1162, upperY, upperY, 460, 540, Mat.air)
+        fill(1144, 1162, upperY, upperY, 535, 540, Mat.woodDark)
         fill(1140, 1142, upperY + 1, upperY + 9, 460, 542,
              Mat.metal)
         wallX(z0, x0, x1, upperY + 1, upperY + 30, Mat.wallWhite)
@@ -1187,7 +1219,7 @@ func villaCotiereDoorDefinitions() -> [Door] {
         d("Poste de garde", .z, 355, 98, g + 2, .glass),
         d("Garage pieton sud", .x, 330, 578, g + 2, .darkWood),
         d("Garage secret", .z, 512, 318, g + 2, .wood),
-        d("Garage passerelle", .z, 520, 498, g + 34, .glass),
+        d("Garage passerelle", .z, 520, 498, g + 33, .glass),
         d("Garage acces couvert", .z, 520, 498, g + 2, .wood),
         d("Villa acces couvert", .z, 520, 620, g + 9, .wood),
         d("Hall entree nord", .x, 795, 440, g + 9, .darkWood,
@@ -1240,6 +1272,5 @@ func villaCotiereDoorDefinitions() -> [Door] {
         d("Sous-sol aile est cave", .z, 470, 1080, 6, .wood),
         d("Sous-sol aile est reserve", .z, 555, 1080, 6, .wood),
         d("Sous-sol aile est atelier", .x, 1020, 520, 6, .wood),
-        d("Sous-sol aile est hall reserve", .x, 1120, 520, 6, .wood),
     ]
 }

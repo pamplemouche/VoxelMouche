@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-// MARK: - Map énorme streamée (1280 x 1024 m)
+// MARK: - Map énorme streamée (1920 x 1536 m)
 //
 // Le cœur historique 640x512 (villa, docks, ateliers, centre,
 // expansion est/sud) est généré au chargement comme avant :
@@ -15,7 +15,7 @@ import simd
 // Les dégâts d'un chunk modifié partent en delta disque par
 // chunk (Sauvegardes/chunk-openworld-X-Z.bin) et sont réappliqués
 // après régénération pristine : la ville retient tout, partout,
-// sans jamais tenir 1280x1024 m de bâtiments en RAM.
+// sans jamais tenir 1920x1536 m de bâtiments en RAM.
 
 struct StreamDistrict {
     var id: String
@@ -56,6 +56,38 @@ enum StreamWorld {
         StreamDistrict(id: "cap-phare", title: "Cap du Phare",
                        minChunkX: 31, maxChunkX: 37,
                        minChunkZ: 20, maxChunkZ: 28, kind: "cap"),
+        // Expansion 1920x1536 : quartiers neufs, pas un étalement.
+        StreamDistrict(id: "ville-neuve", title: "Ville Neuve",
+                       minChunkX: 38, maxChunkX: 47,
+                       minChunkZ: 2, maxChunkZ: 9, kind: "ville"),
+        StreamDistrict(id: "quartier-cimes",
+                       title: "Quartier des Cimes",
+                       minChunkX: 48, maxChunkX: 57,
+                       minChunkZ: 10, maxChunkZ: 19, kind: "ville"),
+        StreamDistrict(id: "foret-haute", title: "Forêt Haute",
+                       minChunkX: 38, maxChunkX: 45,
+                       minChunkZ: 12, maxChunkZ: 19, kind: "foret"),
+        StreamDistrict(id: "lac-miroir", title: "Lac Miroir",
+                       minChunkX: 46, maxChunkX: 53,
+                       minChunkZ: 21, maxChunkZ: 27, kind: "lac"),
+        StreamDistrict(id: "bourg-ouest", title: "Bourg de l'Ouest",
+                       minChunkX: 2, maxChunkX: 13,
+                       minChunkZ: 28, maxChunkZ: 35, kind: "ville"),
+        StreamDistrict(id: "plaine-profonde",
+                       title: "Plaine Profonde",
+                       minChunkX: 16, maxChunkX: 29,
+                       minChunkZ: 32, maxChunkZ: 41, kind: "plaine"),
+        StreamDistrict(id: "station-large",
+                       title: "Station du Large",
+                       minChunkX: 32, maxChunkX: 45,
+                       minChunkZ: 30, maxChunkZ: 39, kind: "station"),
+        StreamDistrict(id: "cap-lointain", title: "Cap Lointain",
+                       minChunkX: 48, maxChunkX: 57,
+                       minChunkZ: 30, maxChunkZ: 43, kind: "cap"),
+        StreamDistrict(id: "port-nord-est",
+                       title: "Port du Nord-Est",
+                       minChunkX: 50, maxChunkX: 57,
+                       minChunkZ: 2, maxChunkZ: 8, kind: "port"),
     ]
     static var streamChunkCount: Int {
         districts.reduce(0) {
@@ -80,6 +112,69 @@ enum StreamWorld {
                      _ count: Int) -> Int {
         count <= 0 ? 0 : Int(hash(chunk, seed) % UInt32(count))
     }
+
+    /// Lot urbain irrégulier d'un chunk (coordonnées voxel
+    /// relatives 0...319) : largeurs, profondeurs, hauteurs et
+    /// retraits variables, rues décalées, diagonale ou place
+    /// selon le motif du chunk. Même layout pour le HLOD
+    /// lointain et la génération réelle : pas de pop-in de forme.
+    struct UrbanLot {
+        var x0: Int
+        var z0: Int
+        var x1: Int
+        var z1: Int
+        var height: Int
+        var wallIndex: Int
+        var isPark: Bool
+    }
+    static func urbanLots(_ chunk: World.ChunkCoord) -> [UrbanLot] {
+        let pattern = pick(chunk, 42, 5)
+        var lots: [UrbanLot] = []
+        var z = 12 + pick(chunk, 43, 14)
+        var row = 0
+        while z < 258 {
+            let depth = 66 + pick(chunk, 100 + row * 7, 42)
+            var x = 12 + pick(chunk, 200 + row * 11, 18)
+            var col = 0
+            while x < 258 {
+                let width = 66 + pick(
+                    chunk, 300 + row * 13 + col * 17, 42)
+                let x1 = min(307, x + width)
+                let z1 = min(307, z + depth)
+                if x1 - x >= 58 && z1 - z >= 58 {
+                    let cx = (x + x1) / 2
+                    let cz = (z + z1) / 2
+                    // Diagonale : les lots sur la rue sautent.
+                    let onDiagonal = pattern == 3
+                        && abs(cx - cz) < 34
+                    // Place centrale : le lot du milieu devient parc.
+                    let isPlaza = pattern == 4
+                        && abs(cx - 160) < 62 && abs(cz - 160) < 62
+                    if !onDiagonal {
+                        lots.append(UrbanLot(
+                            x0: x, z0: z, x1: x1, z1: z1,
+                            height: 36 + pick(
+                                chunk,
+                                400 + row * 19 + col * 23, 8) * 8,
+                            wallIndex: pick(
+                                chunk,
+                                500 + row * 29 + col * 31, 4),
+                            isPark: isPlaza
+                                || pick(chunk,
+                                        600 + row * 37 + col * 41,
+                                        7) == 0))
+                    }
+                }
+                x = x1 + 20 + pick(chunk, 700 + row * 43 + col * 47, 16)
+                col += 1
+            }
+            z += depth + 20 + pick(chunk, 800 + row * 53, 16)
+            row += 1
+        }
+        return lots
+    }
+    static let shopKinds = ["epicerie", "quincaillerie",
+                            "pharmacie", "cafe", "garage"]
 }
 
 extension World {
@@ -91,35 +186,48 @@ extension World {
     /// le spawn reste instantané.
     func buildStreamLandBase() {
         setArchitecturePhase(.site)
-        // Terre est et sud, plages, mer repoussée aux bords.
-        setSurfaceRect(6400, 12399, 0, 9799, Mat.grass)
-        setSurfaceRect(0, 6399, 5120, 9799, Mat.grass)
-        setSurfaceRect(12400, 12599, 0, 9999, Mat.sand)
-        setSurfaceRect(12600, World.width - 1, 0,
+        // Terre jusqu'aux nouvelles côtes est/sud, plages, mer.
+        setSurfaceRect(6400, 18599, 0, 14599, Mat.grass)
+        setSurfaceRect(0, 6399, 5120, 14599, Mat.grass)
+        setSurfaceRect(18600, 18799, 0, 14799, Mat.sand)
+        setSurfaceRect(18800, World.width - 1, 0,
                        World.depth - 1, Mat.water)
-        setSurfaceRect(0, 12399, 9800, 9999, Mat.sand)
-        setSurfaceRect(0, 12599, 10000, World.depth - 1,
+        setSurfaceRect(0, 18599, 14600, 14799, Mat.sand)
+        setSurfaceRect(0, 18799, 14800, World.depth - 1,
                        Mat.water)
-        // Champs de la Plaine Sud et de l'est : damier sentinelle.
+        // Champs en damier sentinelle, plaines sud et profonde.
         let fieldMats: [UInt8] = [Mat.grass, Mat.sand,
                                   Mat.grass, Mat.wood]
-        for fx in stride(from: 64, to: 512, by: 64) {
-            for fz in stride(from: 576, to: 768, by: 48) {
+        for fx in stride(from: 64, to: 960, by: 64) {
+            for fz in stride(from: 576, to: 1344, by: 48) {
                 let m = fieldMats[StreamWorld.pick(
                     ChunkCoord(x: fx / 32, z: fz / 32), 7, 4)]
                 setSurfaceRect(fx * 10, (fx + 62) * 10,
                                fz * 10, (fz + 46) * 10, m)
             }
         }
-        // Routes de liaison et ponts sur les chenaux : le cœur
-        // historique reste relié à chaque quartier streamé.
-        road(6080, 12159, 3040, 3119)          // pont est z=304
-        road(3040, 3119, 4480, 9279)           // pont sud x=304
-        road(6400, 12159, 1760, 1839)          // axe Port/Ville Haute
-        road(7840, 7919, 640, 9279)            // axe nord-sud ouest
-        road(10400, 10479, 640, 9279)          // axe nord-sud est
-        road(640, 12159, 7520, 7599)           // axe sud
-        road(6400, 12159, 4480, 4559)          // axe forêt/lac
+        // Routes de liaison et ponts sur les chenaux historiques,
+        // axes prolongés jusqu'aux nouveaux quartiers.
+        road(6080, 18159, 3040, 3119)          // pont est z=304
+        road(3040, 3119, 4480, 14159)          // pont sud x=304
+        road(6400, 18159, 1760, 1839)          // axe Port/Ville Haute
+        road(7840, 7919, 640, 14159)           // axe nord-sud ouest
+        road(10400, 10479, 640, 14159)         // axe nord-sud est
+        road(640, 18159, 7520, 7599)           // axe sud
+        road(6400, 18159, 4480, 4559)          // axe forêt/lac
+        road(14000, 14079, 640, 14159)         // axe Ville Neuve
+        road(16400, 16479, 640, 14159)         // axe Cimes/Cap
+        road(640, 18159, 11200, 11279)         // axe Station du Large
+        road(640, 18159, 13200, 13279)         // axe sud profond
+        // Diagonale en escalier Ville Neuve -> Cap Lointain :
+        // segments sentinelles, rue irrégulière à l'échelle map.
+        var diag = 0
+        while diag < 24 {
+            let dx = 11840 + diag * 260
+            let dz = 1920 + diag * 460
+            road(dx, dx + 339, dz, dz + 79)
+            diag += 1
+        }
         // Tabliers des ponts au-dessus de l'eau des chenaux.
         fill(6080, 6599, sg, sg, 3040, 3119, Mat.concrete)
         fill(3040, 3119, sg, sg, 4480, 5599, Mat.concrete)
@@ -131,10 +239,36 @@ extension World {
             fill(3068, 3091, sg - 18, sg - 1, pz, pz + 19,
                  Mat.concrete)
         }
-        // Silhouettes HLOD des quartiers lointains : visibles
-        // dans la brume avant génération, remplacées par les
-        // vrais bâtiments dans l'anneau.
-        for district in StreamWorld.districts {
+        // Silhouettes HLOD par lot urbain : la skyline dense et
+        // irrégulière existe de loin, zéro brique allouée, et la
+        // génération réelle reprend exactement ces volumes.
+        for district in StreamWorld.districts
+        where district.kind == "ville" || district.kind == "station"
+            || district.kind == "cap" {
+            for cz in district.minChunkZ...district.maxChunkZ {
+                for cx in district.minChunkX...district.maxChunkX {
+                    let chunk = ChunkCoord(x: cx, z: cz)
+                    for lot in StreamWorld.urbanLots(chunk)
+                    where !lot.isPark {
+                        let w = Float(lot.x1 - lot.x0 + 1) / 10
+                        let d = Float(lot.z1 - lot.z0 + 1) / 10
+                        let shade = 0.46
+                            + Float(lot.wallIndex) * 0.05
+                        landmark(
+                            Float(cx * 32) + Float(lot.x0 + lot.x1 + 1) / 20,
+                            Float(cz * 32) + Float(lot.z0 + lot.z1 + 1) / 20,
+                            w, Float(lot.height) / 10, d,
+                            SIMD4(shade, shade + 0.01,
+                                  shade + 0.03, 1))
+                    }
+                }
+            }
+        }
+        // Silhouettes des autres quartiers (port, forêt, lac,
+        // plaine) : volumes repères dans la brume.
+        for district in StreamWorld.districts
+        where district.kind != "ville" && district.kind != "station"
+            && district.kind != "cap" {
             let cx = Float(district.minChunkX
                 + district.maxChunkX + 1) * 16
             let cz = Float(district.minChunkZ
@@ -147,12 +281,12 @@ extension World {
                      SIMD4(0.55, 0.56, 0.58, 1))
             landmark(cx + w / 4, cz - d / 5, w / 3, 20, d / 3,
                      SIMD4(0.48, 0.50, 0.54, 1))
-            landmark(cx + w / 5, cz + d / 4, w / 3.4, 10, d / 3.4,
-                     SIMD4(0.60, 0.58, 0.54, 1))
         }
-        // Phare du Cap : silhouette repère dès le cœur.
+        // Phares repères dès le cœur.
         landmark(1104, 816, 6, 15, 6, SIMD4(0.92, 0.90, 0.86, 1))
+        landmark(1744, 1280, 6, 15, 6, SIMD4(0.92, 0.90, 0.86, 1))
         marker("property-villa-cap", 1092, 3.3, 824)
+        marker("property-villa-cap-lointain", 1744, 3.3, 1296)
     }
 
     /// Chunks streamés dans un rectangle mètres (anneau joueur).
@@ -160,9 +294,9 @@ extension World {
                                 minZ: Float, maxZ: Float))
         -> [ChunkCoord] {
         let cx0 = max(0, Int(rect.minX / 32))
-        let cx1 = min(39, Int(rect.maxX / 32))
+        let cx1 = min(World.width / 320 - 1, Int(rect.maxX / 32))
         let cz0 = max(0, Int(rect.minZ / 32))
-        let cz1 = min(31, Int(rect.maxZ / 32))
+        let cz1 = min(World.depth / 320 - 1, Int(rect.maxZ / 32))
         guard cx1 >= cx0, cz1 >= cz0 else { return [] }
         var out: [ChunkCoord] = []
         for cz in cz0...cz1 {
@@ -235,31 +369,90 @@ extension World {
         let ox = chunk.x * 320, oz = chunk.z * 320
         let walls: [UInt8] = [Mat.wallWhite, Mat.brick,
                               Mat.plaster, Mat.concrete]
-        // Quatre lots 14x14 m, rues piétonnes entre eux.
-        for lot in 0..<4 {
-            let lx = ox + 16 + (lot % 2) * 160
-            let lz = oz + 16 + (lot / 2) * 160
-            guard lotFree(x0: lx, x1: lx + 139,
-                          z0: lz, z1: lz + 139) else { continue }
-            let height = 40 + StreamWorld.pick(
-                chunk, 100 + lot, 6) * 10
-            let wall = walls[StreamWorld.pick(
-                chunk, 200 + lot, walls.count)]
-            building(lx, lx + 139, lz, lz + 139, height: height,
-                     wall: wall, roof: Mat.roof,
-                     name: "\(district.title) \(chunk.x)-\(chunk.z)-\(lot)")
-            // Intérieur après architecture : mobilier bas, jamais
-            // devant la porte sud (centre du lot).
-            table(lx + 18, lx + 58, lz + 18, lz + 38,
-                  sg + 1, sg + 11, Mat.wood)
-            bed(lx + 92, lz + 16, sg + 1, Mat.fabric)
-            bookshelfZ(lx + 16, lx + 76, sg + 1, lz + 14)
-            plant(lx + 120, lz + 116, sg + 1)
+        let lots = StreamWorld.urbanLots(chunk)
+        // Rues du chunk : diagonale en escalier ou place pavée,
+        // trottoirs sentinelles entre les lots irréguliers.
+        let pattern = StreamWorld.pick(chunk, 42, 5)
+        if pattern == 3 {
+            var step = 0
+            while step < 8 {
+                road(ox + step * 40, ox + step * 40 + 79,
+                     oz + step * 40, oz + step * 40 + 79)
+                step += 1
+            }
+        } else if pattern == 4 {
+            setSurfaceRect(ox + 96, ox + 223, oz + 96, oz + 223,
+                           Mat.pavement)
         }
+        setSurfaceRect(ox, ox + 319, oz + 156, oz + 163,
+                       Mat.pavement)
+        // Un commerce fonctionnel par chunk urbain : rez-de-
+        // chaussée vitrine + auvent + enseigne + marqueur prompt.
+        let shopLot = lots.indices.first {
+            !lots[$0].isPark
+                && StreamWorld.pick(chunk, 900, max(1, lots.count))
+                    == $0
+        } ?? lots.indices.first { !lots[$0].isPark }
+        for (index, lot) in lots.enumerated() {
+            let lx = ox + lot.x0, lz = oz + lot.z0
+            let lx1 = ox + lot.x1, lz1 = oz + lot.z1
+            guard lotFree(x0: lx, x1: lx1, z0: lz, z1: lz1)
+            else { continue }
+            if lot.isPark {
+                // Parc/place : pelouse, arbres, bancs, lampadaires.
+                setSurfaceRect(lx, lx1, lz, lz1, Mat.grass)
+                tree(lx + 24, lz + 24)
+                tree(lx1 - 24, lz1 - 24)
+                table(lx + 40, lx + 70, lz + 40, lz + 50,
+                      sg + 1, sg + 6, Mat.wood)
+                lampPost((lx + lx1) / 2, (lz + lz1) / 2, sg + 1)
+                plant(lx + 16, lz1 - 20, sg + 1)
+                continue
+            }
+            building(lx, lx1, lz, lz1, height: lot.height,
+                     wall: walls[lot.wallIndex], roof: Mat.roof,
+                     name: "\(district.title) \(chunk.x)-\(chunk.z)-\(index)")
+            // Intérieur après architecture, hors escalier ouest
+            // et hors porte sud.
+            table(lx + 34, min(lx + 74, lx1 - 18), lz + 18,
+                  lz + 38, sg + 1, sg + 11, Mat.wood)
+            if lx1 - lx >= 110 {
+                bed(lx1 - 30, lz + 16, sg + 1, Mat.fabric)
+                bookshelfZ(lx + 34, min(lx + 94, lx1 - 18),
+                           sg + 1, lz + 14)
+            }
+            plant(lx1 - 16, lz1 - 20, sg + 1)
+            if index == shopLot {
+                let kind = StreamWorld.shopKinds[
+                    StreamWorld.pick(chunk, 901,
+                                     StreamWorld.shopKinds.count)]
+                // Vitrine sud, auvent rouge, comptoir, étagères.
+                let doorX = (lx + lx1) / 2
+                fill(lx + 12, lx1 - 12, sg + 2, sg + 20,
+                     lz1 - 1, lz1, Mat.glass)
+                fill(doorX - 6, doorX + 5, sg + 1, sg + 22,
+                     lz1 - 1, lz1, Mat.air)
+                fill(lx + 8, lx1 - 8, sg + 23, sg + 24,
+                     lz1 + 1, lz1 + 12, Mat.red)
+                table(lx + 24, lx1 - 24, lz1 - 34, lz1 - 24,
+                      sg + 1, sg + 10, Mat.woodDark)
+                bookshelfZ(lx + 20, min(lx + 90, lx1 - 20),
+                           sg + 1, lz + 30)
+                crate(lx + 18, sg + 1, lz1 - 52, 10)
+                marker("shop-\(kind)-\(chunk.x)-\(chunk.z)",
+                       Float(doorX) / 10, World.groundMeters,
+                       Float(lz1 + 16) / 10)
+            }
+        }
+        // Props de rue bornés : lampadaires, arbres, caisses.
+        lampPost(ox + 24, oz + 160, sg + 1)
+        lampPost(ox + 296, oz + 160, sg + 1)
         lampPost(ox + 160, oz + 24, sg + 1)
         lampPost(ox + 160, oz + 296, sg + 1)
-        tree(ox + 24, oz + 160)
-        tree(ox + 296, oz + 160)
+        tree(ox + 24, oz + 24)
+        tree(ox + 296, oz + 296)
+        crate(ox + 282, sg + 1, oz + 36, 10)
+        plant(ox + 36, oz + 282, sg + 1)
     }
 
     private func generatePortChunk(_ chunk: ChunkCoord,
@@ -383,8 +576,10 @@ extension World {
     private func generateCapChunk(_ chunk: ChunkCoord,
                                   _ district: StreamDistrict) {
         let ox = chunk.x * 320, oz = chunk.z * 320
-        // Phare rayé, repère du Cap, chunk du marqueur propriété.
-        if chunk.x == 34 && chunk.z == 25 {
+        // Phares rayés, repères des Caps, chunks des marqueurs
+        // propriétés (34,25 et 54,40).
+        if (chunk.x == 34 && chunk.z == 25)
+            || (chunk.x == 54 && chunk.z == 40) {
             // Hauteur monde 19,2 m : phare 13 m, 3 bandes.
             for level in 0..<3 {
                 let m: UInt8 = level % 2 == 0
@@ -424,35 +619,51 @@ extension World {
         let cz = Float(chunk.z * 32 + 16)
         // Butin nommé par chunk : pris une fois, jamais refarmé,
         // persistance par nom dans le delta global.
-        if StreamWorld.pick(chunk, 1200, 2) == 0 {
+        if StreamWorld.pick(chunk, 1200, 3) != 0 {
+            let name = "Butin \(district.title) \(chunk.x)-\(chunk.z)"
             loot.append(LootItem(
                 pos: SIMD3(cx, World.groundMeters + 1.1, cz + 13),
-                name: "Butin \(district.title) \(chunk.x)-\(chunk.z)",
-                value: 300 + StreamWorld.pick(chunk, 1201, 900)))
+                name: name,
+                value: 300 + StreamWorld.pick(chunk, 1201, 900),
+                taken: takenLootNames.contains(name)))
         }
-        if StreamWorld.pick(chunk, 1300, 4) == 0 {
+        if StreamWorld.pick(chunk, 1300, 3) == 0 {
             cameras.append(CameraUnit(
                 pos: SIMD3(cx + 14, 6.4, cz - 14),
                 baseYaw: Float.pi,
                 phase: Float(StreamWorld.pick(chunk, 1301, 60))
                     / 10))
         }
-        if StreamWorld.pick(chunk, 1400, 5) == 0 {
+        if StreamWorld.pick(chunk, 1400, 4) == 0 {
             propaneTanks.append(SIMD3(
                 cx - 13, World.groundMeters + 1.4, cz + 13))
             fill(chunk.x * 320 + 20, chunk.x * 320 + 26,
                  sg + 1, sg + 12, chunk.z * 320 + 286,
                  chunk.z * 320 + 292, Mat.red)
         }
+        if StreamWorld.pick(chunk, 1250, 4) == 0 {
+            let name = "Cache \(district.title) \(chunk.x)-\(chunk.z)"
+            loot.append(LootItem(
+                pos: SIMD3(cx - 11, World.groundMeters + 1.1,
+                           cz - 12),
+                name: name,
+                value: 500 + StreamWorld.pick(chunk, 1251, 1400),
+                taken: takenLootNames.contains(name)))
+        }
         // Véhicule garé sur l'aire du chunk, hors bâtiments :
         // coin sud-est dégagé par les générateurs.
-        if StreamWorld.pick(chunk, 1500, 3) == 0 {
-            let colors: [UInt8] = [Mat.blue, Mat.red, Mat.white,
-                                   Mat.yellow]
-            car(chunk.x * 320 + 272, chunk.z * 320 + 296,
-                sg + 1, alongX: true, length: 45, width: 18,
-                color: colors[StreamWorld.pick(chunk, 1501, 4)],
-                name: "Voiture \(district.title) \(chunk.x)-\(chunk.z)")
+        if StreamWorld.pick(chunk, 1500, 2) == 0 {
+            let name = "Voiture \(district.title) \(chunk.x)-\(chunk.z)"
+            // Véhicule déjà restauré par le trailer du delta :
+            // ne pas créer un doublon à sa place d'origine.
+            if !vehicles.contains(where: { $0.name == name }) {
+                let colors: [UInt8] = [Mat.blue, Mat.red, Mat.white,
+                                       Mat.yellow]
+                car(chunk.x * 320 + 272, chunk.z * 320 + 296,
+                    sg + 1, alongX: true, length: 45, width: 18,
+                    color: colors[StreamWorld.pick(chunk, 1501, 4)],
+                    name: name)
+            }
         }
     }
 }

@@ -304,6 +304,66 @@ extension World {
 
     // MARK: Construction / reconstruction
 
+    /// Fraction du battant ouvert reposant sur un sol solide
+    /// (dalle en baseY-1). Une porte terrasse ouverte vers
+    /// l'extérieur ou une porte de hall ouverte au-dessus d'une
+    /// trémie n'a aucun support : elle paraît volante.
+    private func doorOpenSupportFraction(_ door: Door) -> Float {
+        var supported = 0
+        var total = 0
+        for u in 0..<door.width {
+            let cell = DoorLeafCell(u: u, v: 0, w: 0,
+                                    material: Mat.air)
+            let c = doorCellCoord(door, cell, open: true)
+            total += 1
+            if Mat.isSolid(voxel(c.0, door.baseY - 1, c.2)) {
+                supported += 1
+            }
+        }
+        return total == 0 ? 0 : Float(supported) / Float(total)
+    }
+
+    /// Vrai si le battant ouvert recouvre l'emprise d'une volée
+    /// déclarée au même niveau : il barrerait la circulation.
+    private func doorOpenOverlapsStair(_ door: Door) -> Bool {
+        let a = doorCellCoord(
+            door, DoorLeafCell(u: 0, v: 0, w: 0,
+                               material: Mat.air), open: true)
+        let b = doorCellCoord(
+            door, DoorLeafCell(u: door.width - 1, v: 0, w: 0,
+                               material: Mat.air), open: true)
+        let minX = Float(min(a.0, b.0)) / 10
+        let maxX = Float(max(a.0, b.0) + 1) / 10
+        let minZ = Float(min(a.2, b.2)) / 10
+        let maxZ = Float(max(a.2, b.2) + 1) / 10
+        let base = Float(door.baseY) / 10
+        for spec in stairSpecs {
+            let yLo = min(spec.start.y, spec.end.y) - 0.2
+            let yHi = max(spec.start.y, spec.end.y) + 0.2
+            guard base >= yLo && base <= yHi else { continue }
+            let half = spec.widthMeters / 2
+            let sMinX = min(spec.start.x, spec.end.x) - half
+            let sMaxX = max(spec.start.x, spec.end.x) + half
+            let sMinZ = min(spec.start.z, spec.end.z) - half
+            let sMaxZ = max(spec.start.z, spec.end.z) + half
+            if minX < sMaxX && sMinX < maxX
+                && minZ < sMaxZ && sMinZ < maxZ {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Score d'une combinaison : air à destination, support du
+    /// battant ouvert, pénalité recouvrement d'escalier.
+    private func doorComboScore(_ door: Door, index: Int) -> Float {
+        let air = doorDestinationAirFraction(door, open: true)
+        let support = doorOpenSupportFraction(door)
+        var score = air + support * 0.35 - Float(index) * 0.02
+        if doorOpenOverlapsStair(door) { score -= 0.5 }
+        return score
+    }
+
     /// Les 4 combinaisons charnière/sens, préférée d'abord.
     private func doorCombos(_ door: Door) -> [Door] {
         var combos: [Door] = []
@@ -331,7 +391,7 @@ extension World {
         var bestAir: Float = 0
         for (i, combo) in doorCombos(definition).enumerated() {
             let air = doorDestinationAirFraction(combo, open: true)
-            let score = air - Float(i) * 0.02
+            let score = doorComboScore(combo, index: i)
             if score > bestScore {
                 bestScore = score
                 bestAir = air
@@ -408,6 +468,58 @@ extension World {
     /// reconstruites depuis la grille recollée (absentes = détruites,
     /// passages ouverts comme avant), celles des bâtiments neufs
     /// (aile est, pool house, orangeraie, galerie) sont posées.
+    /// Validation géométrique des portes posées : seuil sur sol
+    /// solide, montant charnière et linteau présents, battant
+    /// ouvert supporté et hors emprise d'escalier. Toute failure
+    /// devient une violation d'architecture nommée.
+    func validateDoorArchitecture() {
+        for door in doors where door.state == .closed
+            || door.state == .open {
+            var floorSolid = 0
+            for span in door.span0...door.span1 {
+                let thick = (door.wall0 + door.wall1) / 2
+                let m = door.axis == .x
+                    ? voxel(span, door.baseY - 1, thick)
+                    : voxel(thick, door.baseY - 1, span)
+                if Mat.isSolid(m) { floorSolid += 1 }
+            }
+            if Float(floorSolid) / Float(door.width) < 0.8 {
+                recordArchitectureViolation(
+                    "Porte sans sol au seuil: \(door.name)")
+            }
+            let jambSpan = door.hingeAtStart ? door.span0 - 1
+                                             : door.span1 + 1
+            let thick = (door.wall0 + door.wall1) / 2
+            var jamb = 0
+            for v in 0..<door.height {
+                let m = door.axis == .x
+                    ? voxel(jambSpan, door.baseY + v, thick)
+                    : voxel(thick, door.baseY + v, jambSpan)
+                if Mat.isSolid(m) { jamb += 1 }
+            }
+            var lintel = 0
+            for span in door.span0...door.span1 {
+                let m = door.axis == .x
+                    ? voxel(span, door.baseY + door.height, thick)
+                    : voxel(thick, door.baseY + door.height, span)
+                if Mat.isSolid(m) { lintel += 1 }
+            }
+            if Float(jamb) / Float(door.height) < 0.8
+                || Float(lintel) / Float(door.width) < 0.8 {
+                recordArchitectureViolation(
+                    "Porte sans encadrement: \(door.name)")
+            }
+            if doorOpenSupportFraction(door) < 0.5 {
+                recordArchitectureViolation(
+                    "Battant ouvert sans support: \(door.name)")
+            }
+            if doorOpenOverlapsStair(door) {
+                recordArchitectureViolation(
+                    "Battant ouvert sur escalier: \(door.name)")
+            }
+        }
+    }
+
     func buildDoors(placeLeaves: Bool = true) {
         doors = []
         for definition in World.estateDoorDefinitions() {
@@ -426,6 +538,7 @@ extension World {
                 doors.append(reconstructedDoor(definition))
             }
         }
+        validateDoorArchitecture()
     }
 
     /// Après chargement d'une grille (sandbox VMW1, map VMM1) :
@@ -834,9 +947,39 @@ extension World {
                                          ? bounds.minZ : bounds.minX)
             && candidate.wall1 <= (axis == .x
                                    ? bounds.maxZ : bounds.maxX)
-        guard spanIn, wallIn, baseY >= World.groundY + 1,
+        guard spanIn, wallIn, baseY >= 6,
               baseY + height <= World.height - 6,
               !doorFrameOverlaps(candidate) else { return nil }
+        // Encadrement réel exigé : sol sous le seuil, au moins un
+        // montant et un linteau solides. Une porte du créateur ne
+        // flotte plus dans l'air ni sans support.
+        func frameSolid(span: Int, y: Int) -> Bool {
+            let thick = (candidate.wall0 + candidate.wall1) / 2
+            let m = axis == .x ? voxel(span, y, thick)
+                               : voxel(thick, y, span)
+            return Mat.isSolid(m)
+        }
+        var floorCount = 0
+        var lintelCount = 0
+        for span in candidate.span0...candidate.span1 {
+            if frameSolid(span: span, y: baseY - 1) {
+                floorCount += 1
+            }
+            if frameSolid(span: span, y: baseY + height) {
+                lintelCount += 1
+            }
+        }
+        func jambCount(_ span: Int) -> Int {
+            var n = 0
+            for v in 0..<height
+            where frameSolid(span: span, y: baseY + v) { n += 1 }
+            return n
+        }
+        guard Float(floorCount) / Float(width) >= 0.8,
+              Float(lintelCount) / Float(width) >= 0.8,
+              max(jambCount(candidate.span0 - 1),
+                  jambCount(candidate.span1 + 1)) * 5 >= height * 4
+        else { return nil }
 
         var changes: [EditorVoxelChange] = []
         // Perce l'ouverture dans l'épaisseur du mur.
@@ -862,7 +1005,7 @@ extension World {
         var bestAir: Float = 0
         for (i, combo) in doorCombos(candidate).enumerated() {
             let air = doorDestinationAirFraction(combo, open: true)
-            let score = air - Float(i) * 0.02
+            let score = doorComboScore(combo, index: i)
             if score > bestScore {
                 bestScore = score
                 bestAir = air

@@ -43,7 +43,7 @@ for person in ["Sacha Morel", "Milo", "Nora Haddad", "Viktor Krol",
                "Élise Varenne", "Marc Delorme", "Zénith BTP"]:
     check(person in campaign, f"personnage : {person}")
 check(campaign.count("MailDef(id:") >= 10, "au moins 10 mails")
-check(campaign.count("ShopItem(id:") == 13, "13 articles boutique (armes incluses)")
+check(campaign.count("ShopItem(id:") == 15, "15 articles boutique (armes + soin/snack)")
 check("settledAttempts" in campaign, "règlement idempotent")
 check("campagne-secours.json" in read(
           "VoxelMouche/StorageGameCenter.swift"),
@@ -217,30 +217,34 @@ check(not unreachable,
 # --- Ajouts 2026-12-22 ---
 types = read("VoxelMouche/Types.swift")
 audio = read("VoxelMouche/Audio.swift")
-check("static let width = 12800" in world
-      and "static let depth = 10240" in world,
-      "map énorme 1280x1024 m = x4 surface vs 640x512")
-check(1280 * 1024 == 4 * 640 * 512, "surface x4 prouvée")
-brick_count = 800 * 12 * 640
-check(brick_count == 6_144_000, "6 144 000 briques indexées")
-check(brick_count * 2 == 12_288_000,
-      "index GPU 12 288 000 octets (~11,7 Mio)")
-check(brick_count * 5 == 30_720_000,
-      "index CPU états/slots/recettes ~29,3 Mio")
-check(brick_count * 4 == 24_576_000,
-      "hashes pristine 32 bits ~23,4 Mio")
+check("static let width = 19200" in world
+      and "static let depth = 15360" in world,
+      "map énorme 1920x1536 m = x2,25 surface vs 1280x1024")
+check(1920 * 1536 * 4 == 9 * 1280 * 1024, "surface x2,25 prouvée")
+brick_count = 1200 * 12 * 960
+check(brick_count == 13_824_000, "13 824 000 briques indexées")
+check(brick_count * 2 == 27_648_000,
+      "index GPU 27 648 000 octets (~26,4 Mio)")
+check("brickCodes" in world and "brickStates" not in world,
+      "index CPU code combiné UInt16 (pas trio 5 octets)")
+check(brick_count * 2 == 27_648_000,
+      "index CPU code combiné ~26,4 Mio")
+check("brickHash16" in world and "[UInt16]" in gvc,
+      "hashes pristine 16 bits ~26,4 Mio")
 check(6000 * 4096 * 2 == 49_152_000,
       "plafond briques CPU+GPU ~46,9 Mio au pire")
-check("centerX < 39" in worlds and "centerZ < 31" in worlds,
-      "chunks 40x32=1280, fenêtre 3x3 anneau 5x5")
+check("World.width / 320 - 1" in worlds
+      and "World.depth / 320 - 1" in worlds,
+      "chunks 60x48=2880, fenêtre 3x3 anneau 5x5")
 check("buildCapSaphirExpansion" in worlds
       and "Villa du Sud" in worlds and "ferme" in worlds.lower(),
       "expansion est/sud quartiers espacés")
-check("w == 6400 && d == 5120" in world
+check("w == 12800 && d == 10240" in world
+      and "w == 6400 && d == 5120" in world
       and "w == 3200 && d == 2560" in world
       and "w == 1600 && d == 1280" in world
       and "oldBrickWidth = 100" in world,
-      "migration sauvegardes/deltas 640x512, 320x256 et 160x128 nord-ouest")
+      "migration sauvegardes/deltas 1280x1024, 640x512, 320x256, 160x128 nord-ouest")
 # Menu / fuite / rester
 check("Retour au QG" in gvc and "pauseHQButton" in gvc,
       "bouton Retour QG séparé pause")
@@ -280,7 +284,7 @@ for sound in ['"gunshot"', '"gunshot-heavy"', '"knife"',
               '"reload"', '"hurt"']:
     check(f'add({sound}' in audio, f"son procédural {sound}")
 # Propriétés QG + PC déplacés
-check(campaign.count("PropertyDef(id:") == 9, "9 propriétés")
+check(campaign.count("PropertyDef(id:") == 10, "10 propriétés")
 check("activeHQ" in campaign and "ownsProperty" in campaign,
       "propriété possédée + QG actif persistés (flags)")
 check("onBuyProperty" in pc and "refreshProperties" in pc,
@@ -390,7 +394,7 @@ check("(y >> 4) <= 2" in world,
       "toit sentinelle en hauteur plus immortel (piliers)")
 check("budgetExhausted" in world,
       "graines effondrement non consommées au budget")
-check("packed & 16383" in world, "pack collapse 14 bits (1280 m)")
+check("packed & 32767" in world and "(z << 15)" in world, "pack collapse x15/z14 bits (1920x1536 m)")
 # Éviction chunks RLE simulée + codée
 def rle_encode(data):
     out, i = [], 0
@@ -416,7 +420,7 @@ for token in ["evictedBricks", "updateChunkResidency",
 check("updateChunkResidency" in gvc,
       "résidence anneau branchée contrôleur")
 shader = read("VoxelMouche/Shaders.metal")
-check("p.z > 1000.0" in shader and "p.x > 1260.0" in shader,
+check("p.z > 1480.0" in shader and "p.x > 1880.0" in shader,
       "mer analytique repoussée nouvelle géographie")
 check("Barrage Delorme" in worlds,
       "fourgons statiques Contrat 05 non poursuivants")
@@ -685,13 +689,13 @@ for _x0, _x1, _z0, _z1 in _districts:
             if (_cx, _cz) in _cells:
                 _overlap = True
             _cells.add((_cx, _cz))
-check(len(_districts) == 7 and not _overlap
-      and all(0 <= c[0] < 40 and 0 <= c[1] < 32 for c in _cells),
-      f"7 quartiers streamés sans chevauchement ({len(_cells)} chunks)")
+check(len(_districts) == 16 and not _overlap
+      and all(0 <= c[0] < 60 and 0 <= c[1] < 48 for c in _cells),
+      f"16 quartiers streamés sans chevauchement ({len(_cells)} chunks)")
 # Budgets pire cas chiffrés (iPad 9) : index CPU+GPU, hashes,
 # briques plafond CPU+atlas, snapshots évincés bornés.
-_budget = (brick_count * 5 + brick_count * 2 + brick_count * 4
-           + 6000 * 4096 * 2 + 24 * 1024 * 1024)
+_budget = (brick_count * 2 + brick_count * 2 + brick_count * 2
+           + 6000 * 4096 * 2 + 12 * 1024 * 1024)
 check(_budget < 150 * 1024 * 1024,
       f"budget monde pire cas {_budget / 1048576:.0f} Mio < 150 Mio")
 # Simulation streaming : traversée est 1280 m à 27 m/s, anneau
@@ -700,9 +704,9 @@ check(_budget < 150 * 1024 * 1024,
 _gen = set()
 _t = 0.0
 _ok_stream = True
-while _t < 1280 / 27:
+while _t < 1920 / 27:
     _px = 27 * _t
-    _ccx = min(39, int(_px / 32))
+    _ccx = min(59, int(_px / 32))
     _want = [(_cx, _cz) for _cx in range(_ccx - 2, _ccx + 3)
              for _cz in range(3, 8) if (_cx, _cz) in _cells
              and (_cx, _cz) not in _gen]
@@ -750,9 +754,141 @@ check(all(all(c in _rooms for c in conns)
       "connexions villa toutes vers des pièces existantes")
 _doors = villa.count('d("Aile est') + villa.count('d("Palier aile est"') \
     + villa.count('d("Sous-sol aile est')
-check(_doors == 17, f"17 portes aile est définies ({_doors})")
+check(_doors == 16, f"16 portes aile est définies ({_doors}, fente escalier remplace porte réserve)")
 check("Pièce inaccessible" in world and "registerRoom" in world,
       "BFS pièces aussi en runtime validateArchitecture")
+
+# --- Retours device 2026-12-23 10:42 : escaliers, portes,
+# mini-map, map irrégulière chargée ---
+doors_swift = read("VoxelMouche/Doors.swift")
+minimap = read("VoxelMouche/MiniMap.swift")
+# Fentes de hauteur libre cloison z52 : géométrie simulée.
+# Volée hall sous-sol : marche à z52 pieds 1,7 m, fente y17-34
+# => hauteur libre 1,8 m exactement capsule.
+check("(762, 780, 17, 34)" in villa
+      and "(730, 748, 31, floorY - 1)" in villa
+      and "(1120, 1138, 17, 34)" in villa
+      and "(1144, 1162, 66, upperY - 1)" in villa,
+      "fentes hauteur libre des 4 volées traversant z=52 m")
+def _headroom(feet_y, opening_y0, opening_y1):
+    return (opening_y1 + 1 - feet_y) / 10
+check(_headroom(17, 17, 34) >= 1.8
+      and _headroom(31, 31, 39) >= 0.9
+      and _headroom(66, 66, 70) >= 0.5,
+      "hauteur libre simulée aux croisements de cloison")
+for token in ["volée sans support", "hauteur libre < 1,8 m",
+              "contremarche > 0,55 m"]:
+    check(token in world, f"validation volée échantillonnée : {token}")
+for token in ["doorOpenSupportFraction", "doorOpenOverlapsStair",
+              "validateDoorArchitecture",
+              "Battant ouvert sans support",
+              "Porte sans sol au seuil",
+              "Encadrement réel exigé"]:
+    check(token in doors_swift, f"portes support/encadrement : {token}")
+check('d("Garage passerelle", .z, 520, 498, g + 33' in villa,
+      "seuil garage passerelle affleurant dalle")
+check("Marches de l'accès couvert" in villa,
+      "marches accès couvert vers seuil villa")
+check("wardrobeZ(360, 385" in villa,
+      "armoire garage raccourcie, approche escalier libre")
+# Mini-map : nord fixe, épinglage, échelles, toggle, 10 Hz,
+# géométrie HUD iPhone/iPad sans masquer saut/hotbar.
+for token in ["MiniMapView", "nord en haut", "clampToEdge",
+              "radiusMeters", "alertLevel"]:
+    check(token in minimap, f"mini-map : {token}")
+for token in ["devMiniMapEnabled", "vm.devMiniMap",
+              "refreshMiniMapVisibility", "updateMiniMap",
+              "miniMapTimer >= 0.1", "devToggleMiniMap"]:
+    check(token in gvc, f"mini-map contrôleur : {token}")
+def _minimap_rect(scale, safe_h):
+    top = 76 * scale
+    size = 124 * scale
+    jump_top = safe_h - 12 - 56 * scale - 8 - 48 * scale
+    return top + size, jump_top
+for _scale, _h, _label in [(1.0, 370, "iPhone 13"),
+                           (1.15, 800, "iPad 9")]:
+    _bottom, _jump = _minimap_rect(_scale, _h)
+    check(_bottom < _jump,
+          f"mini-map {_label} au-dessus du saut ({_bottom:.0f}<{_jump:.0f})")
+check("interiorFactor > 0.5 ? 70 : 140" in gvc
+      and "drivingIndex != nil ? 260" in gvc,
+      "échelle mini-map intérieur/extérieur/véhicule")
+# Densité irrégulière simulée : réplique du hash/layout Swift.
+def _hash(cx, cz, seed):
+    h = (cx * 374761393 + cz * 668265263
+         + seed * 2246822519) & 0xFFFFFFFF
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+    return h ^ (h >> 16)
+def _pick(cx, cz, seed, count):
+    return _hash(cx, cz, seed) % count
+def _lots(cx, cz):
+    pattern = _pick(cx, cz, 42, 5)
+    lots = []
+    z = 12 + _pick(cx, cz, 43, 14)
+    row = 0
+    while z < 258:
+        depth = 66 + _pick(cx, cz, 100 + row * 7, 42)
+        x = 12 + _pick(cx, cz, 200 + row * 11, 18)
+        col = 0
+        while x < 258:
+            width = 66 + _pick(cx, cz, 300 + row * 13 + col * 17, 42)
+            x1 = min(307, x + width)
+            z1 = min(307, z + depth)
+            if x1 - x >= 58 and z1 - z >= 58:
+                ccx, ccz = (x + x1) // 2, (z + z1) // 2
+                if not (pattern == 3 and abs(ccx - ccz) < 34):
+                    lots.append((x, z, x1, z1,
+                                 36 + _pick(cx, cz,
+                                            400 + row * 19 + col * 23,
+                                            8) * 8,
+                                 pattern == 4
+                                 and abs(ccx - 160) < 62
+                                 and abs(ccz - 160) < 62
+                                 or _pick(cx, cz,
+                                          600 + row * 37 + col * 41,
+                                          7) == 0))
+            x = x1 + 20 + _pick(cx, cz, 700 + row * 43 + col * 47, 16)
+            col += 1
+        z += depth + 20 + _pick(cx, cz, 800 + row * 53, 16)
+        row += 1
+    return lots
+_sample = [_lots(cx, cz) for cx in range(38, 48)
+           for cz in range(2, 10)]
+_buildings = [lot for lots in _sample for lot in lots if not lot[5]]
+_parks = [lot for lots in _sample for lot in lots if lot[5]]
+_widths = {lot[2] - lot[0] for lot in _buildings}
+_heights = {lot[4] for lot in _buildings}
+check(len(_buildings) / len(_sample) >= 3.5,
+      f"densité urbaine {len(_buildings)/len(_sample):.1f} bâtiments/chunk")
+check(len(_widths) >= 12 and len(_heights) >= 5,
+      f"lots irréguliers : {len(_widths)} largeurs, {len(_heights)} hauteurs")
+check(len(_parks) > 0, "parcs/places dans les chunks urbains")
+for token in ["urbanLots", "shopKinds", "shop-\\(kind)",
+              "Vitrine sud", "Diagonale en escalier"]:
+    check(token in stream, f"densité/commerces stream : {token}")
+for token in ["nearbyStreamShop", "openPhysicalShop",
+              "Épicerie de quartier", "Quincaillerie",
+              "Pharmacie", "Café du coin", "Garage de quartier",
+              '"soin"', '"snack"', "Passant",
+              "people.count < 28"]:
+    check(token in gvc or token in campaign,
+          f"commerces/passants fonctionnels : {token}")
+check("property-villa-cap-lointain" in stream
+      and "villa-cap-lointain" in campaign,
+      "propriété Cap Lointain QG+PC")
+check("takenLootNames" in world
+      and "taken: takenLootNames.contains(name)" in stream
+      and "!vehicles.contains(where: { $0.name == name })" in stream,
+      "entités streamées : butin pris et véhicule restauré non dupliqués")
+check("activeMarkerID" in gvc
+      and "campaign.state.activeHQ == \"villa\"" in gvc,
+      "mini-map : marqueur PC villa jamais faux QG")
+check(gvc.count("130 * 130") >= 3,
+      "culling boîtes butin/caméras/panneaux à 130 m")
+check("builderVersion = 29" in read(
+    "VoxelMouche/StorageGameCenter.swift"),
+    "builderVersion incrémentée (cache pristine invalidé)")
+
 
 print()
 if failures:

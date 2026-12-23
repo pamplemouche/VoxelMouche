@@ -1661,7 +1661,7 @@ float3 decorColor(float3 roMeters, float3 rd, constant Uniforms &u,
             float3 p = roMeters + rd * t;
             // Mer analytique : côtes sud/est de la map
             // 1280x1024 et chenaux historiques du cœur 640x512.
-            bool sea = p.z > 1000.0 || p.x > 1260.0
+            bool sea = p.z > 1480.0 || p.x > 1880.0
                 || p.x < -6.0 || p.z < -6.0
                 || (p.z > 450.0 && p.z < 512.0 && p.x < 640.0)
                 || (p.x > 615.0 && p.x < 640.0 && p.z < 450.0);
