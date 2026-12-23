@@ -970,6 +970,98 @@ for _name, _x, _z in [("concessionnaire", 209, 133),
           f"traversée villa -> {_name} : {_dist:.0f} m dans la map")
 
 
+
+# --- Reset complet 2026-12-23 12:04 : ravage pré-update survivant ---
+# Cause prouvée : reset supprimait le delta canonique
+# Sauvegardes/delta-*.bin mais pas l'ancien fichier racine
+# Documents/voxelmouche-*-delta.bin ; UserStorage.migrate le
+# recopait au chargement suivant et la migration hub se
+# réappliquait. Seuls les dégâts post-mise-à-jour (canonique
+# seul) resettaient.
+for token in ["removeDelta", "removeChunkDeltas",
+              "deltaLegacyURL", "deltaCanonicalURL",
+              "voxelmouche-"]:
+    check(token in storage, f"reset complet stockage : {token}")
+check("appendingPathExtension(\"migrated\")" in storage
+      and "ne jamais recopier" in storage,
+      "migrate ne recopie plus après archivage .migrated")
+_reset = gvc.split("func performMapReset")[1].split(
+    "MARK: Réparation par chunk")[0]
+for token in ['removeDelta(kind: "openworld")',
+              'removeChunkDeltas(kind: "openworld")',
+              'removeDelta(kind: "hub")',
+              "generateStreamChunk(chunk)",
+              "takenLootNames = world.takenLootNames",
+              "world.vehicles.removeAll",
+              "settleAllVoxelBodies()"]:
+    check(token in _reset, f"reset complet périmètres : {token}")
+check("removeItem(\n                at: deltaURL" not in gvc
+      and "at: deltaURL(kind:" not in gvc,
+      "aucune suppression delta canonique seule restante")
+# Simulation fichiers : migration puis reset chaque périmètre,
+# rechargement + redémarrage (migrate rejoué) sans résurrection.
+def _migrate_sim(files, kind):
+    canon = f"Sauvegardes/delta-{kind}.bin"
+    legacy = f"Documents/voxelmouche-{kind}-delta.bin"
+    if canon not in files and canon + ".migrated" not in files \
+            and legacy in files:
+        files[canon] = files[legacy]
+    return files.get(canon)
+def _remove_delta_sim(files, kind):
+    for base in [f"Sauvegardes/delta-{kind}.bin",
+                 f"Documents/voxelmouche-{kind}-delta.bin"]:
+        files.pop(base, None)
+        files.pop(base + ".migrated", None)
+def _seed_files():
+    return {
+        # Pré-update : racine Documents seulement.
+        "Documents/voxelmouche-openworld-delta.bin": "ancien-ville",
+        "Documents/voxelmouche-hub-villa-delta.bin": "ancien-villa",
+        # Post-update : canonique + archive + chunks streamés.
+        "Sauvegardes/delta-openworld.bin": "ancien+nouveau",
+        "Sauvegardes/delta-hub-villa.bin.migrated": "ancien-villa",
+        "Sauvegardes/chunk-openworld-40-5.bin": "chunk-ville",
+        "Sauvegardes/chunk-openworld-34-25.bin": "chunk-cap",
+        "Sauvegardes/campagne.json": "cash-proprietes",
+    }
+for _scope in ["ville", "ville+qg"]:
+    _f = _seed_files()
+    _remove_delta_sim(_f, "openworld")
+    _remove_delta_sim(_f, "hub")
+    _remove_delta_sim(_f, "hub-villa")
+    _f = {k: v for k, v in _f.items()
+          if not k.startswith("Sauvegardes/chunk-openworld-")}
+    # Rechargement puis redémarrage : migrate rejoué deux fois.
+    check(_migrate_sim(_f, "openworld") is None
+          and _migrate_sim(_f, "hub-villa") is None
+          and _migrate_sim(_f, "openworld") is None
+          and _f.get("Sauvegardes/campagne.json")
+          == "cash-proprietes",
+          f"reset {_scope} : pré+post update effacés, "
+          "aucune résurrection, progression intacte")
+# QG seul : hub legacy/archive effacés, delta ville réécrit avec
+# zone QG pristine (ravage villa retiré, dégâts ville gardés),
+# delta chunk du périmètre effacé, chunk hors périmètre gardé.
+_f = _seed_files()
+_remove_delta_sim(_f, "hub")
+_remove_delta_sim(_f, "hub-villa")
+_f["Sauvegardes/delta-openworld.bin"] = "ville-sans-villa"
+_f.pop("Sauvegardes/chunk-openworld-34-25.bin")
+check(_migrate_sim(_f, "hub-villa") is None
+      and _f["Sauvegardes/delta-openworld.bin"]
+      == "ville-sans-villa"
+      and "Sauvegardes/chunk-openworld-40-5.bin" in _f
+      and "Sauvegardes/chunk-openworld-34-25.bin" not in _f,
+      "reset QG seul : villa pristine, ville intacte, "
+      "chunk périmètre effacé")
+# Migration seule (sans reset) : archive présente, legacy ne
+# recopie plus, ravage conservé une seule fois dans openworld.
+_f = _seed_files()
+_f.pop("Sauvegardes/delta-hub-villa.bin", None)
+check(_migrate_sim(_f, "hub-villa") is None,
+      "migration archivée : legacy jamais recopié/réappliqué")
+
+
 print()
 if failures:
     print(f"{len(failures)} ÉCHEC(S)")

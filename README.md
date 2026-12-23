@@ -122,7 +122,9 @@ Varenne tient les docks.
   propriétés, contrats, trophées, inventaire et munitions
   conservés ; dégâts, véhicules et butins du périmètre perdus,
   véhicules du concessionnaire achetés réapparaissent, respawn
-  sûr).
+  sûr). Le reset efface aussi les deltas d'avant le monde
+  unifié (ancien fichier racine Documents et archives
+  `.migrated`) : aucun ravage ne ressuscite au rechargement.
 
 ## Fonctionnalités (V1)
 

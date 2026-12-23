@@ -8235,6 +8235,20 @@ extension GameViewController {
         for property in CampaignCatalog.properties {
             let legacyKind = property.id == "hangar"
                 ? "hub" : "hub-\(property.id)"
+            // Déjà migré et archivé : l'ancien fichier racine ne
+            // doit plus jamais être recopié ni réappliqué (il
+            // faisait survivre le ravage d'avant la mise à jour
+            // à chaque reset). L'archive canonique fait foi.
+            let archive = UserStorage
+                .deltaCanonicalURL(kind: legacyKind)
+                .appendingPathExtension("migrated")
+            if FileManager.default.fileExists(
+                atPath: archive.path) {
+                try? FileManager.default.removeItem(
+                    at: UserStorage.deltaLegacyURL(
+                        kind: legacyKind))
+                continue
+            }
             let url = deltaURL(kind: legacyKind)
             guard let data = try? Data(contentsOf: url) else {
                 continue
@@ -8261,6 +8275,22 @@ extension GameViewController {
             let archive = url.appendingPathExtension("migrated")
             try? FileManager.default.removeItem(at: archive)
             try? FileManager.default.moveItem(at: url, to: archive)
+        }
+        // Archive canonique en place : l'ancien fichier racine
+        // peut partir, sinon `migrate` le recopierait et la
+        // migration se réappliquerait à chaque chargement.
+        for property in CampaignCatalog.properties {
+            let legacyKind = property.id == "hangar"
+                ? "hub" : "hub-\(property.id)"
+            let archive = UserStorage
+                .deltaCanonicalURL(kind: legacyKind)
+                .appendingPathExtension("migrated")
+            if FileManager.default.fileExists(
+                atPath: archive.path) {
+                try? FileManager.default.removeItem(
+                    at: UserStorage.deltaLegacyURL(
+                        kind: legacyKind))
+            }
         }
     }
 
@@ -8729,8 +8759,7 @@ extension GameViewController {
                 // Le pipeline ne doit pas re-sauver les dégâts
                 // qu'on vient d'effacer.
                 suppressNextDeltaSave = true
-                try? FileManager.default.removeItem(
-                    at: deltaURL(kind: kind))
+                UserStorage.removeDelta(kind: kind)
                 toast("Équipe Milo : dégâts rebouchés")
                 startCampaign(mode: mode == .openWorld ? .openWorld : .hub,
                               title: loadingTitleFor(mode),
@@ -10072,6 +10101,19 @@ extension GameViewController {
         pristine.buildCapSaphirOpenWorld(
             trophies: campaign.state.trophies,
             hqID: campaign.state.activeHQ)
+        // Chunks streamés détaillés du périmètre (caps) et
+        // leurs deltas disque effacés : sinon la copie
+        // effacerait le quartier puis les dégâts streamés
+        // se réappliqueraient à la régénération.
+        let repairChunks = world.chunksIntersecting(rect: rect)
+        for chunk in repairChunks {
+            _ = pristine.generateStreamChunk(chunk)
+            try? FileManager.default.removeItem(
+                at: UserStorage.chunkDeltaURL(
+                    kind: "openworld",
+                    chunkX: chunk.x, chunkZ: chunk.z))
+            persistedStreamChunks.insert(chunk)
+        }
         let copied = world.copyRegion(from: pristine, rect: rect)
         // Butins de la zone réparée : de nouveau présents.
         for i in world.loot.indices
@@ -10137,53 +10179,91 @@ extension GameViewController {
         detection = 0
         suppressNextDeltaSave = true
         if city {
-            try? FileManager.default.removeItem(
-                at: deltaURL(kind: "openworld"))
-            // Deltas par chunk streamé : même périmètre ville.
-            if let names = try? FileManager.default
-                .contentsOfDirectory(
-                    atPath: UserStorage.saves.path) {
-                for name in names
-                where name.hasPrefix("chunk-openworld-") {
-                    try? FileManager.default.removeItem(
-                        at: UserStorage.saves
-                            .appendingPathComponent(name))
-                }
-            }
+            // Suppression complète, legacy racine compris :
+            // sans lui, `migrate` recopierait le delta
+            // d'avant la mise à jour et seul le ravage récent
+            // resettait. Butins pris et trailer véhicules
+            // vivent dans ce delta : ils partent avec.
+            UserStorage.removeDelta(kind: "openworld")
+            UserStorage.removeChunkDeltas(kind: "openworld")
             persistedStreamChunks = []
         }
         if city || hubs {
-            // Anciens deltas hub séparés et archives migrées :
-            // jamais de résurrection du ravage après reset.
-            try? FileManager.default.removeItem(
-                at: deltaURL(kind: "hub"))
-            try? FileManager.default.removeItem(
-                at: deltaURL(kind: "hub")
-                    .appendingPathExtension("migrated"))
+            // Anciens deltas hub séparés, archives migrées et
+            // fichiers racine : jamais de résurrection du
+            // ravage pré-monde-unifié après reset, quel que
+            // soit le périmètre.
+            UserStorage.removeDelta(kind: "hub")
             for property in CampaignCatalog.properties {
-                try? FileManager.default.removeItem(
-                    at: deltaURL(kind: "hub-\(property.id)"))
-                try? FileManager.default.removeItem(
-                    at: deltaURL(kind: "hub-\(property.id)")
-                        .appendingPathExtension("migrated"))
+                UserStorage.removeDelta(
+                    kind: "hub-\(property.id)")
             }
         }
         if hubs && !city {
             // QG seul : zone du QG actif rebouchée dans la map
             // unifiée, reste de la ville intact, delta sauvé
-            // avant rechargement au QG.
+            // avant rechargement au QG. Le pristine inclut les
+            // chunks streamés détaillés du périmètre (caps :
+            // phare et cottage), pas seulement la base
+            // sentinelle, sinon la copie effacerait le quartier.
             if let rect = propertyZoneRect(
                 campaign.state.activeHQ) {
+                // Débris posés et portes finalisées avant copie :
+                // rien ne se redépose sur la zone réinitialisée.
+                settleAllVoxelBodies()
+                world.finalizeDoorAnimations()
+                let chunks = world.chunksIntersecting(rect: rect)
                 let pristine = World()
                 pristine.buildCapSaphirOpenWorld(
                     trophies: campaign.state.trophies,
                     hqID: campaign.state.activeHQ)
+                for chunk in chunks {
+                    _ = pristine.generateStreamChunk(chunk)
+                }
                 _ = world.copyRegion(from: pristine, rect: rect)
+                // Deltas par chunk du périmètre : effacés, sinon
+                // les dégâts streamés se réappliqueraient à la
+                // régénération du chunk.
+                for chunk in chunks {
+                    try? FileManager.default.removeItem(
+                        at: UserStorage.chunkDeltaURL(
+                            kind: "openworld",
+                            chunkX: chunk.x, chunkZ: chunk.z))
+                    persistedStreamChunks.insert(chunk)
+                }
+                // Butins du périmètre de nouveau présents, y
+                // compris ceux pas encore générés (noms par
+                // chunk dans le trailer du delta global).
                 for i in world.loot.indices
                 where rect.contains(x: world.loot[i].pos.x,
                                     z: world.loot[i].pos.z) {
                     world.loot[i].taken = false
                     world.takenLootNames.remove(world.loot[i].name)
+                }
+                world.takenLootNames = world.takenLootNames
+                    .filter { name in
+                        !chunks.contains {
+                            name.hasSuffix(
+                                " \($0.x)-\($0.z)")
+                        }
+                    }
+                // Véhicules du périmètre remis à leur place et
+                // état pristine ; ceux du concessionnaire
+                // achetés réapparaissent au concessionnaire au
+                // rechargement (flag conservé).
+                // Index conducteur invalidé par le retrait :
+                // sortie propre, rechargement au spawn QG.
+                if drivingIndex != nil { exitVehicleState() }
+                world.vehicles.removeAll {
+                    rect.contains(x: $0.pos.x, z: $0.pos.z)
+                }
+                for vehicle in pristine.vehicles
+                where rect.contains(x: vehicle.pos.x,
+                                    z: vehicle.pos.z)
+                    && !world.vehicles.contains(where: {
+                        $0.name == vehicle.name
+                    }) {
+                    world.vehicles.append(vehicle)
                 }
                 suppressNextDeltaSave = false
                 saveCampaignDelta()

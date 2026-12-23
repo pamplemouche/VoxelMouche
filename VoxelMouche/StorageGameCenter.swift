@@ -48,7 +48,14 @@ enum UserStorage {
     static func migrate(legacy: URL, to canonical: URL) -> URL {
         ensureDirectories()
         let fm = FileManager.default
+        // Archive .migrated présente = migration déjà faite et
+        // archivée : ne jamais recopier l'ancien fichier racine,
+        // sinon un delta supprimé (reset) ressuscite au
+        // rechargement suivant.
+        let archived = canonical
+            .appendingPathExtension("migrated")
         if !fm.fileExists(atPath: canonical.path),
+           !fm.fileExists(atPath: archived.path),
            fm.fileExists(atPath: legacy.path) {
             try? fm.copyItem(at: legacy, to: canonical)
         }
@@ -68,15 +75,51 @@ enum UserStorage {
             to: saves.appendingPathComponent(
                 "campagne-secours.json"))
     }
+    private static func safeKind(_ kind: String) -> String {
+        kind.filter { $0.isLetter || $0.isNumber || $0 == "-" }
+    }
+    /// Ancien emplacement racine Documents, d'avant le stockage
+    /// visible : source de la résurrection post-reset, le
+    /// fichier y survivait à la suppression du canonique et
+    /// `migrate` le recopiait au chargement suivant.
+    static func deltaLegacyURL(kind: String) -> URL {
+        documents.appendingPathComponent(
+            "voxelmouche-\(safeKind(kind))-delta.bin")
+    }
+    static func deltaCanonicalURL(kind: String) -> URL {
+        ensureDirectories()
+        return saves.appendingPathComponent(
+            "delta-\(safeKind(kind)).bin")
+    }
     static func deltaURL(kind: String) -> URL {
-        let safe = kind.filter {
-            $0.isLetter || $0.isNumber || $0 == "-"
+        migrate(legacy: deltaLegacyURL(kind: kind),
+                to: deltaCanonicalURL(kind: kind))
+    }
+    /// Suppression complète d'un delta : canonique, archive
+    /// .migrated et ancien fichier racine (+ son archive).
+    /// Sans le legacy, `deltaURL` recopierait l'ancien ravage
+    /// d'avant la mise à jour au rechargement : seul le nouveau
+    /// resettait. Cash/progression ne vivent pas ici.
+    static func removeDelta(kind: String) {
+        let fm = FileManager.default
+        for url in [deltaCanonicalURL(kind: kind),
+                    deltaLegacyURL(kind: kind)] {
+            try? fm.removeItem(at: url)
+            try? fm.removeItem(
+                at: url.appendingPathExtension("migrated"))
         }
-        return migrate(
-            legacy: documents.appendingPathComponent(
-                "voxelmouche-\(safe)-delta.bin"),
-            to: saves.appendingPathComponent(
-                "delta-\(safe).bin"))
+    }
+    /// Tous les deltas par chunk streamé d'un monde.
+    static func removeChunkDeltas(kind: String) {
+        ensureDirectories()
+        let prefix = "chunk-\(safeKind(kind))-"
+        if let names = try? FileManager.default
+            .contentsOfDirectory(atPath: saves.path) {
+            for name in names where name.hasPrefix(prefix) {
+                try? FileManager.default.removeItem(
+                    at: saves.appendingPathComponent(name))
+            }
+        }
     }
     /// Delta persistant d'un chunk streamé modifié, dans
     /// Sauvegardes/ pour partir dans l'export .vmsave.
