@@ -799,7 +799,8 @@ for token in ["MiniMapView", "nord en haut", "clampToEdge",
               "radiusMeters", "alertLevel"]:
     check(token in minimap, f"mini-map : {token}")
 for token in ["devMiniMapEnabled", "vm.devMiniMap",
-              "refreshMiniMapVisibility", "updateMiniMap",
+              "func refreshMiniMapVisibility()",
+              "visible && devMiniMapEnabled", "updateMiniMap",
               "miniMapTimer >= 0.1", "devToggleMiniMap"]:
     check(token in gvc, f"mini-map contrôleur : {token}")
 def _minimap_rect(scale, safe_h):

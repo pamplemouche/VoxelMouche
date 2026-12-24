@@ -2247,6 +2247,18 @@ final class GameViewController: UIViewController, MTKViewDelegate {
         devLabel?.isHidden = !(visible && devFPSEnabled)
     }
 
+    /// Source unique de visibilité de la mini-map : activée ET
+    /// écran de jeu (jeu, pause, PC, boutique), jamais dans
+    /// l'éditeur de maps ni les menus. Appelée par showScreen
+    /// après le rallumage global du HUD et par le toggle dev,
+    /// pour qu'un retour en jeu ne rallume jamais une mini-map
+    /// désactivée.
+    private func refreshMiniMapVisibility() {
+        let visible = screen == .playing || screen == .paused
+            || screen == .pc || screen == .shop
+        miniMapView?.isHidden = !(visible && devMiniMapEnabled)
+    }
+
     private func refreshDevButtons() {
         devMenuButton?.setTitle(planText(
             "05 / Dev — compteur FPS : \(devFPSEnabled ? "oui" : "non")"),
