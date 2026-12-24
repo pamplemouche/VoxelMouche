@@ -491,7 +491,7 @@ check("copyRegion" in world, "réparation propriété ciblée par zone")
 # Architecture avant intérieur
 estate = read("VoxelMouche/VillaCotiereEstate.swift")
 doors = read("VoxelMouche/Doors.swift")
-for token in ["ArchitecturePhase", "BuildingArchitectureSpec",
+for token in ["GenerationPhase", "BuildingArchitectureSpec",
               "StairArchitectureSpec", "validateArchitecture",
               "declareBuildingArchitecture",
               "declareStairArchitecture", "recordArchitectureViolation"]:
@@ -510,9 +510,10 @@ check(worlds.count("declareStairArchitecture") >= 2
 check("mezzanine" in estate.lower()
       and "Sportive exposée" in estate,
       "mezzanine impossible retirée, sportive exposée statique")
-check("validateArchitecture()" in worlds
-      and "validateArchitecture()" in estate,
-      "validation architecture ville + villa")
+check("advanceGenerationPhase(to: .furniture)" in worlds
+      and "advanceGenerationPhase(to: .furniture)" in estate
+      and "validateArchitecture()" in world,
+      "validation architecture ville + villa par phases")
 check("architecture %d bâtiment" in gvc,
       "menu dev compte bâtiments/escaliers/violations")
 
@@ -886,7 +887,7 @@ check("le marqueur PC est au site" in gvc
       "mini-map : marqueur PC au site réel du QG, aucun doublon")
 check(gvc.count("130 * 130") >= 3,
       "culling boîtes butin/caméras/panneaux à 130 m")
-check("builderVersion = 32" in read(
+check("builderVersion = 33" in read(
     "VoxelMouche/StorageGameCenter.swift"),
     "builderVersion incrémentée (cache pristine invalidé)")
 

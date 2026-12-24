@@ -88,7 +88,8 @@ extension World {
 
     /// Base commune des maps campagne : tout est vidé, sol
     /// sentinelle, mer au sud, aucun objet hérité.
-    func beginCampaignMap(surface: UInt8 = Mat.grass) {
+    func beginCampaignMap(surface: UInt8 = Mat.grass,
+                          generation: String = "campagne") {
         loot = []; cameras = []; alarmPanels = []; doors = []
         propaneTanks = []; vehicles = []
         resetSparseWorld()
@@ -101,6 +102,7 @@ extension World {
         setSurfaceRect(0, 1599, 1040, 1119, Mat.sand)
         setSurfaceRect(0, World.width - 1, 1120, World.depth - 1, Mat.water)
         setSurfaceRect(1600, World.width - 1, 0, 1119, Mat.water)
+        beginGeneration(generation)
     }
 
     func marker(_ id: String, _ x: Float, _ y: Float, _ z: Float) {
@@ -115,7 +117,6 @@ extension World {
 
     func road(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
               _ m: UInt8 = Mat.asphalt) {
-        setArchitecturePhase(.site)
         registerRoadRect(MapRect(
             minX: Float(min(x0, x1)) / 10,
             maxX: Float(max(x0, x1) + 1) / 10,
@@ -176,8 +177,12 @@ extension World {
             let sx0 = x0 + 8, sx1 = x0 + 25
             let sz0 = z0 + 18, sz1 = min(z1 - 24, z0 + 98)
             fill(sx0, sx1, slabY, slabY, sz0, sz1, Mat.air)
-            let steps = 16
-            for i in 0..<steps {
+            // Phase 2 : volée et garde-corps différés après
+            // les murs, trémie déjà percée en phase 1.
+            queueStairWork { [weak self] in
+                guard let self = self else { return }
+                let steps = 16
+                for i in 0..<steps {
                 let za = sz0 + (sz1 - sz0) * i / steps
                 let zb = sz0 + (sz1 - sz0) * (i + 1) / steps - 1
                 let top = min(slabY, g + 2 + (slabY - g - 1) * (i + 1) / steps)
@@ -195,11 +200,11 @@ extension World {
                            Float(slabY + 1) / 10,
                            Float(sz1 + 8) / 10),
                 widthMeters: 1.8)
+            }
         }
         fill(x0 - 2, x1 + 2, y1 + 1, y1 + 2, z0 - 2, z1 + 2, roof)
         perimeterWalls(x0 - 2, x1 + 2, z0 - 2, z1 + 2,
                        y1 + 3, y1 + 6, Mat.concrete)
-        setArchitecturePhase(.interior)
     }
 
     func fence(_ x0: Int, _ x1: Int, _ z0: Int, _ z1: Int,
@@ -282,7 +287,7 @@ extension World {
     /// support (sol 3,3 ou sous-sol 0,9), jamais flottant.
     func secretLoot(_ index: Int, _ x: Float, _ y: Float, _ z: Float) {
         let centerY = y < 2 ? 1.26 : y - 0.64
-        loot.append(LootItem(
+        queueLoot(LootItem(
             pos: SIMD3(x, centerY, z),
             name: "Secret Cap-Saphir \(index)",
             value: 300 + index * 25, kind: .secret, yaw: 0))
@@ -293,7 +298,7 @@ extension World {
     /// QG permanent. `encircled` = variante Contrat 05 (barrages,
     /// gyrophares, fourgons). Trophées affichés sur le mur nord.
     func buildHangarCotier(trophies: [String], encircled: Bool = false) {
-        beginCampaignMap()
+        beginCampaignMap(generation: "hangar")
         road(0, 1599, 760, 820)                    // route côtière
         road(430, 510, 300, 820)                   // accès hangar
         setSurfaceRect(240, 760, 260, 760, Mat.pavement)
@@ -348,7 +353,7 @@ extension World {
         fill(535, 575, g + 21, g + 23, 1060, 1090, Mat.roof)
         marker("ponton", 48.0, 3.6, 112.0)
         marker("disque", 38.0, 4.4, 45.0)
-        loot.append(LootItem(pos: SIMD3(38, 4.4, 45),
+        queueLoot(LootItem(pos: SIMD3(38, 4.4, 45),
                              name: "Disque dur chiffré", value: 0,
                              kind: .drive, yaw: 0))
         secretLoot(1, 64, 4.4, 32)
@@ -383,6 +388,9 @@ extension World {
             setEscapeCenter(SIMD3(48, 3.6, 112))
         }
         setSpawn(SIMD3(42, World.groundMeters, 48))
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
+        finishGeneration()
         _ = compactAllocatedBricks()
         markAllDirty()
     }
@@ -390,7 +398,7 @@ extension World {
     // MARK: - Contrats Partie 1
 
     func buildContract01() {
-        beginCampaignMap()
+        beginCampaignMap(generation: "contrat-01")
         road(0, 1599, 700, 760)
         road(760, 820, 460, 760)
         setSurfaceRect(520, 860, 420, 700, Mat.sand)
@@ -404,7 +412,7 @@ extension World {
         fill(668, 692, g + 13, g + 15, 548, 568, Mat.gold)
         marker("coffre", 68.0, 4.2, 55.8)
         marker("cabane", 68.0, 4.2, 64.0)
-        loot.append(LootItem(pos: SIMD3(68, 5.05, 55.8),
+        queueLoot(LootItem(pos: SIMD3(68, 5.05, 55.8),
                              name: "Indice Zénith BTP", value: 500,
                              kind: .evidence, yaw: 0))
         crate(560, g + 1, 500, 12)
@@ -419,12 +427,15 @@ extension World {
         secretLoot(2, 52, 4.4, 42)
         setSpawn(SIMD3(79, World.groundMeters, 68))
         setEscapeCenter(SIMD3(79, 3.3, 73))
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
+        finishGeneration()
         _ = compactAllocatedBricks()
         markAllDirty()
     }
 
     func buildContract02() {
-        beginCampaignMap()
+        beginCampaignMap(generation: "contrat-02")
         road(0, 1599, 760, 820)
         setSurfaceRect(380, 980, 280, 760, Mat.pavement)
         fence(360, 1000, 260, 760, gateX: (640, 720))
@@ -440,10 +451,10 @@ extension World {
         }
         crate(580, g + 1, 460, 14)
         crate(800, g + 1, 560, 14)
-        loot.append(LootItem(pos: SIMD3(58.7, 5.1, 46.7),
+        queueLoot(LootItem(pos: SIMD3(58.7, 5.1, 46.7),
                              name: "Caisse du dépôt 1", value: 900,
                              kind: .crate, yaw: 0.4))
-        loot.append(LootItem(pos: SIMD3(80.7, 5.1, 56.7),
+        queueLoot(LootItem(pos: SIMD3(80.7, 5.1, 56.7),
                              name: "Caisse du dépôt 2", value: 900,
                              kind: .crate, yaw: -0.3))
         alarmPanelZ(686, g + 12, 679)
@@ -463,12 +474,15 @@ extension World {
         secretLoot(3, 40, 4.4, 30)
         setSpawn(SIMD3(68, World.groundMeters, 74))
         setEscapeCenter(SIMD3(68, 3.3, 79))
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
+        finishGeneration()
         _ = compactAllocatedBricks()
         markAllDirty()
     }
 
     func buildContract04() {
-        beginCampaignMap()
+        beginCampaignMap(generation: "contrat-04")
         road(0, 1599, 700, 770)
         road(700, 780, 240, 770)
         setSurfaceRect(520, 980, 220, 700, Mat.pavement)
@@ -485,7 +499,7 @@ extension World {
         crate(840, g + 1, 540, 14)
         crate(830, g + 15, 540, 14)
         // Devant les caisses, pas encastrée dans la pile.
-        loot.append(LootItem(pos: SIMD3(83.7, 3.65, 56.4),
+        queueLoot(LootItem(pos: SIMD3(83.7, 3.65, 56.4),
                              name: "Preuve de cargaison", value: 800,
                              kind: .evidence, yaw: 0))
         marker("cargaison", 83.7, 3.65, 56.4)
@@ -506,6 +520,9 @@ extension World {
         secretLoot(4, 52, 4.4, 22)
         setSpawn(SIMD3(74, World.groundMeters, 68))
         setEscapeCenter(SIMD3(74, 3.3, 73.5))
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
+        finishGeneration()
         _ = compactAllocatedBricks()
         markAllDirty()
     }
@@ -516,12 +533,15 @@ extension World {
         buildVilla(variant: 2)
         // Devant la face ouest du bloc métallique de la chambre
         // forte (x 90–94,1), visible et ramassable, pas dedans.
-        loot.append(LootItem(pos: SIMD3(88.8, 1.2, 58),
+        queueLoot(LootItem(pos: SIMD3(88.8, 1.2, 58),
                              name: "Disque dur chiffré", value: 0,
                              kind: .drive, yaw: -Float.pi / 2))
         marker("disque", 88.8, 1.2, 58)
         marker("bibliotheque", 74, 4.1, 49.4)
         secretLoot(5, 70, 1.4, 58)
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
+        finishGeneration()
         _ = compactAllocatedBricks()
         markAllDirty()
     }
@@ -538,6 +558,7 @@ extension World {
     /// historique de l'open world.
     func buildCapSaphirOpenWorld(trophies: [String],
                                  hqID: String? = nil) {
+        beginGeneration("cap-saphir")
         // Map littérale (image ×1,5) : chaque quartier historique
         // est construit en coordonnées locales puis translaté à
         // sa place du plan — villa île centre baie, docks
@@ -573,7 +594,7 @@ extension World {
             fill(164, 196, g + 1, g + 18, 904, 924, Mat.metal)
             // À l'ouest du bloc métallique (x 16,4–19,6, z 90,4–92,4),
             // pas encastrée dedans.
-            loot.append(LootItem(pos: SIMD3(15.6, 3.65, 91.4),
+            queueLoot(LootItem(pos: SIMD3(15.6, 3.65, 91.4),
                                  name: "Clé des docks", value: 400,
                                  kind: .key, yaw: -Float.pi / 2))
             // Dépôt carburant.
@@ -628,7 +649,7 @@ extension World {
             // Serveur comptable Varenne.
             building(1340, 1480, 840, 960, height: 44,
                      wall: Mat.metal, roof: Mat.roof, doorX: 1410)
-            loot.append(LootItem(pos: SIMD3(140, 3.95, 92),
+            queueLoot(LootItem(pos: SIMD3(140, 3.95, 92),
                                  name: "Serveur comptable", value: 2500,
                                  kind: .server, yaw: Float.pi))
             marker("serveur", 140, 3.3, 92)
@@ -644,7 +665,7 @@ extension World {
                      wall: Mat.marble, roof: Mat.roof, doorX: 1310)
             fill(1260, 1360, g - 20, g - 1, 960, 1000, Mat.air)
             fill(1260, 1360, g - 22, g - 21, 960, 1000, Mat.concrete)
-            loot.append(LootItem(pos: SIMD3(132, 3.75, 108),
+            queueLoot(LootItem(pos: SIMD3(132, 3.75, 108),
                                  name: "Réserve de preuves", value: 4000,
                                  kind: .reserve, yaw: Float.pi))
             marker("banque", 128, 3.3, 104)
@@ -739,7 +760,9 @@ extension World {
             setSpawn(SIMD3(872, World.groundMeters, 745))
         }
         setEscapeCenter(SIMD3(958, 4.3, 818))
-        _ = validateArchitecture()
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
+        finishGeneration()
         _ = compactAllocatedBricks()
         markAllDirty()
     }
@@ -747,7 +770,7 @@ extension World {
     /// Transition Partie 1 → 2 : corniche au lever du soleil,
     /// skyline low-poly HLOD de Cap-Saphir dans la brume au sud-est.
     func buildCornicheTransition() {
-        beginCampaignMap()
+        beginCampaignMap(generation: "corniche")
         road(0, 1599, 560, 640)
         setSurfaceRect(0, 1599, 640, 700, Mat.pavement)
         // Falaise nord, garde-corps sud.
@@ -775,6 +798,9 @@ extension World {
         marker("skyline", 130, 6, 116)
         setSpawn(SIMD3(36, World.groundMeters, 62))
         setEscapeCenter(SIMD3(140, 3.3, 60))
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
+        finishGeneration()
         _ = compactAllocatedBricks()
         markAllDirty()
     }
@@ -830,16 +856,17 @@ extension World {
             marker("dealer", 209, 3.3, 133)
             marker("dealer-spawn", 209, 3.3, 140)
             car(2020, 1240, g + 1, alongX: true, length: 47, width: 17,
-                color: Mat.blue, name: "Concessionnaire — Break")
+                color: Mat.blue, name: "Concessionnaire — Break",
+                drivable: false)
             car(2090, 1240, g + 1, alongX: true, length: 45, width: 18,
-                color: Mat.red, name: "Concessionnaire — Sportive")
+                color: Mat.red, name: "Concessionnaire — Sportive",
+                drivable: false)
             car(2160, 1240, g + 1, alongX: true, length: 53, width: 21,
                 color: Mat.white, van: true,
-                name: "Concessionnaire — Van")
-            for i in vehicles.indices
-            where vehicles[i].name.hasPrefix("Concessionnaire") {
-                vehicles[i].drivable = false
-            }
+                name: "Concessionnaire — Van",
+                drivable: false)
+            // Véhicules d'exposition non conduisibles : flag
+            // posé à l'enregistrement, phase 4 comprise.
         }
         // Armurier adjacent aux Ateliers sud
         withBuildOffset(dxMeters: 768, dzMeters: 1344) {
@@ -867,7 +894,7 @@ extension World {
             marker("ville-est", 403, 3.3, 92)
             car(4030, 920, g + 1, alongX: true, length: 47, width: 17,
                 color: Mat.yellow, name: "Break Ville Est")
-            loot.append(LootItem(pos: SIMD3(416, 3.75, 107),
+            queueLoot(LootItem(pos: SIMD3(416, 3.75, 107),
                                  name: "Cache Ville Est", value: 1200,
                                  kind: .crate, yaw: 0))
         }
@@ -882,7 +909,7 @@ extension World {
             building(4880, 5120, 1900, 2060, height: 46,
                      wall: Mat.metal, roof: Mat.roof, doorX: 5000)
             marker("port-est", 524, 3.3, 196)
-            loot.append(LootItem(pos: SIMD3(500, 3.75, 198),
+            queueLoot(LootItem(pos: SIMD3(500, 3.75, 198),
                                  name: "Cache du port Est", value: 1800,
                                  kind: .crate, yaw: 0))
         }
@@ -909,7 +936,7 @@ extension World {
             marker("village-sud", 404, 3.3, 350)
             car(4040, 3500, g + 1, alongX: true, length: 45, width: 18,
                 color: Mat.red, name: "Sportive Village Sud")
-            loot.append(LootItem(pos: SIMD3(404, 3.75, 364),
+            queueLoot(LootItem(pos: SIMD3(404, 3.75, 364),
                                  name: "Cache Village Sud", value: 1000,
                                  kind: .crate, yaw: 0))
         }
@@ -924,7 +951,7 @@ extension World {
             marker("station-sud", 540, 3.3, 424)
             car(5400, 4260, g + 1, alongX: true, length: 53, width: 21,
                 color: Mat.black, van: true, name: "Van Station Sud")
-            loot.append(LootItem(pos: SIMD3(522, 3.75, 409),
+            queueLoot(LootItem(pos: SIMD3(522, 3.75, 409),
                                  name: "Cache Station Sud", value: 2200,
                                  kind: .crate, yaw: 0))
         }
@@ -1219,7 +1246,7 @@ extension World {
             markAllDirty()
             return
         }
-        beginCampaignMap()
+        beginCampaignMap(generation: "propriete-\(id)")
         road(0, 1599, 760, 820)
         road(430, 510, 300, 820)
         setSurfaceRect(240, 900, 240, 760, Mat.pavement)
@@ -1260,6 +1287,9 @@ extension World {
         secretLoot(1, 84, 4.4, 30)
         setSpawn(SIMD3(52, World.groundMeters, 62))
         setEscapeCenter(SIMD3(48, 3.6, 112))
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
+        finishGeneration()
         _ = compactAllocatedBricks()
         markAllDirty()
     }

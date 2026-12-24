@@ -74,6 +74,14 @@ extension World {
     func stairsZ(_ x0: Int, _ x1: Int, _ zStart: Int, _ run: Int,
                  _ baseY: Int, _ rise: Int, _ m: UInt8,
                  ascendingSouth: Bool = true) {
+        // Phase 2 : la volée est posée après les murs.
+        if generationActive && generationPhase < .stairs {
+            queueStairWork { [weak self] in
+                self?.stairsZ(x0, x1, zStart, run, baseY, rise,
+                              m, ascendingSouth: ascendingSouth)
+            }
+            return
+        }
         let steps = max(1, rise / 2)
         for i in 0..<steps {
             let z0 = zStart + run * i / steps
@@ -95,12 +103,14 @@ extension World {
     func car(_ cx: Int, _ cz: Int, _ baseY: Int, alongX: Bool,
              length: Int, width: Int, color: UInt8,
              wheels: Bool = true, van: Bool = false,
-             frontNorth: Bool = false, name: String = "Voiture") {
+             frontNorth: Bool = false, name: String = "Voiture",
+             drivable: Bool = true) {
         if wheels {
             registerVehicle(cx: cx, cz: cz, baseY: baseY,
                             alongX: alongX, frontNorth: frontNorth,
                             length: length, width: width, color: color,
-                            van: van, name: name)
+                            van: van, name: name,
+                            drivable: drivable)
             return
         }
         let hl = length / 2, hw = width / 2
@@ -158,10 +168,14 @@ extension World {
         fireTimersClear()
         rngStateReset()
         installGroundSentinels(surface: Mat.grass)
-        setArchitecturePhase(.site)
+        // Génération par phases : 1 murs (sol, enceinte,
+        // coques, ouvertures), 2 escaliers, 3 meubles,
+        // 4 véhicules, 5 butins. Véhicules et butins
+        // enregistrés pendant les murs/meubles attendent
+        // leur phase en file.
+        beginGeneration("villa")
         buildEstateGround()
         buildEstatePerimeter()
-        setArchitecturePhase(.shell)
         buildCircuitAndHangar()
         buildEntranceAndGarage()
         buildVillaMain()
@@ -169,10 +183,9 @@ extension World {
         buildAnnexes()
         buildBeachAndBoat()
         buildEstateVegetation()
-        setArchitecturePhase(.circulation)
-        _ = validateArchitecture()
+        advanceGenerationPhase(to: .stairs)
+        advanceGenerationPhase(to: .furniture)
         buildDoors(placeLeaves: true)
-        setArchitecturePhase(.props)
         setSpawn(SIMD3(8.0, World.groundMeters, 41.0))
         setEscapeCenter(SIMD3(94.0, 4.3, 114.0))
         propaneTanks = [
@@ -180,7 +193,7 @@ extension World {
             SIMD3(95.6, 4.7, 49.4),
             SIMD3(95.1, 4.7, 50.4),
         ]
-        loot = [
+        queueLoot(contentsOf: [
             LootItem(pos: SIMD3(8.0, 4.4, 36.0), name: "Tableau du poste de garde", value: 1200, kind: .painting, yaw: 0),
             LootItem(pos: SIMD3(116.0, 4.4, 14.0), name: "Tableau de l'atelier de course", value: 1500, kind: .painting, yaw: 0),
             LootItem(pos: SIMD3(50.0, 4.3, 88.0), name: "Tableau de la tente de réception", value: 1300, kind: .painting, yaw: 0),
@@ -206,7 +219,7 @@ extension World {
             LootItem(pos: SIMD3(103.0, 4.8, 47.0), name: "Tableau de la bibliothèque de l'aile est", value: 1600, kind: .painting, yaw: 0),
             LootItem(pos: SIMD3(103.0, 1.4, 47.0), name: "Bouteilles de la cave de l'aile est", value: 900, kind: .bottles, yaw: 0),
             LootItem(pos: SIMD3(113.0, 8.0, 58.0), name: "Bijoux de la suite de l'aile est", value: 1900, kind: .jewelry, yaw: 0),
-        ]
+        ])
         cameras = [
             CameraUnit(pos: SIMD3(80.0, 6.8, 45.0), baseYaw: Float.pi, phase: 0.0),
             CameraUnit(pos: SIMD3(40.0, 6.6, 45.0), baseYaw: Float.pi, phase: 1.3),
@@ -220,6 +233,7 @@ extension World {
             CameraUnit(pos: SIMD3(56.0, 6.2, 9.0), baseYaw: Float.pi, phase: 5.9),
         ]
         _ = variant
+        finishGeneration()
         // Compaction Phase 0 : couches uniformes -> recettes,
         // marge de destruction libérée avant la première frame.
         _ = compactAllocatedBricks()
@@ -444,7 +458,6 @@ extension World {
             name: "Garage étage",
             start: SIMD3(39.2, World.groundMeters, 56.8),
             end: SIMD3(46.6, 6.5, 56.8), widthMeters: 1.8)
-        setArchitecturePhase(.interior)
         // 4 voitures, établis, casiers, pneus, posters, sculpture.
         car(334, 520, g + 2, alongX: false, length: 53, width: 21,
             color: Mat.white, van: true, frontNorth: true, name: "Van du garage")
@@ -754,7 +767,6 @@ extension World {
     /// le hall de l'aile, paliers et garde-corps déclarés.
     private func buildVillaEastWing(floorY: Int, upperY: Int) {
         let x0 = 980, x1 = 1179, z0 = 440, z1 = 619
-        setArchitecturePhase(.shell)
         // Sous-sol excavé aligné sur la villa.
         fill(x0, x1, 4, 5, z0, z1, Mat.concrete)
         fill(x0, x1, 6, floorY - 1, z0, z1, Mat.air)
@@ -832,7 +844,6 @@ extension World {
                        upperY + 9, Mat.metal)
         flatRoofEstate(x0, x1, z0, z1, upperY + 31, Mat.roof)
         // Intérieur après architecture, loin des portes/escaliers.
-        setArchitecturePhase(.interior)
         bookshelfX(452, 512, floorY + 1, 986)
         bookshelfZ(990, 1060, floorY + 1, 446)
         table(1000, 1050, 470, 495, floorY + 1, floorY + 11,
@@ -851,7 +862,6 @@ extension World {
                  Mat.woodDark)
         }
         table(1092, 1140, 556, 580, 6, 16, Mat.wood)
-        setArchitecturePhase(.circulation)
     }
 
     /// Registre des pièces villa + aile est : centres libres et

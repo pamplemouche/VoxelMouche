@@ -175,11 +175,14 @@ Varenne tient les docks.
   10 véhicules terrestres conduisibles et destructibles voxel par
   voxel (voiture de course sans roues et bateau en props).
   Composition respirante : cour dégagée, zones distinctes, pas de
-  surcharge. Génération **architecture avant intérieur** : site et
-  routes réservés, coques, dalles, portes/fenêtres, escaliers
-  déclarés avec paliers et orientation validés, circulation
-  vérifiée, puis seulement meubles, props, butins et véhicules ;
-  porte rejetée ou palier bouché = violation nommée (menu dev).
+  surcharge. Génération **par phases strictes** : 1 murs,
+  coques et ouvertures, 2 escaliers et trémies, 3 meubles hors
+  circulation, 4 véhicules et bateaux, 5 objets à voler en
+  modèles 3D. Chaque phase est validée avant la suivante
+  (portes libres, volées/paliers/hauteur libre, BFS pièces,
+  spawns véhicules hors murs et bateaux dans l'eau, butins
+  supportés et atteignables au prompt) ; violation nommée au
+  menu dev avec le journal de génération.
   Escaliers validés par échantillonnage réel de chaque volée
   (support monotone, contremarche ≤ 0,55 m, hauteur libre
   capsule 1,8 m y compris au droit des cloisons traversées) ;
@@ -211,7 +214,7 @@ Varenne tient les docks.
   d'ennemis, juste le chrono et la discrétion.
 - **Audio 100 % procédural** : casse, explosion, roquette, torche, alarme
   et boucle musicale calme sont synthétisés en code (AVAudioEngine).
-- **Butins 3D + éditeur dev d'agencement + Extraire** : voir section dédiée en fin de README.
+- **Butins 3D + génération par phases** : voir section dédiée en fin de README.
 - **Créateur de map** : jusqu'à 12 maps du joueur, depuis un terrain
   vide délimité de 36 × 32 m (sol quadrillé façon plan, haie
   périmétrale) ou une copie complète de la Villa Côtière. Édition en vol libre
@@ -502,7 +505,7 @@ l'IPA. Pour activer :
    profil, et ajouter l'entitlement
    `com.apple.developer.game-center = true` à la signature.
 
-## Butins 3D et éditeur dev d'agencement
+## Butins 3D et génération par phases
 
 - **Vrais modèles 3D voxel des trucs à voler** : tableau encadré
   sur chevalet, pile de lingots, disque dur avec connecteur et
@@ -517,102 +520,38 @@ l'IPA. Pour activer :
   automatique en passant. Sauvegarde inchangée : le nom reste
   l'identité persistée, type et orientation sont des champs
   optionnels des maps du créateur (anciennes maps relues).
-- **Sélection dev = map vide locale** : choisir « 06 / Dev —
-  effacer map + grille fixe » (menu principal ou pause) demande
-  une confirmation explicite dans l'app, écrit automatiquement
-  dans `Exports/` une sauvegarde complète
-  `sauvegarde-avant-effacement-dev-<horodatage>.vmsave` et
-  l'extraction `sauvegarde-agencement-avant-effacement-dev-…`,
-  puis efface la map officielle complète et les 3 emplacements
-  sandbox **sur cet appareil seulement** pour partir d'une map
-  vide à agencer. La sauvegarde est vérifiée complète (legacy
-  migrés, aucun fichier sauté, contenu relu) : annulation ou
-  sauvegarde incomplète = rien n'est effacé. Progression,
-  cash, propriétés et maps du créateur sont conservés ; aucun
-  effet sur le repo
-  ni sur d'autres appareils. Tant que la map vide est active,
-  aucun mode officiel (hub, contrat, open world, transition,
-  story, sandbox) ne régénère l'ancienne map, aucun delta
-  officiel n'est recréé, habitants/police/streaming/objectifs
-  officiels sont neutralisés et la mini-map ne montre plus la
-  ville. Les maps du créateur ne sont pas supprimées ; la
-  copie du domaine y est bloquée jusqu'à restauration.
-- **Éditeur dev grille fixe** : uniquement de l'agencement de
-  morceaux prêts, aucune construction voxel libre. **Grille
-  fixe de cases de 2 m** (960 × 768 cases sur 1920 × 1536 m),
-  non désactivable : chaque pièce occupe un rectangle de cases
-  entières, pose sur la case touchée, déplacement case par
-  case, rotations par quarts de tour seulement (0/90/180/270°,
-  emprise échangée et recentrée), échelles discrètes
-  (0,5/1/1,5/2/2,5/3, emprise recalculée), duplication décalée
-  d'au moins l'emprise + 1 case. Palette par catégorie —
-  meubles, bâtiments, props, véhicules et bateaux, butins,
-  portes, lumières, végétation, routes, ponts — vue de dessus
-  tactile avec cases 2 m, lignes majeures 10/50 m coordonnées,
-  emprise occupée surlignée et emprise réelle centrée dedans,
-  aperçu 3D dans le monde, hauteur, couche
-  (sol/étage/toit/sous-sol), annuler/rétablir, case et
-  dimensions en cases de la pièce sélectionnée, validation
-  chevauchements de cases/portes (1 case libre autour)/
-  bornes affichée en continu. En jeu vide, la grille 2 m est
-  aussi dessinée au sol autour du joueur (majeures orange tous
-  les 10 m) et les pièces posées restent visibles après
-  fermeture de l'éditeur : retour au jeu direct. Brouillon
-  sauvegardé automatiquement dans
-  `Documents/VoxelMouche/Exports/`.
-- **Restauration** : bouton « Restaurer map » dans l'éditeur
-  dev, confirmation explicite, extraction automatique de
-  l'agencement courant (`agencement-avant-restauration-dev-…`)
-  puis restauration sélective des seuls fichiers map
-  officielle/sandbox de la sauvegarde d'avant effacement et de
-  l'ancien brouillon. La progression/cash/propriétés actuels
-  et les maps du créateur ne sont jamais écrasés ni revertis.
-  Sauvegarde absente ou illisible = map vide conservée, avec
-  sortie explicite possible sans restaurer (map pristine,
-  progression conservée) pour ne jamais rester coincé. Un import complet
-  `.vmsave` ou un chargement cloud explicite désactive aussi
-  la map vide.
-- **Bouton Extraire** : écrit
-  `voxelmouche-layout-<horodatage>.vmlayout.json` dans
-  `Exports/` et ouvre le partage iOS. Le fichier est le
-  manifeste exact de l'agencement sur grille, à donner tel
-  quel à l'agent pour intégration dans la map officielle
-  **sans régénération ni déplacement**. Bouton Importer pour
-  réimporter un fichier extrait (validation complète avant
-  application ; aller-retour extraction → réimport identique,
-  vérifié par script ; une v2 incohérente avec sa grille est
-  refusée, un ancien brouillon v1 libre est migré sur la
-  grille).
-
-### Format `.vmlayout.json` (version 2, grille fixe)
-
-JSON lisible, clés triées. Champs racine : `format`
-(`VoxelMoucheDevLayout`), `version` (2), `builderVersion`,
-`createdAt`/`modifiedAt` (secondes Unix), `mapName`,
-`mapWidthMeters`/`mapDepthMeters`, `voxelSizeMeters`,
-`origin`, `gridCellMeters` (2), `gridColumns`/`gridRows`
-(960/768), `gridOrigin` (case 0,0 au coin nord-ouest),
-`pieces`, `validation` (alertes au moment de l'extraction),
-`integrationNotes`.
-
-Chaque entrée de `pieces` : `id` (unique), `kind` (morceau du
-catalogue, ex. `table`, `maison`, `bateau`, `butin-tableau`,
-`porte`, `lampadaire`, `arbre`, `route`, `pont`), `category`,
-`name`, `gridX`/`gridZ` (case minimale occupée),
-`gridWidth`/`gridDepth` (emprise en cases entières),
-`rotationQuarterTurns` (0 à 3), `position` `{x, y, z}` en
-mètres dérivée exactement du rectangle de cases (centre au
-sol ; x est, z sud, y haut), `rotationY` en radians
-(quart de tour exact), `layer` (0 sol, 1 étage, 2 toit,
-3 sous-sol), `scale` (pas discret), `metadata` (ex. `value`
-et `lootKind` pour un butin, `drivable` pour un véhicule,
-`openable` pour une porte).
-
-Intégration exacte future : créer chaque pièce du catalogue à
-sa case/emprise/rotation/couche/échelle, dans l'ordre du
-fichier, avec ses métadonnées ; ne rien régénérer, ne rien
-déplacer, signaler toute pièce impossible au lieu de la
-replacer. Limite actuelle : les pièces d'agencement restent
-un brouillon dev en surimpression, sans collision ni
-matérialisation voxel, jusqu'à leur intégration depuis
-l'extraction.
+- **Génération par phases strictes, carte de référence exacte** :
+  la map suit le plan fourni (1280 × 1024 m à l'échelle ×1,5,
+  soit 1920 × 1536 m : villa sur île au centre de la baie,
+  Hangar Côtier nord-ouest, Villa du Cap du Phare nord, Docks
+  de l'Anse sud-ouest, Zone des Ateliers et casse auto sud,
+  Circuit de course sud-est, Centre-Ville et Front de Mer est,
+  ponts et chenaux navigables). Chaque builder — villa,
+  contrats, open world, chunks streamés — passe par le même
+  moteur de phases, dans cet ordre et jamais dans un autre :
+  **1 murs** (coques, dalles, ouvertures, portes/fenêtres),
+  **2 escaliers** (volées, trémies, garde-corps, paliers),
+  **3 meubles** (intérieur et props hors circulation),
+  **4 véhicules et bateaux** (spawns dégagés, bateaux dans
+  l'eau), **5 objets à voler** (modèles 3D aux emplacements
+  logiques). Les escaliers déclarés, véhicules et butins
+  enregistrés pendant une phase antérieure sont mis en file
+  avec l'offset de leur quartier et matérialisés seulement à
+  leur phase. Chaque transition valide la phase qui se
+  termine : portes déclarées libres, échantillonnage réel des
+  volées (support, contremarche, hauteur libre), BFS des
+  pièces villa, circulation revérifiée après les meubles,
+  spawns véhicules hors murs/eau selon le type, butins non
+  encastrés, supportés et atteignables au prompt. Toute
+  violation est nommée et visible au menu dev, avec le
+  journal de génération (phase et compteurs réels).
+- **Éditeur dev retiré, restauration automatique** : il n'y a
+  plus d'éditeur d'agencement, de grille fixe, de map vide ni
+  d'extraction. Si un appareil porte encore l'ancien état
+  « map vide », le premier lancement restaure automatiquement
+  la map sauvegardée avant effacement — fichiers map seulement
+  (deltas, chunks, sandbox), progression, cash, propriétés
+  actuels et maps du créateur intacts — ou revient à la map
+  officielle pristine si la sauvegarde est absente ou
+  illisible. Les clés legacy sont ensuite effacées : le
+  lancement suivant est un no-op.

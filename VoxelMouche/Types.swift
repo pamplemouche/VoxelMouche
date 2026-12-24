@@ -315,10 +315,26 @@ struct ProtectedRect {
     var kind: String
 }
 
-/// Phases de génération : l'architecture est déclarée et posée
-/// avant tout meuble, prop, butin ou véhicule d'intérieur.
-enum ArchitecturePhase: String {
-    case site, shell, circulation, interior, props
+/// Phases strictes de génération, dans cet ordre et jamais
+/// dans un autre : 1 murs/coques/ouvertures, 2 escaliers et
+/// trémies, 3 meubles hors circulation, 4 véhicules/bateaux,
+/// 5 objets à voler en modèles 3D. Chaque transition valide
+/// la phase qui se termine avant d'ouvrir la suivante.
+enum GenerationPhase: Int, Comparable {
+    case walls = 1, stairs, furniture, vehicles, loot
+    static func < (a: GenerationPhase,
+                   b: GenerationPhase) -> Bool {
+        a.rawValue < b.rawValue
+    }
+    var label: String {
+        switch self {
+        case .walls: return "1-murs"
+        case .stairs: return "2-escaliers"
+        case .furniture: return "3-meubles"
+        case .vehicles: return "4-véhicules"
+        case .loot: return "5-butins"
+        }
+    }
 }
 
 struct BuildingArchitectureSpec {

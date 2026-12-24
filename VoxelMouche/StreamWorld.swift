@@ -219,7 +219,6 @@ extension World {
     /// HLOD. Sentinelles uniquement, zéro bâtiment alloué :
     /// le spawn reste instantané.
     func buildStreamLandBase() {
-        setArchitecturePhase(.site)
         // Terre du plan littéral, plages et mers de bord.
         // La baie et l'île sont peintes par le painter de
         // référence après cette base.
@@ -372,6 +371,9 @@ extension World {
             return false
         }
         let firstEntities = !streamEntityChunks.contains(chunk)
+        // Même ordre strict par chunk : murs, escaliers,
+        // meubles, véhicules, butins (entités en dernier).
+        beginGeneration("chunk-\(chunk.x)-\(chunk.z)")
         withPristineTrackingSuspended {
             switch district.kind {
             case "port": generatePortChunk(chunk, district)
@@ -381,9 +383,12 @@ extension World {
             case "cap": generateCapChunk(chunk, district)
             default: generateUrbanChunk(chunk, district)
             }
+            advanceGenerationPhase(to: .stairs)
+            advanceGenerationPhase(to: .furniture)
             if firstEntities {
                 addStreamEntities(chunk, district)
             }
+            finishGeneration()
         }
         generatedStreamChunks.insert(chunk)
         if firstEntities { streamEntityChunks.insert(chunk) }
@@ -707,7 +712,7 @@ extension World {
            let pos = freeLootPos(SIMD3(
                cx, World.groundMeters + 0.45, cz + 13)) {
             let name = "Butin \(district.title) \(chunk.x)-\(chunk.z)"
-            loot.append(LootItem(
+            queueLoot(LootItem(
                 pos: pos,
                 name: name,
                 value: 300 + StreamWorld.pick(chunk, 1201, 900),
@@ -732,7 +737,7 @@ extension World {
            let pos = freeLootPos(SIMD3(
                cx - 11, World.groundMeters + 0.45, cz - 12)) {
             let name = "Cache \(district.title) \(chunk.x)-\(chunk.z)"
-            loot.append(LootItem(
+            queueLoot(LootItem(
                 pos: pos,
                 name: name,
                 value: 500 + StreamWorld.pick(chunk, 1251, 1400),

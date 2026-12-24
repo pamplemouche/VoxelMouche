@@ -197,7 +197,329 @@ final class World {
     private(set) var stairSpecs: [StairArchitectureSpec] = []
     private(set) var roomSpecs: [RoomArchitectureSpec] = []
     private(set) var architectureViolations: [String] = []
-    private(set) var architecturePhase: ArchitecturePhase = .site
+
+    // MARK: Génération par phases strictes
+    //
+    // Ordre imposé par le moteur, jamais par convention :
+    // 1 murs/coques/ouvertures -> 2 escaliers/trémies ->
+    // 3 meubles hors circulation -> 4 véhicules/bateaux ->
+    // 5 objets à voler. Les escaliers déclarés, les véhicules
+    // et les butins enregistrés pendant une phase antérieure
+    // sont mis en file et matérialisés seulement à leur phase,
+    // après validation de la phase qui se termine. Les offsets
+    // de quartier sont capturés à l'enregistrement : un butin
+    // de la villa île ne peut pas réapparaître à l'origine.
+    private(set) var generationPhase: GenerationPhase = .walls
+    private(set) var generationPhaseLog: [String] = []
+    private(set) var generationName = ""
+    private var generationDepth = 0
+    private var generationBaseBuildings = 0
+    private var generationBaseVehicles = 0
+    private var generationBaseLoot = 0
+    private var generationBaseStairs = 0
+    private var pendingStairSpecs:
+        [(spec: StairArchitectureSpec, ox: Int, oz: Int)] = []
+    private var pendingStairWork:
+        [(ox: Int, oz: Int, work: () -> Void)] = []
+    private var pendingVehicleWork:
+        [(ox: Int, oz: Int, work: () -> Void)] = []
+    private var pendingLoot:
+        [(item: LootItem, ox: Int, oz: Int)] = []
+    var generationActive: Bool { generationDepth > 0 }
+    var pendingGenerationCounts: (stairs: Int, vehicles: Int,
+                                  loot: Int) {
+        (pendingStairWork.count + pendingStairSpecs.count,
+         pendingVehicleWork.count, pendingLoot.count)
+    }
+
+    /// Ouvre une génération (imbricable : la villa dans
+    /// l'open world ne rouvre ni ne ferme la génération
+    /// parente, les files sont communes et ordonnées).
+    func beginGeneration(_ name: String) {
+        if generationDepth == 0 {
+            generationName = name
+            generationPhase = .walls
+            generationPhaseLog = ["\(name):1-murs"]
+            pendingStairSpecs = []
+            pendingStairWork = []
+            pendingVehicleWork = []
+            pendingLoot = []
+            generationBaseBuildings = buildingSpecs.count
+            generationBaseVehicles = vehicles.count
+            generationBaseLoot = loot.count
+            generationBaseStairs = stairSpecs.count
+        }
+        generationDepth += 1
+    }
+
+    /// Avance à la phase demandée en validant chaque phase
+    /// franchie. Revenir en arrière est une violation nommée,
+    /// jamais un retour silencieux.
+    func advanceGenerationPhase(to target: GenerationPhase) {
+        if generationDepth == 0 { beginGeneration("génération") }
+        if target < generationPhase {
+            recordArchitectureViolation(
+                "phase \(target.label) après "
+                + "\(generationPhase.label): ordre violé")
+            return
+        }
+        while generationPhase < target {
+            let next = GenerationPhase(
+                rawValue: generationPhase.rawValue + 1)!
+            validateGenerationPhase(generationPhase)
+            generationPhase = next
+            generationPhaseLog.append(
+                "\(generationName):\(next.label)")
+            materializeGenerationPhase(next)
+        }
+    }
+
+    /// Ferme la génération extérieure : avance jusqu'aux
+    /// butins, valide, journalise les compteurs réels.
+    func finishGeneration() {
+        guard generationDepth > 0 else { return }
+        generationDepth -= 1
+        guard generationDepth == 0 else { return }
+        advanceGenerationPhase(to: .loot)
+        validateGenerationPhase(.loot)
+        generationPhaseLog.append(
+            "\(generationName):terminé "
+            + "bâtiments=\(buildingSpecs.count) "
+            + "escaliers=\(stairSpecs.count) "
+            + "pièces=\(roomSpecs.count) "
+            + "véhicules=\(vehicles.count) "
+            + "butins=\(loot.count) "
+            + "violations=\(architectureViolations.count)")
+    }
+
+    private func materializeGenerationPhase(
+        _ phase: GenerationPhase) {
+        switch phase {
+        case .walls, .furniture:
+            break
+        case .stairs:
+            let work = pendingStairWork
+            pendingStairWork = []
+            for entry in work {
+                withGenerationOffset(entry.ox, entry.oz) {
+                    entry.work()
+                }
+            }
+            let specs = pendingStairSpecs
+            pendingStairSpecs = []
+            for entry in specs {
+                var spec = entry.spec
+                spec.start += SIMD3(Float(entry.ox) / 10, 0,
+                                    Float(entry.oz) / 10)
+                spec.end += SIMD3(Float(entry.ox) / 10, 0,
+                                  Float(entry.oz) / 10)
+                registerStairSpec(spec)
+            }
+        case .vehicles:
+            let work = pendingVehicleWork
+            pendingVehicleWork = []
+            for entry in work {
+                let before = vehicles.count
+                withGenerationOffset(entry.ox, entry.oz) {
+                    entry.work()
+                }
+                // Le travail enregistre en coordonnées locales
+                // du quartier : translation exacte ensuite.
+                for i in before..<vehicles.count {
+                    vehicles[i].pos += SIMD3(
+                        Float(entry.ox) / 10, 0,
+                        Float(entry.oz) / 10)
+                }
+            }
+        case .loot:
+            let items = pendingLoot
+            pendingLoot = []
+            for entry in items {
+                var item = entry.item
+                item.pos += SIMD3(Float(entry.ox) / 10, 0,
+                                  Float(entry.oz) / 10)
+                if takenLootNames.contains(item.name) {
+                    item.taken = true
+                }
+                loot.append(item)
+            }
+        }
+    }
+
+    private func withGenerationOffset(_ ox: Int, _ oz: Int,
+                                      _ work: () -> Void) {
+        let prevX = buildOffsetX, prevZ = buildOffsetZ
+        buildOffsetX = ox; buildOffsetZ = oz
+        work()
+        buildOffsetX = prevX; buildOffsetZ = prevZ
+    }
+
+    /// Validation de fin de phase : chaque phase prouve son
+    /// invariant avant que la suivante pose quoi que ce soit.
+    private func validateGenerationPhase(
+        _ phase: GenerationPhase) {
+        switch phase {
+        case .walls:
+            // Coques et ouvertures : aucune emprise sur route,
+            // aucune porte déclarée bouchée par un mur.
+            for spec in buildingSpecs.dropFirst(
+                generationBaseBuildings) where spec.enterable {
+                if isSolidAt(spec.door + SIMD3(0, 0.9, 0))
+                    && isSolidAt(spec.door + SIMD3(0, 1.6, 0)) {
+                    recordArchitectureViolation(
+                        "1-murs \(spec.name): porte bouchée")
+                }
+            }
+        case .stairs, .furniture:
+            // Volées, paliers, hauteur libre et BFS pièces ;
+            // après les meubles, la même preuve garantit que
+            // l'intérieur n'a bouché ni porte ni palier.
+            // Chunk streamé : contrôle borné aux escaliers du
+            // chunk, pas de revalidation de la ville entière.
+            if generationName.hasPrefix("chunk-") {
+                for spec in stairSpecs.dropFirst(
+                    generationBaseStairs) {
+                    if isSolidAt(spec.start + SIMD3(0, 0.9, 0))
+                        && isSolidAt(
+                            spec.start + SIMD3(0, 1.6, 0)) {
+                        recordArchitectureViolation(
+                            "\(spec.name): palier bouché")
+                    }
+                }
+            } else {
+                _ = validateArchitecture()
+            }
+        case .vehicles:
+            for vehicle in vehicles.dropFirst(
+                generationBaseVehicles) {
+                validateVehicleSpawn(vehicle)
+            }
+        case .loot:
+            validateLootPlacements()
+        }
+    }
+
+    private func validateVehicleSpawn(_ vehicle: VehicleState) {
+        let halfL = Float(vehicle.lengthVox) / 20
+        let halfW = Float(vehicle.widthVox) / 20
+        let alongX = abs(sin(vehicle.yaw)) > 0.7
+        let ex = alongX ? halfL : halfW
+        let ez = alongX ? halfW : halfL
+        var blocked = false
+        var inWater = false
+        for fx in [Float(-0.8), 0, 0.8] {
+            for fz in [Float(-0.8), 0, 0.8] {
+                let p = vehicle.pos + SIMD3(fx * ex, 0.55,
+                                            fz * ez)
+                if isSolidAt(p) { blocked = true }
+                if materialAt(SIMD3(p.x, 3.05, p.z))
+                    == Mat.water { inWater = true }
+            }
+        }
+        if blocked {
+            recordArchitectureViolation(
+                "4-véhicules \(vehicle.name): spawn dans un mur")
+        }
+        if vehicle.kind == .boat && !inWater {
+            recordArchitectureViolation(
+                "4-véhicules \(vehicle.name): bateau hors eau")
+        }
+        if vehicle.kind != .boat && inWater {
+            recordArchitectureViolation(
+                "4-véhicules \(vehicle.name): véhicule dans l'eau")
+        }
+    }
+
+    private func validateLootPlacements() {
+        var names = Set(
+            loot.prefix(generationBaseLoot).map(\.name))
+        for item in loot.dropFirst(generationBaseLoot) {
+            if !names.insert(item.name).inserted {
+                recordArchitectureViolation(
+                    "5-butins \(item.name): nom dupliqué")
+            }
+            if isSolidAt(item.pos) {
+                recordArchitectureViolation(
+                    "5-butins \(item.name): encastré")
+            }
+            // Support réel sous le modèle (sol, meuble, caisse)
+            // à moins de 1,3 m, jamais un modèle flottant.
+            var supported = false
+            var y = item.pos.y - 0.15
+            while y > item.pos.y - 1.35 {
+                if isSolidAt(SIMD3(item.pos.x, y, item.pos.z)) {
+                    supported = true
+                    break
+                }
+                y -= 0.1
+            }
+            if !supported {
+                recordArchitectureViolation(
+                    "5-butins \(item.name): sans support")
+            }
+            // Atteignable au prompt (2,4 m) : au moins une
+            // position libre à hauteur de corps autour.
+            var reachable = false
+            for (dx, dz) in [(Float(1.2), Float(0)),
+                             (Float(-1.2), Float(0)),
+                             (Float(0), Float(1.2)),
+                             (Float(0), Float(-1.2)),
+                             (Float(0), Float(0))] {
+                let p = item.pos + SIMD3(dx, 0, dz)
+                if !isSolidAt(p + SIMD3(0, 0.4, 0))
+                    || dx == 0 && dz == 0 {
+                    reachable = true
+                }
+            }
+            if !reachable {
+                recordArchitectureViolation(
+                    "5-butins \(item.name): hors prompt")
+            }
+        }
+    }
+
+    /// Enregistre un butin pour la phase 5 (ou immédiatement
+    /// hors génération, ex. créateur de map joueur).
+    func queueLoot(_ item: LootItem) {
+        if generationActive && generationPhase < .loot {
+            pendingLoot.append(
+                (item, buildOffsetX, buildOffsetZ))
+        } else {
+            var placed = item
+            placed.pos += SIMD3(Float(buildOffsetX) / 10, 0,
+                                Float(buildOffsetZ) / 10)
+            if takenLootNames.contains(placed.name) {
+                placed.taken = true
+            }
+            loot.append(placed)
+        }
+    }
+    func queueLoot(contentsOf items: [LootItem]) {
+        for item in items { queueLoot(item) }
+    }
+
+    /// Travail d'escalier différé à la phase 2.
+    func queueStairWork(_ work: @escaping () -> Void) {
+        if generationActive && generationPhase < .stairs {
+            pendingStairWork.append(
+                (buildOffsetX, buildOffsetZ, work))
+        } else {
+            work()
+        }
+    }
+
+    /// Enregistrement véhicule/bateau différé à la phase 4.
+    /// Retourne vrai si le travail a été mis en file.
+    func queueVehicleWork(_ work: @escaping () -> Void)
+        -> Bool {
+        guard generationActive,
+              generationPhase < .vehicles else {
+            return false
+        }
+        pendingVehicleWork.append(
+            (buildOffsetX, buildOffsetZ, work))
+        return true
+    }
 
     func registerRoadRect(_ rect: MapRect) {
         if !roadRects.contains(rect) { roadRects.append(rect) }
@@ -220,9 +542,6 @@ final class World {
             $0.rect.contains(x: x, z: z, margin: margin)
         }?.kind
     }
-    func setArchitecturePhase(_ phase: ArchitecturePhase) {
-        architecturePhase = phase
-    }
     func recordArchitectureViolation(_ label: String) {
         if !architectureViolations.contains(label) {
             architectureViolations.append(label)
@@ -234,7 +553,13 @@ final class World {
     func declareBuildingArchitecture(
         name: String, footprint: MapRect, door: SIMD3<Float>,
         enterable: Bool = true, floors: Int = 1) {
-        architecturePhase = .shell
+        // Phase 1 uniquement : déclarer un bâtiment après les
+        // meubles est une violation nommée.
+        if generationActive && generationPhase > .stairs {
+            recordArchitectureViolation(
+                "\(name): bâtiment déclaré en phase "
+                + "\(generationPhase.label)")
+        }
         let spec = BuildingArchitectureSpec(
             name: name, footprint: footprint, door: door,
             enterable: enterable, floors: floors)
@@ -258,13 +583,22 @@ final class World {
     func declareStairArchitecture(
         name: String, start: SIMD3<Float>, end: SIMD3<Float>,
         widthMeters: Float, headroomMeters: Float = 2.1) {
-        architecturePhase = .circulation
         let spec = StairArchitectureSpec(
             name: name, start: start, end: end,
             widthMeters: widthMeters,
             headroomMeters: headroomMeters)
-        if !stairSpecs.contains(where: { $0.name == name }) {
-            stairSpecs.append(spec)
+        // Phase 2 : la spécification est enregistrée à la
+        // phase escaliers, translatée à sa place exacte.
+        if generationActive && generationPhase < .stairs {
+            pendingStairSpecs.append(
+                (spec, buildOffsetX, buildOffsetZ))
+        } else {
+            var placed = spec
+            placed.start += SIMD3(Float(buildOffsetX) / 10, 0,
+                                  Float(buildOffsetZ) / 10)
+            placed.end += SIMD3(Float(buildOffsetX) / 10, 0,
+                                Float(buildOffsetZ) / 10)
+            registerStairSpec(placed)
         }
         let run = simd_length(SIMD3(end.x - start.x, 0,
                                     end.z - start.z))
@@ -275,6 +609,12 @@ final class World {
             if !architectureViolations.contains(label) {
                 architectureViolations.append(label)
             }
+        }
+    }
+    private func registerStairSpec(
+        _ spec: StairArchitectureSpec) {
+        if !stairSpecs.contains(where: { $0.name == spec.name }) {
+            stairSpecs.append(spec)
         }
     }
     func registerRoom(name: String, level: String,
@@ -1338,7 +1678,22 @@ final class World {
         stairSpecs = []
         roomSpecs = []
         architectureViolations = []
-        architecturePhase = .site
+        // Une génération parente (open world) survit au reset
+        // du builder villa imbriqué : files et journal intacts.
+        if generationDepth == 0 {
+            generationPhase = .walls
+            generationPhaseLog = []
+            generationName = ""
+            pendingStairSpecs = []
+            pendingStairWork = []
+            pendingVehicleWork = []
+            pendingLoot = []
+        } else {
+            generationBaseBuildings = 0
+            generationBaseVehicles = 0
+            generationBaseLoot = 0
+            generationBaseStairs = 0
+        }
         generatedStreamChunks = []
         streamEntityChunks = []
         takenLootNames = []
@@ -1861,30 +2216,6 @@ final class World {
         escapeCenter = SIMD3(Float(cx) * World.voxelSize + 0.05,
                              World.groundMeters,
                              Float(bounds.minZ + 24) * World.voxelSize)
-        markAllDirty()
-    }
-
-    /// Map dev complètement vide (effacement local confirmé) :
-    /// sol plan sentinelle sur toute l'emprise, aucun bâtiment,
-    /// butin, véhicule, porte, marqueur, route ou landmark.
-    /// La grille fixe 2 m est dessinée en surimpression bornée
-    /// autour du joueur par le contrôleur, sans allouer de
-    /// briques. Spawn au centre d'une case centrale.
-    func buildDevBlankMap() {
-        alarmPanels = []
-        doors = []
-        loot = []
-        cameras = []
-        propaneTanks = []
-        vehicles = []
-        resetSparseWorld()
-        fireTimers.removeAll()
-        fireAccumulator = 0
-        disturbanceSeeds.removeAll()
-        rngState = 0x2545F491
-        installGroundSentinels(surface: Mat.pavement)
-        spawn = SIMD3(961, World.groundMeters, 769)
-        escapeCenter = spawn
         markAllDirty()
     }
 

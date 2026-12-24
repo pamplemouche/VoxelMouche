@@ -22,7 +22,7 @@ struct AlarmPanel {
 }
 
 /// Emprise éditable/jouable d'une map, en voxels (bornes incluses).
-/// Terrain vide : parcelle délimitée au centre de la grille fixe.
+/// Terrain vide : parcelle délimitée au centre de la grille voxel.
 /// Copie du domaine : grille entière.
 struct MapBounds: Codable, Equatable {
     var minX: Int

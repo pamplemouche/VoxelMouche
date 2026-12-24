@@ -168,7 +168,17 @@ extension World {
     func registerVehicle(cx: Int, cz: Int, baseY: Int, alongX: Bool,
                          frontNorth: Bool = false,
                          length: Int, width: Int, color: UInt8,
-                         van: Bool, name: String) {
+                         van: Bool, name: String,
+                         drivable: Bool = true) {
+        // Phase 4 : aucun véhicule matérialisé avant les
+        // murs, escaliers et meubles validés.
+        if queueVehicleWork({ [weak self] in
+            self?.registerVehicle(
+                cx: cx, cz: cz, baseY: baseY, alongX: alongX,
+                frontNorth: frontNorth, length: length,
+                width: width, color: color, van: van,
+                name: name, drivable: drivable)
+        }) { return }
         let height = van ? 23 : 16
         var model = [UInt8](repeating: Mat.air,
                             count: length * width * height)
@@ -240,6 +250,7 @@ extension World {
                        (Float(cz) + 0.5) * World.voxelSize),
             yaw: yaw)
         vehicle.initialSolid = vehicle.solidCount
+        vehicle.drivable = drivable
         switch kind {
         case .sport:
             vehicle.mass = 0.9; vehicle.maxSpeed = 27; vehicle.accel = 10.5
@@ -259,6 +270,11 @@ extension World {
     /// cx/cz en voxels monde, baseY = ligne de flottaison basse.
     func registerBoat(cx: Int, cz: Int, baseY: Int, yaw: Float,
                       color: UInt8, name: String) {
+        if queueVehicleWork({ [weak self] in
+            self?.registerBoat(
+                cx: cx, cz: cz, baseY: baseY, yaw: yaw,
+                color: color, name: name)
+        }) { return }
         let length = 72, width = 24, height = 20
         var model = [UInt8](repeating: Mat.air,
                             count: length * width * height)

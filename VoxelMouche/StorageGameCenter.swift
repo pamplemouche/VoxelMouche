@@ -11,7 +11,7 @@ import UIKit
 // avant que la copie canonique existe.
 
 enum UserStorage {
-    static let builderVersion = 32
+    static let builderVersion = 33
 
     static var documents: URL {
         FileManager.default.urls(
@@ -184,9 +184,9 @@ enum UserStorage {
         return out
     }
     /// Efface la persistance de la map officielle sur cet
-    /// appareil seulement (mode dev map vide). Ne touche ni
-    /// campagne.json (progression, cash, propriétés), ni les
-    /// maps du créateur, ni le brouillon d'agencement.
+    /// appareil seulement (restauration sélective). Ne touche
+    /// ni campagne.json (progression, cash, propriétés), ni
+    /// les maps du créateur.
     static func removeOfficialMapPersistence() {
         let fm = FileManager.default
         for url in officialMapFileURLs() {
@@ -196,51 +196,45 @@ enum UserStorage {
         clearCache()
     }
 
-    // MARK: État dev map vide (local à cet appareil)
+    // MARK: Restauration automatique de l'ancien état dev
     //
-    // Sélectionner l'option dev efface la map officielle sur
-    // cet appareil après sauvegarde automatique. L'état et les
-    // noms des sauvegardes vivent en UserDefaults : aucun effet
-    // repo, aucun effet sur d'autres appareils.
+    // L'éditeur dev d'agencement a été retiré. Si un appareil
+    // porte encore l'ancien état « map vide », le premier
+    // lancement restaure automatiquement la map sauvegardée
+    // avant effacement (fichiers map seulement : progression,
+    // cash et propriétés actuels intacts). Sauvegarde absente
+    // ou illisible = retour à la map officielle pristine,
+    // jamais coincé. Les clés legacy sont ensuite effacées.
 
-    private static let devBlankKey = "vm.devBlankMapActive"
-    private static let devBlankBackupKey = "vm.devBlankBackupFile"
-    private static let devBlankLayoutKey = "vm.devBlankLayoutFile"
+    private static let legacyDevBlankKey = "vm.devBlankMapActive"
+    private static let legacyDevBlankBackupKey =
+        "vm.devBlankBackupFile"
+    private static let legacyDevBlankLayoutKey =
+        "vm.devBlankLayoutFile"
 
-    static var devBlankMapActive: Bool {
-        UserDefaults.standard.bool(forKey: devBlankKey)
-    }
-    static var devBlankBackupURL: URL? {
-        guard let name = UserDefaults.standard.string(
-            forKey: devBlankBackupKey),
-              !name.contains("/"), name.hasSuffix(".vmsave")
-        else { return nil }
+    @discardableResult
+    static func restoreLegacyDevBlankMapIfNeeded() -> Bool {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: legacyDevBlankKey) else {
+            return false
+        }
         ensureDirectories()
-        return exports.appendingPathComponent(name)
-    }
-    static var devBlankLayoutBackupURL: URL? {
-        guard let name = UserDefaults.standard.string(
-            forKey: devBlankLayoutKey),
-              !name.contains("/"),
-              name.hasSuffix(".vmlayout.json")
-        else { return nil }
-        ensureDirectories()
-        return exports.appendingPathComponent(name)
-    }
-    static func setDevBlankMap(backup: URL, layoutBackup: URL) {
-        UserDefaults.standard.set(true, forKey: devBlankKey)
-        UserDefaults.standard.set(
-            backup.lastPathComponent, forKey: devBlankBackupKey)
-        UserDefaults.standard.set(
-            layoutBackup.lastPathComponent,
-            forKey: devBlankLayoutKey)
-    }
-    static func clearDevBlankMap() {
-        UserDefaults.standard.set(false, forKey: devBlankKey)
-        UserDefaults.standard.removeObject(
-            forKey: devBlankBackupKey)
-        UserDefaults.standard.removeObject(
-            forKey: devBlankLayoutKey)
+        if let name = defaults.string(
+                forKey: legacyDevBlankBackupKey),
+           !name.contains("/"), name.hasSuffix(".vmsave"),
+           let data = try? Data(
+                contentsOf: exports
+                    .appendingPathComponent(name)) {
+            // Restauration sélective : campagne.json exclu,
+            // maps du créateur exclues, retour arrière complet
+            // intégré si une écriture échoue.
+            _ = try? restoreMapBackupData(data)
+        }
+        defaults.set(false, forKey: legacyDevBlankKey)
+        defaults.removeObject(forKey: legacyDevBlankBackupKey)
+        defaults.removeObject(forKey: legacyDevBlankLayoutKey)
+        clearCache()
+        return true
     }
     static var mapsDirectory: URL {
         ensureDirectories()
@@ -365,15 +359,12 @@ enum UserStorage {
         return out
     }
 
-    static func makeExportData(strict: Bool = false) -> Data? {
+    static func makeExportData() -> Data? {
         var payload: [(String, Data)] = []
         for (path, url) in exportableFiles() {
             guard let data = try? Data(contentsOf: url),
                   data.count <= 64 * 1024 * 1024 else {
-                // Mode strict (sauvegarde avant effacement) :
-                // aucun fichier sauté en silence.
-                if strict { return nil }
-                continue
+continue
             }
             payload.append((path, data))
         }
@@ -408,140 +399,6 @@ enum UserStorage {
             + "-\(stamp).vmsave")
         do {
             try data.write(to: url, options: .atomic)
-            return url
-        } catch { return nil }
-    }
-
-    /// Migre les fichiers map legacy racine vers Sauvegardes/
-    /// avant sauvegarde d'effacement, pour qu'ils soient dans
-    /// le .vmsave. Conflit canonique/legacy différent = refus :
-    /// on n'efface jamais un fichier non sauvegardé.
-    private static func prepareLegacyOfficialMapFiles()
-        -> Bool {
-        ensureDirectories()
-        let fm = FileManager.default
-        guard let names = try? fm.contentsOfDirectory(
-            atPath: documents.path) else { return false }
-        for name in names {
-            var archive = ""
-            var base = name
-            for suffix in [".migrated", ".pre-literal"]
-            where base.hasSuffix(suffix) {
-                archive = suffix
-                base = String(base.dropLast(suffix.count))
-            }
-            let canonicalName: String?
-            if base.hasPrefix("voxelmouche-sandbox-"),
-               base.hasSuffix(".bin") {
-                canonicalName = "sandbox-"
-                    + String(base.dropFirst(
-                        "voxelmouche-sandbox-".count)) + archive
-            } else if base.hasPrefix("voxelmouche-"),
-                      base.hasSuffix("-delta.bin") {
-                let kind = String(base
-                    .dropFirst("voxelmouche-".count)
-                    .dropLast("-delta.bin".count))
-                canonicalName = "delta-\(kind).bin" + archive
-            } else {
-                canonicalName = nil
-            }
-            guard let canonicalName else { continue }
-            let legacy = documents.appendingPathComponent(name)
-            let canonical = saves.appendingPathComponent(
-                canonicalName)
-            if fm.fileExists(atPath: canonical.path) {
-                guard let a = try? Data(contentsOf: legacy),
-                      let b = try? Data(contentsOf: canonical),
-                      a == b else { return false }
-            } else {
-                do {
-                    try fm.copyItem(at: legacy, to: canonical)
-                } catch { return false }
-            }
-        }
-        return true
-    }
-
-    /// Vérifie un conteneur .vmsave en mémoire : manifeste,
-    /// sommes, entrées valides et présence de tous les
-    /// chemins requis.
-    private static func verifyExportData(
-        _ data: Data, requiredPaths: Set<String>) -> Bool {
-        guard data.count >= 8,
-              Array(data.prefix(4)) == [0x56, 0x4D, 0x53, 0x31]
-        else { return false }
-        let manifestLength = data.withUnsafeBytes {
-            Int(UInt32(littleEndian:
-                $0.loadUnaligned(fromByteOffset: 4,
-                                 as: UInt32.self)))
-        }
-        guard manifestLength > 0, manifestLength < 1_000_000,
-              8 + manifestLength <= data.count,
-              let manifest = try? JSONDecoder().decode(
-                ExportManifest.self,
-                from: data.subdata(in: 8..<(8 + manifestLength))),
-              manifest.format == "VoxelMoucheSave",
-              manifest.version == 1,
-              manifest.entries.count <= 512
-        else { return false }
-        var offset = 8 + manifestLength
-        var paths = Set<String>()
-        for entry in manifest.entries {
-            guard allowedImportPath(entry.path),
-                  entry.size >= 0,
-                  entry.size <= 64 * 1024 * 1024,
-                  offset + entry.size <= data.count
-            else { return false }
-            let slice = data.subdata(
-                in: offset..<(offset + entry.size))
-            guard String(checksum(slice), radix: 16)
-                    == entry.checksum,
-                  validateEntry(path: entry.path, data: slice)
-            else { return false }
-            paths.insert(entry.path)
-            offset += entry.size
-        }
-        return offset == data.count
-            && requiredPaths.isSubset(of: paths)
-    }
-
-    /// Sauvegarde vérifiée complète avant effacement dev :
-    /// legacy migrés, aucun fichier sauté, contenu relu et
-    /// contrôlé, présence de toute la persistance map
-    /// officielle et de la campagne exigée. Nil = ne pas
-    /// effacer.
-    static func writeVerifiedExportFile(prefix: String) -> URL? {
-        ensureDirectories()
-        guard prepareLegacyOfficialMapFiles() else { return nil }
-        var required = Set<String>()
-        for url in officialMapFileURLs()
-        where url.deletingLastPathComponent().path == saves.path {
-            required.insert(
-                "Sauvegardes/\(url.lastPathComponent)")
-        }
-        if FileManager.default.fileExists(
-            atPath: campaignURL.path) {
-            required.insert("Sauvegardes/campagne.json")
-        }
-        guard let data = makeExportData(strict: true),
-              verifyExportData(data, requiredPaths: required)
-        else { return nil }
-        let safePrefix = prefix.filter {
-            $0.isLetter || $0.isNumber || $0 == "-"
-        }
-        let stamp = Int(Date().timeIntervalSince1970 * 1000)
-        let url = exports.appendingPathComponent(
-            "\(safePrefix.isEmpty ? "voxelmouche" : safePrefix)"
-            + "-\(stamp).vmsave")
-        do {
-            try data.write(to: url, options: .atomic)
-            guard let written = try? Data(contentsOf: url),
-                  verifyExportData(
-                    written, requiredPaths: required)
-            else {
-                try? FileManager.default.removeItem(at: url)
-                return nil
-            }
             return url
         } catch { return nil }
     }
@@ -595,15 +452,15 @@ enum UserStorage {
     /// Entrée de map restaurable sans toucher à la progression :
     /// deltas, chunks et sandbox. campagne.json est exclu.
     private static func isMapEntry(_ path: String) -> Bool {
-        // Maps/ du créateur exclu : l'effacement ne les supprime
-        // pas, la restauration ne doit pas les revertir.
+        // Maps/ du créateur exclu : la restauration automatique
+        // ne doit pas les revertir.
         path.hasPrefix("Sauvegardes/delta-")
             || path.hasPrefix("Sauvegardes/chunk-")
             || path.hasPrefix("Sauvegardes/sandbox-")
     }
 
-    /// Restauration sélective de la map depuis une sauvegarde
-    /// d'avant effacement dev : seuls les fichiers map sont
+    /// Restauration sélective de la map depuis la sauvegarde
+    /// d'avant l'ancien effacement dev : seuls les fichiers map sont
     /// réécrits, la progression/cash/propriétés actuels sont
     /// préservés. Retourne le nombre de fichiers map restaurés
     /// (0 = map officielle pristine, valide), ou lève sans
@@ -667,8 +524,7 @@ enum UserStorage {
             throw ImportError.invalid("taille incohérente")
         }
         // Secours de l'état actuel avant écrasement (import
-        // complet seulement : la restauration map a déjà son
-        // extraction d'agencement automatique côté appelant).
+        // complet seulement).
         if !mapOnly { _ = writeExportFile() }
         var previous: [(URL, Data?)] = []
         do {
