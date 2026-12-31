@@ -42,7 +42,7 @@ jobs:
             VoxelMouche/StreamWorld.swift \
             VoxelMouche/Vehicles.swift \
             VoxelMouche/Doors.swift \
-            VoxelMouche/LootModels.swift
+            VoxelMouche/LootModels.swift VoxelMouche/Campaign.swift
           /tmp/vm-harness
 
       - name: Installer XcodeGen
