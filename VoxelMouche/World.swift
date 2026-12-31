@@ -613,16 +613,17 @@ final class World {
         p + SIMD3(Float(buildOffsetX) / 10, 0,
                   Float(buildOffsetZ) / 10)
     }
-    /// Caméra déclarée en coordonnées locales du quartier :
-    /// translatée à l'enregistrement comme les butins, jamais
-    /// laissée à l'origine quand le quartier est translaté.
+    /// Caméra/propane déclarés en coordonnées locales du
+    /// quartier : AJOUTÉS (jamais assignés), withBuildOffset
+    /// translate les ajouts du bloc par différence de compte.
+    /// L'assignation cameras = [...] de la villa gardait le
+    /// même compte que la villa de World.init : aucune
+    /// translation, entités restées à l'origine.
     func registerCamera(_ camera: CameraUnit) {
-        var placed = camera
-        placed.pos = offsetPoint(camera.pos)
-        cameras.append(placed)
+        cameras.append(camera)
     }
     func registerPropane(_ p: SIMD3<Float>) {
-        propaneTanks.append(offsetPoint(p))
+        propaneTanks.append(p)
     }
     func registerRoadRect(_ rect: MapRect) {
         let placed = offsetRect(rect)
