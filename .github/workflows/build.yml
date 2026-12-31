@@ -35,7 +35,7 @@ jobs:
           python3 scripts/verify_vehicles.py
           cp scripts/verify_runtime_harness.swift /tmp/main.swift && swiftc -O -o /tmp/vm-harness \
             /tmp/main.swift \
-            VoxelMouche/Types.swift VoxelMouche/MapEditor.swift \
+            VoxelMouche/Types.swift VoxelMouche/MapEditor.swift VoxelMouche/Storage.swift \
             VoxelMouche/World.swift \
             VoxelMouche/VillaCotiereEstate.swift \
             VoxelMouche/CapSaphirWorlds.swift \
