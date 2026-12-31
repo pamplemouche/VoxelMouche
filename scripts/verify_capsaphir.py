@@ -888,7 +888,7 @@ check("le marqueur PC est au site" in gvc
       "mini-map : marqueur PC au site réel du QG, aucun doublon")
 check(gvc.count("130 * 130") >= 3,
       "culling boîtes butin/caméras/panneaux à 130 m")
-check("builderVersion = 33" in read(
+check("builderVersion = 34" in read(
     "VoxelMouche/StorageGameCenter.swift"),
     "builderVersion incrémentée (cache pristine invalidé)")
 

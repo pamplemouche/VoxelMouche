@@ -625,6 +625,17 @@ final class Renderer {
             : world.dirtyIndexBricks.filter {
                 budgeted.contains($0) || world.allocatedSlot($0) == nil
             }
+        // Briques allouées sales hors budget frame : leur index
+        // est masqué à 0 dans la publication complète, mais
+        // elles doivent RESTER en file dirtyIndexBricks pour
+        // être republiées quand leur atlas partira. Les effacer
+        // ici les rendait invisibles pour toujours (CPU solide,
+        // GPU index 0) dans les quartiers lointains.
+        let maskedIndexBricks = Set(
+            world.dirtyBrickIndices.filter {
+                world.allocatedSlot($0) != nil
+                    && !budgeted.contains($0)
+            })
         if dirtyBricks.isEmpty && !fullIndex && dirtyIndexBricks.isEmpty
             && !recipesDone && pendingAtlasCopy == nil {
             return
@@ -639,9 +650,7 @@ final class Renderer {
                 // Jamais d'index pointant sur un slot atlas pas
                 // encore uploadé : masqué à 0, publié quand son
                 // atlas partira (entrée index conservée en file).
-                if world.allocatedSlot(bi) != nil,
-                   world.dirtyBrickIndices.contains(bi),
-                   !budgeted.contains(bi) {
+                if maskedIndexBricks.contains(bi) {
                     indexCodes[bi] = 0
                 } else {
                     indexCodes[bi] = world.gpuIndexCode(bi)
@@ -802,7 +811,8 @@ final class Renderer {
                 world.dirtyBrickIndices.filter {
                     world.allocatedSlot($0) == nil
                 }),
-                         indexBricks: dirtyIndexBricks,
+                         indexBricks: dirtyIndexBricks
+                             .subtracting(maskedIndexBricks),
                          fullIndex: publishFullIndex,
                          recipesDone: recipesDone)
     }

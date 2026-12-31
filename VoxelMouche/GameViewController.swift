@@ -8573,7 +8573,11 @@ extension GameViewController {
                 max(0, campaign.state.actObjectiveIndex),
                 max(0, contractObjectives.count - 1))
             objectiveBaseLoot = 0
-            chunkWindow = ChunkWindow(centerX: 0, centerZ: 1)
+            // Fenêtre active centrée sur le spawn île dès la
+            // première frame (comme le hub) : l'ancien centre
+            // nord-ouest refusait la destruction au spawn.
+            chunkWindow = ChunkWindow()
+            chunkWindow.recenter(player: world.spawn)
             persistedStreamChunks = []
             world.simulationRect = chunkWindow.activeRect
             // Éviction différée hors anneau 5×5 : premier pas

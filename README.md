@@ -555,3 +555,23 @@ l'IPA. Pour activer :
   officielle pristine si la sauvegarde est absente ou
   illisible. Les clés legacy sont ensuite effacées : le
   lancement suivant est un no-op.
+- **Map cassée corrigée (builderVersion 34)** : la villa open
+  world était construite à l'origine au lieu de l'île (le reset
+  du builder imbriqué effaçait l'offset du quartier), la phase
+  parente était avancée par la sous-génération villa, le raycast
+  des outils était clampé à x/z = 1000 m et la fenêtre de
+  simulation démarrait au nord-ouest. Offset préservé au reset
+  imbriqué, pile de générations avec restauration de phase,
+  registres en coordonnées monde sans double translation,
+  validation positive de présence d'architecture, raycast borné
+  aux dimensions réelles et fenêtre centrée sur le spawn. Un
+  harness runtime headless (`scripts/verify_runtime_harness.swift`)
+  exécute la vraie génération open world en CI avant la
+  compilation : présence villa/districts aux coordonnées finales,
+  entités sur l'île, raycast et destruction masse/explosif à
+  l'île et dans l'est. L'index GPU des briques lointaines
+  masquées pendant l'upload budgété reste en file et est
+  republié (bâtiments lointains invisibles mais solides), et la
+  restauration legacy sans sauvegarde revient réellement à la
+  map pristine. Delta et progression existants conservés,
+  cache pristine invalidé par la version 34.

@@ -134,8 +134,8 @@ check(cap.count("finishGeneration()") >= 8,
       "contrats, hangar, corniche, open world, QG : génération close")
 check("chunk-" in stream and "addStreamEntities" in stream,
       "chunks streamés : entités après murs/escaliers/meubles")
-check("builderVersion = 33" in storage,
-      "builderVersion 33 (cache pristine invalidé)")
+check("builderVersion = 34" in storage,
+      "builderVersion 34 (cache pristine invalidé)")
 
 # Simulation ordre des phases : files matérialisées à leur phase
 class Gen:
@@ -245,6 +245,96 @@ pristine, did3 = restore(device, None)
 check(did3 and not any(k.startswith(MAP_PREFIXES) for k in pristine)
       and pristine["Sauvegardes/campagne.json"] == "cash-actuel",
       "sauvegarde absente : map pristine, jamais coincé")
+
+# --- Régression map cassée (run #46, device 2026-12-31) ---
+# Villa invisible + masse/explosif morts : reset imbriqué qui
+# effaçait l'offset île, phase parente polluée, raycast clampé
+# à 10000 voxels, fenêtre nord-ouest au spawn open world.
+check("if generationDepth > 0 {" in world
+      and "estateOffsetMeters = (Float(buildOffsetX) / 10"
+      in world,
+      "reset imbriqué : offset villa île préservé")
+reset_body = world.split("func resetSparseWorld()")[1].split(
+    "func unloadAll()")[0]
+check(reset_body.index("if generationDepth > 0")
+      < reset_body.index("buildOffsetX = 0"),
+      "offset remis à zéro seulement hors génération parente")
+check("generationStack" in world
+      and "generationStack.popLast()" in world
+      and "sous-génération terminée" in world,
+      "pile de générations : phase parente restaurée")
+check("clampf(o.x, -10000" not in world
+      and "Float(World.width + 64)" in world
+      and "Float(World.depth + 64)" in world,
+      "raycast borné aux dimensions réelles 19200x15360")
+check("ChunkWindow(centerX: 0, centerZ: 1)" not in gvc
+      and "chunkWindow.recenter(player: world.spawn)" in gvc,
+      "fenêtre simulation open world centrée spawn île")
+check("while true {" in cap and "boucle de rattrapage" in cap.lower(),
+      "fenêtre simulation : rattrapage téléportation en un appel")
+check("architecture absente" in world
+      and "Pièce sans support" in world,
+      "validation positive : matière à l'emprise déclarée")
+check("|| dx == 0 && dz == 0" not in world,
+      "validation butins : tautologie reachable retirée")
+check("stairSpecs[i].start += d" not in world
+      and "buildingSpecs[i].footprint = shiftRect" not in world,
+      "registres offset-aware : pas de double translation")
+check("func offsetRect" in world and "offsetPoint(SIMD3(x, y, z))"
+      in cap,
+      "routes/protections/marqueurs en coordonnées monde")
+harness = read("scripts/verify_runtime_harness.swift")
+workflow = read(".github/workflows/build.yml")
+for token in ["buildCapSaphirOpenWorld", "islandSolid > 400",
+              "raycast sol", "destroySphere",
+              "fenêtre active rattrape le spawn île"]:
+    check(token in harness, f"harness runtime : {token}")
+check("verify_runtime_harness.swift" in workflow
+      and workflow.index("verify_runtime_harness.swift")
+      < workflow.index("xcodebuild -project"),
+      "CI : harness runtime avant compilation IPA")
+# Simulation imbriquée : parent murs, villa meubles, retour murs.
+class NestedGen:
+    def __init__(self):
+        self.phase = 1
+        self.stack = []
+    def begin(self):
+        self.stack.append(self.phase)
+        self.phase = 1
+    def advance(self, target):
+        assert target >= self.phase
+        self.phase = target
+    def finish(self):
+        self.phase = self.stack.pop()
+nested = NestedGen()
+nested.advance(1)          # parent open world : murs
+nested.begin()             # villa imbriquée
+nested.advance(3)          # villa : escaliers puis meubles
+nested.finish()            # retour parent
+check(nested.phase == 1,
+      "simulation imbriquée : parent reprend en phase murs")
+nested.advance(2)
+nested.advance(3)
+nested.advance(4)
+nested.advance(5)
+check(nested.phase == 5,
+      "simulation imbriquée : parent finit 2->3->4->5 dans l'ordre")
+# Simulation raycast est : origine x=1600 m = 16000 voxels.
+def clamp_origin(voxel, limit):
+    return max(-64, min(limit + 64, voxel))
+check(clamp_origin(16000, 19200) == 16000
+      and clamp_origin(12960, 15360) == 12960,
+      "simulation raycast : centre-ville/circuit non clampés")
+renderer = read("VoxelMouche/Renderer.swift")
+check("maskedIndexBricks" in renderer
+      and ".subtracting(maskedIndexBricks)" in renderer
+      and "dirtyIndexBricks.formUnion(allocatedBrickSet)" in world,
+      "atlas : index lointain masqué conservé en file, republié")
+check("if !restored {" in storage
+      and "removeOfficialMapPersistence()" in storage.split(
+          "restoreLegacyDevBlankMapIfNeeded")[1].split(
+          "mapsDirectory")[0],
+      "legacy map vide sans backup : retour pristine réel")
 
 print()
 if failures:

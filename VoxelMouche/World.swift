@@ -217,6 +217,16 @@ final class World {
     private var generationBaseVehicles = 0
     private var generationBaseLoot = 0
     private var generationBaseStairs = 0
+    /// Pile des générations imbriquées : la villa (sous-
+    /// génération murs->meubles) ne doit pas avancer la phase
+    /// du parent open world, sinon les districts suivants
+    /// construisent leurs murs en phase meubles et l'avance
+    /// finale du parent devient un retour arrière. Les files
+    /// restent communes ; nom, phase et bases sont restaurés.
+    private var generationStack: [(name: String,
+                                   phase: GenerationPhase,
+                                   buildings: Int, vehicles: Int,
+                                   loot: Int, stairs: Int)] = []
     private var pendingStairSpecs:
         [(spec: StairArchitectureSpec, ox: Int, oz: Int)] = []
     private var pendingStairWork:
@@ -244,6 +254,22 @@ final class World {
             pendingStairWork = []
             pendingVehicleWork = []
             pendingLoot = []
+            generationStack = []
+            generationBaseBuildings = buildingSpecs.count
+            generationBaseVehicles = vehicles.count
+            generationBaseLoot = loot.count
+            generationBaseStairs = stairSpecs.count
+        } else {
+            // Sous-génération : le parent est mis en pile et
+            // reprendra exactement sa phase (murs pour
+            // l'open world après la villa) à la fermeture.
+            generationStack.append(
+                (generationName, generationPhase,
+                 generationBaseBuildings, generationBaseVehicles,
+                 generationBaseLoot, generationBaseStairs))
+            generationName = name
+            generationPhase = .walls
+            generationPhaseLog.append("\(name):1-murs")
             generationBaseBuildings = buildingSpecs.count
             generationBaseVehicles = vehicles.count
             generationBaseLoot = loot.count
@@ -279,9 +305,34 @@ final class World {
     func finishGeneration() {
         guard generationDepth > 0 else { return }
         generationDepth -= 1
-        guard generationDepth == 0 else { return }
+        if generationDepth > 0 {
+            // Fermeture d'une sous-génération : ses véhicules
+            // et butins restent en file pour les phases 4/5 du
+            // parent ; le parent reprend nom, phase et bases.
+            generationPhaseLog.append(
+                "\(generationName):sous-génération terminée "
+                + "phase=\(generationPhase.label)")
+            if let parent = generationStack.popLast() {
+                generationName = parent.name
+                generationPhase = parent.phase
+                generationBaseBuildings = parent.buildings
+                generationBaseVehicles = parent.vehicles
+                generationBaseLoot = parent.loot
+                generationBaseStairs = parent.stairs
+            }
+            return
+        }
         advanceGenerationPhase(to: .loot)
         validateGenerationPhase(.loot)
+        let pending = pendingGenerationCounts
+        if pending.stairs > 0 || pending.vehicles > 0
+            || pending.loot > 0 {
+            recordArchitectureViolation(
+                "génération \(generationName): files non "
+                + "matérialisées escaliers=\(pending.stairs) "
+                + "véhicules=\(pending.vehicles) "
+                + "butins=\(pending.loot)")
+        }
         generationPhaseLog.append(
             "\(generationName):terminé "
             + "bâtiments=\(buildingSpecs.count) "
@@ -289,6 +340,9 @@ final class World {
             + "pièces=\(roomSpecs.count) "
             + "véhicules=\(vehicles.count) "
             + "butins=\(loot.count) "
+            + "briques=\(allocatedBrickCount)/"
+            + "\(World.maxAllocatedBricks) "
+            + "refus=\(brickCapRefusals) "
             + "violations=\(architectureViolations.count)")
     }
 
@@ -463,11 +517,10 @@ final class World {
             for (dx, dz) in [(Float(1.2), Float(0)),
                              (Float(-1.2), Float(0)),
                              (Float(0), Float(1.2)),
-                             (Float(0), Float(-1.2)),
-                             (Float(0), Float(0))] {
+                             (Float(0), Float(-1.2))] {
                 let p = item.pos + SIMD3(dx, 0, dz)
                 if !isSolidAt(p + SIMD3(0, 0.4, 0))
-                    || dx == 0 && dz == 0 {
+                    && !isSolidAt(p + SIMD3(0, 1.2, 0)) {
                     reachable = true
                 }
             }
@@ -521,14 +574,32 @@ final class World {
         return true
     }
 
+    /// Registres en coordonnées monde dès l'enregistrement :
+    /// l'offset du quartier est appliqué ici, une seule fois,
+    /// comme pour fill/setSurfaceRect. Aucune re-translation
+    /// à la sortie de withBuildOffset (double offset des
+    /// specs escaliers, validation au mauvais endroit).
+    func offsetRect(_ rect: MapRect) -> MapRect {
+        let dx = Float(buildOffsetX) / 10
+        let dz = Float(buildOffsetZ) / 10
+        return MapRect(minX: rect.minX + dx, maxX: rect.maxX + dx,
+                       minZ: rect.minZ + dz, maxZ: rect.maxZ + dz)
+    }
+    func offsetPoint(_ p: SIMD3<Float>) -> SIMD3<Float> {
+        p + SIMD3(Float(buildOffsetX) / 10, 0,
+                  Float(buildOffsetZ) / 10)
+    }
     func registerRoadRect(_ rect: MapRect) {
-        if !roadRects.contains(rect) { roadRects.append(rect) }
+        let placed = offsetRect(rect)
+        if !roadRects.contains(placed) { roadRects.append(placed) }
     }
     func registerProtectedRect(_ rect: MapRect, kind: String) {
+        let placed = offsetRect(rect)
         if !protectedRects.contains(where: {
-            $0.rect == rect && $0.kind == kind
+            $0.rect == placed && $0.kind == kind
         }) {
-            protectedRects.append(ProtectedRect(rect: rect, kind: kind))
+            protectedRects.append(
+                ProtectedRect(rect: placed, kind: kind))
         }
     }
     func isRoad(x: Float, z: Float) -> Bool {
@@ -560,16 +631,18 @@ final class World {
                 "\(name): bâtiment déclaré en phase "
                 + "\(generationPhase.label)")
         }
+        let placedFootprint = offsetRect(footprint)
         let spec = BuildingArchitectureSpec(
-            name: name, footprint: footprint, door: door,
+            name: name, footprint: placedFootprint,
+            door: offsetPoint(door),
             enterable: enterable, floors: floors)
         if !buildingSpecs.contains(where: {
-            $0.name == name && $0.footprint == footprint
+            $0.name == name && $0.footprint == placedFootprint
         }) {
             buildingSpecs.append(spec)
         }
         for road in roadRects
-        where footprint.intersects(road, margin: -0.2) {
+        where placedFootprint.intersects(road, margin: -0.2) {
             let label = "\(name): emprise sur route"
             if !architectureViolations.contains(label) {
                 architectureViolations.append(label)
@@ -622,7 +695,8 @@ final class World {
                       connections: [String]) {
         if !roomSpecs.contains(where: { $0.name == name }) {
             roomSpecs.append(RoomArchitectureSpec(
-                name: name, level: level, center: center,
+                name: name, level: level,
+                center: offsetPoint(center),
                 connections: connections))
         }
     }
@@ -639,6 +713,35 @@ final class World {
         for spec in buildingSpecs where spec.enterable {
             if blocked(spec.door) {
                 issues.append("\(spec.name): porte bouchée")
+            }
+        }
+        // Preuve positive de présence : « porte non bouchée »
+        // est vacuously vrai dans l'air quand le bâtiment a
+        // été construit au mauvais endroit (villa à l'origine
+        // au lieu de l'île). Chaque emprise déclarée doit
+        // contenir de la matière au-dessus du sol.
+        for spec in buildingSpecs {
+            let f = spec.footprint
+            var solidSamples = 0
+            var samples = 0
+            for fx in [Float(0.08), 0.5, 0.92] {
+                for fz in [Float(0.08), 0.5, 0.92] {
+                    let px = f.minX + (f.maxX - f.minX) * fx
+                    let pz = f.minZ + (f.maxZ - f.minZ) * fz
+                    samples += 1
+                    for dy in [Float(0.5), 1.5, 2.5] {
+                        if isSolidAt(SIMD3(
+                            px, World.groundMeters + dy, pz)) {
+                            solidSamples += 1
+                            break
+                        }
+                    }
+                }
+            }
+            if samples > 0 && solidSamples == 0 {
+                issues.append(
+                    "\(spec.name): architecture absente "
+                    + "à l'emprise déclarée")
             }
         }
         for spec in stairSpecs {
@@ -740,6 +843,25 @@ final class World {
                     issues.append(
                         "Centre de pièce bouché: \(room.name)")
                 }
+                // Support réel sous le centre : une pièce
+                // déclarée dans l'air (bâtiment construit
+                // ailleurs) ne doit pas passer la validation.
+                if room.name != "Extérieur" {
+                    var supported = false
+                    var sy = room.center.y - 0.15
+                    while sy > room.center.y - 1.75 {
+                        if isSolidAt(SIMD3(room.center.x, sy,
+                                           room.center.z)) {
+                            supported = true
+                            break
+                        }
+                        sy -= 0.1
+                    }
+                    if !supported {
+                        issues.append(
+                            "Pièce sans support: \(room.name)")
+                    }
+                }
             }
         }
         architectureViolations = Array(Set(issues)).sorted()
@@ -768,23 +890,21 @@ final class World {
     var estateOffsetMeters: (x: Float, z: Float) = (0, 0)
 
     /// Construit un bloc à l'offset donné : `fill` et
-    /// `setSurfaceRect` écrivent translatés, et toutes les
-    /// entités/registres ajoutés pendant le bloc (butins,
-    /// caméras, alarmes, propane, véhicules, portes, marqueurs,
-    /// landmarks, routes, zones protégées, specs architecture)
-    /// sont translatés du même vecteur. Spawn/fuite posés dans
-    /// le bloc suivent aussi. Restauration garantie de l'offset.
+    /// `setSurfaceRect` écrivent translatés ; les registres
+    /// (routes, zones protégées, specs bâtiments/escaliers/
+    /// pièces, marqueurs, landmarks, portes) appliquent
+    /// l'offset à l'enregistrement, une seule fois. Seules
+    /// les entités directes ajoutées pendant le bloc (butins
+    /// et véhicules matérialisés immédiatement, caméras,
+    /// alarmes, propane) et spawn/fuite sont translatés ici.
+    /// Les violations d'architecture ne sont plus filtrées :
+    /// une phase ou une emprise fausse doit rester nommée.
     func withBuildOffset(dxMeters: Float, dzMeters: Float,
                          _ work: () -> Void) {
         let dx = Int((dxMeters * 10).rounded())
         let dz = Int((dzMeters * 10).rounded())
         let counts = (loot.count, cameras.count, alarmPanels.count,
-                      propaneTanks.count, vehicles.count, doors.count,
-                      campaignLandmarks.count, roadRects.count,
-                      protectedRects.count, buildingSpecs.count,
-                      stairSpecs.count, roomSpecs.count)
-        let oldViolations = architectureViolations
-        let oldMarkers = campaignMarkers
+                      propaneTanks.count, vehicles.count)
         let oldSpawn = spawn, oldEscape = escapeCenter
         let prevX = buildOffsetX, prevZ = buildOffsetZ
         buildOffsetX = prevX + dx
@@ -793,49 +913,13 @@ final class World {
         buildOffsetX = prevX
         buildOffsetZ = prevZ
         let d = SIMD3<Float>(dxMeters, 0, dzMeters)
-        func shiftRect(_ r: MapRect) -> MapRect {
-            MapRect(minX: r.minX + dxMeters, maxX: r.maxX + dxMeters,
-                    minZ: r.minZ + dzMeters, maxZ: r.maxZ + dzMeters)
-        }
         for i in min(counts.0, loot.count)..<loot.count { loot[i].pos += d }
         for i in min(counts.1, cameras.count)..<cameras.count { cameras[i].pos += d }
         for i in min(counts.2, alarmPanels.count)..<alarmPanels.count { alarmPanels[i].pos += d }
         for i in min(counts.3, propaneTanks.count)..<propaneTanks.count { propaneTanks[i] += d }
         for i in min(counts.4, vehicles.count)..<vehicles.count { vehicles[i].pos += d }
-        // Portes : définitions déjà offset-aware (Doors.swift),
-        // pas de double translation ici.
-        for i in min(counts.6, campaignLandmarks.count)..<campaignLandmarks.count {
-            campaignLandmarks[i].center += d
-        }
-        for i in min(counts.7, roadRects.count)..<roadRects.count {
-            roadRects[i] = shiftRect(roadRects[i])
-        }
-        for i in min(counts.8, protectedRects.count)..<protectedRects.count {
-            protectedRects[i].rect = shiftRect(protectedRects[i].rect)
-        }
-        for i in min(counts.9, buildingSpecs.count)..<buildingSpecs.count {
-            buildingSpecs[i].footprint = shiftRect(buildingSpecs[i].footprint)
-            buildingSpecs[i].door += d
-        }
-        for i in min(counts.10, stairSpecs.count)..<stairSpecs.count {
-            stairSpecs[i].start += d; stairSpecs[i].end += d
-        }
-        for i in min(counts.11, roomSpecs.count)..<roomSpecs.count {
-            roomSpecs[i].center += d
-        }
-        for (id, pos) in campaignMarkers where oldMarkers[id] != pos {
-            campaignMarkers[id] = pos + d
-        }
         if spawn != oldSpawn { spawn += d }
         if escapeCenter != oldEscape { escapeCenter += d }
-        // Validation intra-phase en coordonnées locales : seules
-        // les portes rejetées (définitions offset-aware, réelles)
-        // survivent ; le reste est revalidé en fin de builder
-        // sur les specs translatées.
-        architectureViolations = oldViolations
-            + architectureViolations.filter {
-                !oldViolations.contains($0) && $0.contains("Porte")
-            }
     }
     /// Vrai après le chargement d'une sauvegarde dense ancienne :
     /// le contrôleur relève alors les positions d'objets de
@@ -1422,6 +1506,10 @@ final class World {
         dirtyIndex = true
         dirtyRecipes = true
         dirtyBrickIndices.formUnion(allocatedBrickSet)
+        // Aussi en file index : les briques lointaines masquées
+        // à la publication complète doivent être republiées
+        // quand leur atlas partira en arrière-plan.
+        dirtyIndexBricks.formUnion(allocatedBrickSet)
     }
 
     private func freeAllocatedBrick(_ bi: Int) {
@@ -1693,13 +1781,28 @@ final class World {
             generationBaseVehicles = 0
             generationBaseLoot = 0
             generationBaseStairs = 0
+            generationStack = generationStack.map {
+                ($0.name, $0.phase, 0, 0, 0, 0)
+            }
         }
         generatedStreamChunks = []
         streamEntityChunks = []
         takenLootNames = []
-        buildOffsetX = 0
-        buildOffsetZ = 0
-        estateOffsetMeters = (0, 0)
+        if generationDepth > 0 {
+            // Builder imbriqué dans une génération parente
+            // (villa dans l'open world, offset île 864/704) :
+            // le reset ne doit JAMAIS effacer l'offset actif,
+            // sinon tous les voxels du domaine sont écrits à
+            // l'origine pendant que spawn/marqueurs/portes
+            // restent sur l'île — villa invisible, masse et
+            // explosif sans cible au raycast.
+            estateOffsetMeters = (Float(buildOffsetX) / 10,
+                                  Float(buildOffsetZ) / 10)
+        } else {
+            buildOffsetX = 0
+            buildOffsetZ = 0
+            estateOffsetMeters = (0, 0)
+        }
     }
 
     /// Déchargement complet avant chargement d'une autre map
@@ -1763,9 +1866,17 @@ final class World {
         // inchangée (normalisée), distances converties à la fin.
         let inv = 1.0 / World.voxelSize
         let o = origin * inv
-        var vx = Int(clampf(o.x, -10000, 10000).rounded(.down))
-        var vy = Int(clampf(o.y, -10000, 10000).rounded(.down))
-        var vz = Int(clampf(o.z, -10000, 10000).rounded(.down))
+        // Bornes fondées sur les dimensions réelles de la map
+        // littérale (19200 x 192 x 15360 voxels) : l'ancien
+        // clamp à 10000 ramenait l'origine du rayon à x=1000 m
+        // dans tout l'est de la map — masse et explosif sans
+        // impact au centre-ville, au cap lointain et au circuit.
+        var vx = Int(clampf(o.x, -64,
+                            Float(World.width + 64)).rounded(.down))
+        var vy = Int(clampf(o.y, -64,
+                            Float(World.height + 64)).rounded(.down))
+        var vz = Int(clampf(o.z, -64,
+                            Float(World.depth + 64)).rounded(.down))
 
         // Départ déjà dans un solide : impact immédiat.
         let startMat = voxel(vx, vy, vz)

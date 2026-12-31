@@ -11,7 +11,10 @@ import UIKit
 // avant que la copie canonique existe.
 
 enum UserStorage {
-    static let builderVersion = 33
+    /// 34 : villa open world reconstruite sur l'île (offset
+    /// préservé au reset imbriqué) — géométrie pristine
+    /// changée, cache/hashes invalidés, delta joueur conservé.
+    static let builderVersion = 34
 
     static var documents: URL {
         FileManager.default.urls(
@@ -219,6 +222,7 @@ enum UserStorage {
             return false
         }
         ensureDirectories()
+        var restored = false
         if let name = defaults.string(
                 forKey: legacyDevBlankBackupKey),
            !name.contains("/"), name.hasSuffix(".vmsave"),
@@ -228,7 +232,15 @@ enum UserStorage {
             // Restauration sélective : campagne.json exclu,
             // maps du créateur exclues, retour arrière complet
             // intégré si une écriture échoue.
-            _ = try? restoreMapBackupData(data)
+            restored = (try? restoreMapBackupData(data)) != nil
+        }
+        if !restored {
+            // Sauvegarde absente, illisible ou restauration en
+            // échec : retour réel à la map officielle pristine
+            // (persistance map vide effacée), progression et
+            // maps du créateur intacts. Sans cela l'appareil
+            // restait coincé sur la map vide, flag déjà effacé.
+            removeOfficialMapPersistence()
         }
         defaults.set(false, forKey: legacyDevBlankKey)
         defaults.removeObject(forKey: legacyDevBlankBackupKey)

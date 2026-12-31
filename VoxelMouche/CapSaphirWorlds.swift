@@ -24,18 +24,31 @@ struct ChunkWindow {
     /// dépasse le bord du chunk central de plus de 6 m, jamais
     /// d'oscillation sur une frontière.
     mutating func update(player: SIMD3<Float>) -> Bool {
-        let cx = Float(centerX) * Self.chunkMeters
-        let cz = Float(centerZ) * Self.chunkMeters
         var moved = false
-        if player.x < cx - 6 && centerX > 0 {
-            centerX -= 1; moved = true
-        } else if player.x > cx + Self.chunkMeters + 6 && centerX < World.width / 320 - 1 {
-            centerX += 1; moved = true
-        }
-        if player.z < cz - 6 && centerZ > 0 {
-            centerZ -= 1; moved = true
-        } else if player.z > cz + Self.chunkMeters + 6 && centerZ < World.depth / 320 - 1 {
-            centerZ += 1; moved = true
+        // Boucle de rattrapage : après téléportation ou entrée
+        // open world loin du centre initial, la fenêtre rejoint
+        // le joueur dans le même appel au lieu d'un chunk par
+        // frame (destruction refusée hors fenêtre entre-temps).
+        // En déplacement normal, l'hystérésis 6 m borne le
+        // glissement à un chunk comme avant.
+        while true {
+            let cx = Float(centerX) * Self.chunkMeters
+            let cz = Float(centerZ) * Self.chunkMeters
+            var stepped = false
+            if player.x < cx - 6 && centerX > 0 {
+                centerX -= 1; stepped = true
+            } else if player.x > cx + Self.chunkMeters + 6
+                        && centerX < World.width / 320 - 1 {
+                centerX += 1; stepped = true
+            }
+            if player.z < cz - 6 && centerZ > 0 {
+                centerZ -= 1; stepped = true
+            } else if player.z > cz + Self.chunkMeters + 6
+                        && centerZ < World.depth / 320 - 1 {
+                centerZ += 1; stepped = true
+            }
+            if !stepped { break }
+            moved = true
         }
         if moved { slideCount += 1 }
         return moved
@@ -106,7 +119,9 @@ extension World {
     }
 
     func marker(_ id: String, _ x: Float, _ y: Float, _ z: Float) {
-        campaignMarkers[id] = SIMD3(x, y, z)
+        // Coordonnées monde dès l'enregistrement (offset du
+        // quartier appliqué une seule fois, comme les voxels).
+        campaignMarkers[id] = offsetPoint(SIMD3(x, y, z))
         if id == "pc" || id == "dealer" || id == "armurier"
             || id.hasPrefix("property-") || id.contains("spawn") {
             registerProtectedRect(MapRect(
@@ -279,7 +294,8 @@ extension World {
     func landmark(_ x: Float, _ z: Float, _ w: Float, _ h: Float,
                   _ d: Float, _ color: SIMD4<Float>) {
         campaignLandmarks.append(
-            (center: SIMD3(x, World.groundMeters + h / 2, z),
+            (center: offsetPoint(
+                SIMD3(x, World.groundMeters + h / 2, z)),
              size: SIMD3(w, h, d), color: color))
     }
 
