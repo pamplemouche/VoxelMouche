@@ -173,7 +173,7 @@ enum Mat {
     }
 }
 
-struct AlarmPanel { var pos: SIMD3<Float>; var yaw: Float; var alive: Bool = true }; struct LootItem {
+struct LootItem {
     var pos: SIMD3<Float>      // mètres, centre du modèle 3D
     var name: String
     var value: Int             // euros
