@@ -25,6 +25,26 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Vérifications génération et régressions
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_capsaphir.py
+          python3 scripts/verify_generation_phases.py
+          python3 scripts/verify_phase0.py
+          python3 scripts/verify_sparse_estate.py
+          python3 scripts/verify_vehicles.py
+          swiftc -O -o /tmp/vm-harness \
+            scripts/verify_runtime_harness.swift \
+            VoxelMouche/Types.swift \
+            VoxelMouche/World.swift \
+            VoxelMouche/VillaCotiereEstate.swift \
+            VoxelMouche/CapSaphirWorlds.swift \
+            VoxelMouche/StreamWorld.swift \
+            VoxelMouche/Vehicles.swift \
+            VoxelMouche/Doors.swift \
+            VoxelMouche/LootModels.swift
+          /tmp/vm-harness
+
       - name: Installer XcodeGen
         run: brew install xcodegen
 
