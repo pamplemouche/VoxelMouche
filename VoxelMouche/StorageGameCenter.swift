@@ -14,7 +14,7 @@ enum UserStorage {
     /// 34 : villa open world reconstruite sur l'île (offset
     /// préservé au reset imbriqué) — géométrie pristine
     /// changée, cache/hashes invalidés, delta joueur conservé.
-    static let builderVersion = 34
+    static let builderVersion = 35
 
     static var documents: URL {
         FileManager.default.urls(

@@ -555,6 +555,15 @@ l'IPA. Pour activer :
   officielle pristine si la sauvegarde est absente ou
   illisible. Les clés legacy sont ensuite effacées : le
   lancement suivant est un no-op.
+- **Plafond briques génération (builderVersion 35)** : la ville
+  entière ne tient pas résidente sous 6 000 briques ; pendant la
+  génération, les quartiers finis partent en snapshot RLE par
+  lots (lecture à travers le snapshot, restauration à l'approche)
+  au lieu d'être tronqués par les refus. Résidence finale bornée
+  à 5 600 briques pour la marge de destruction. Files
+  véhicules/butins matérialisées à la fermeture (elles étaient
+  vidées avant), caméras/propane translatés à l'enregistrement.
+  Harness CI : refus plafond = 0 et marge en échec dur.
 - **Map cassée corrigée (builderVersion 34)** : la villa open
   world était construite à l'origine au lieu de l'île (le reset
   du builder imbriqué effaçait l'offset du quartier), la phase

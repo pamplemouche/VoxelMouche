@@ -52,10 +52,13 @@ check(pending.stairs == 0 && pending.vehicles == 0
 check(world.allocatedBrickCount <= World.maxAllocatedBricks,
       "briques allouées \(world.allocatedBrickCount)"
       + "/\(World.maxAllocatedBricks)")
-if world.brickCapRefusals > 0 {
-    warn("refus plafond briques pendant génération : "
-         + "\(world.brickCapRefusals)")
-}
+check(world.brickCapRefusals == 0,
+      "aucun refus plafond briques pendant génération "
+      + "(\(world.brickCapRefusals))")
+check(world.allocatedBrickCount <= 5800,
+      "marge de destruction après génération : "
+      + "\(world.allocatedBrickCount)/5800 résidentes, "
+      + "\(world.evictedBrickCount) évincées en snapshot")
 for v in world.architectureViolations { warn("violation: \(v)") }
 for needle in ["architecture absente", "Pièce sans support",
                "ordre violé", "files non matérialisées",
@@ -153,10 +156,16 @@ for (name, p) in [
                             maxDistance: 3.6)
     check(hit != nil, "raycast sol \(name) : impact")
 }
+// Hall villa : la dalle du palier est au-dessus, impact
+// attendu. Extérieur (spawn île) : ciel libre, aucun impact.
 check(world.raycast(origin: SIMD3(944, World.groundMeters + 2, 751),
                     direction: SIMD3(0, 1, 0),
+                    maxDistance: 3.6) != nil,
+      "raycast plafond hall villa : dalle présente")
+check(world.raycast(origin: SIMD3(850, World.groundMeters + 2, 690),
+                    direction: SIMD3(0, 1, 0),
                     maxDistance: 3.6) == nil,
-      "raycast ciel villa : pas d'impact")
+      "raycast ciel extérieur villa : pas d'impact")
 
 // --- Fenêtre de simulation : spawn île et téléportation ---
 var window = ChunkWindow(centerX: 0, centerZ: 1)

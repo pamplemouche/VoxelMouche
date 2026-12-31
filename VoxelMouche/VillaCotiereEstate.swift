@@ -188,11 +188,11 @@ extension World {
         buildDoors(placeLeaves: true)
         setSpawn(SIMD3(8.0, World.groundMeters, 41.0))
         setEscapeCenter(SIMD3(94.0, 4.3, 114.0))
-        propaneTanks = [
-            SIMD3(94.6, 4.7, 49.4),
-            SIMD3(95.6, 4.7, 49.4),
-            SIMD3(95.1, 4.7, 50.4),
-        ]
+        for tank in [SIMD3<Float>(94.6, 4.7, 49.4),
+                     SIMD3<Float>(95.6, 4.7, 49.4),
+                     SIMD3<Float>(95.1, 4.7, 50.4)] {
+            registerPropane(tank)
+        }
         queueLoot(contentsOf: [
             LootItem(pos: SIMD3(8.0, 4.4, 36.0), name: "Tableau du poste de garde", value: 1200, kind: .painting, yaw: 0),
             LootItem(pos: SIMD3(116.0, 4.4, 14.0), name: "Tableau de l'atelier de course", value: 1500, kind: .painting, yaw: 0),
@@ -220,7 +220,7 @@ extension World {
             LootItem(pos: SIMD3(103.0, 1.4, 47.0), name: "Bouteilles de la cave de l'aile est", value: 900, kind: .bottles, yaw: 0),
             LootItem(pos: SIMD3(113.0, 8.0, 58.0), name: "Bijoux de la suite de l'aile est", value: 1900, kind: .jewelry, yaw: 0),
         ])
-        cameras = [
+        for camera in [
             CameraUnit(pos: SIMD3(80.0, 6.8, 45.0), baseYaw: Float.pi, phase: 0.0),
             CameraUnit(pos: SIMD3(40.0, 6.6, 45.0), baseYaw: Float.pi, phase: 1.3),
             CameraUnit(pos: SIMD3(74.0, 6.4, 71.0), baseYaw: Float.pi, phase: 2.6),
@@ -231,7 +231,7 @@ extension World {
             CameraUnit(pos: SIMD3(15.0, 6.4, 85.0), baseYaw: Float.pi, phase: 3.3),
             CameraUnit(pos: SIMD3(110.0, 6.4, 89.0), baseYaw: Float.pi, phase: 4.6),
             CameraUnit(pos: SIMD3(56.0, 6.2, 9.0), baseYaw: Float.pi, phase: 5.9),
-        ]
+        ] { registerCamera(camera) }
         _ = variant
         finishGeneration()
         // Compaction Phase 0 : couches uniformes -> recettes,

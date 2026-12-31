@@ -157,6 +157,11 @@ final class World {
     private(set) var brickCapRefusals = 0
     private var cachedBrick = -1
     private var cachedSlot = -1
+    /// Cache de lecture d'une brique évincée décodée : voxel()
+    /// lit à travers le snapshot RLE (matière réelle hors
+    /// anneau) sans le redécoder à chaque voxel.
+    private var evictedCacheBrick = -1
+    private var evictedCacheData: [UInt8] = []
     /// Snapshots RLE des briques évincées hors anneau (paires
     /// valeur/compte UInt16), restaurés à l'entrée dans l'anneau.
     private(set) var evictedBricks: [Int: [UInt8]] = [:]
@@ -304,8 +309,8 @@ final class World {
     /// butins, valide, journalise les compteurs réels.
     func finishGeneration() {
         guard generationDepth > 0 else { return }
-        generationDepth -= 1
-        if generationDepth > 0 {
+        if generationDepth > 1 {
+            generationDepth -= 1
             // Fermeture d'une sous-génération : ses véhicules
             // et butins restent en file pour les phases 4/5 du
             // parent ; le parent reprend nom, phase et bases.
@@ -322,8 +327,27 @@ final class World {
             }
             return
         }
+        // Avancer AVANT de fermer : advanceGenerationPhase
+        // rouvre une génération (et vide les files) si la
+        // profondeur est déjà retombée à zéro — les véhicules
+        // et butins en file disparaissaient sans matérialiser.
         advanceGenerationPhase(to: .loot)
         validateGenerationPhase(.loot)
+        generationDepth = 0
+        // Résidence finale bornée : garder une marge sous le
+        // plafond pour que masse/explosif puissent matérialiser
+        // le sol sentinelle dès la première frame. Le surplus
+        // part en snapshot RLE, loin du spawn d'abord.
+        if allocatedBrickCount > 5600 {
+            let focus = brickIndex(
+                bx: max(0, min(World.brickWidth - 1,
+                               Int(spawn.x / 1.6))),
+                by: 2,
+                bz: max(0, min(World.brickDepth - 1,
+                               Int(spawn.z / 1.6))))
+            evictFarthestBricks(
+                count: allocatedBrickCount - 5600, from: focus)
+        }
         let pending = pendingGenerationCounts
         if pending.stairs > 0 || pending.vehicles > 0
             || pending.loot > 0 {
@@ -588,6 +612,17 @@ final class World {
     func offsetPoint(_ p: SIMD3<Float>) -> SIMD3<Float> {
         p + SIMD3(Float(buildOffsetX) / 10, 0,
                   Float(buildOffsetZ) / 10)
+    }
+    /// Caméra déclarée en coordonnées locales du quartier :
+    /// translatée à l'enregistrement comme les butins, jamais
+    /// laissée à l'origine quand le quartier est translaté.
+    func registerCamera(_ camera: CameraUnit) {
+        var placed = camera
+        placed.pos = offsetPoint(camera.pos)
+        cameras.append(placed)
+    }
+    func registerPropane(_ p: SIMD3<Float>) {
+        propaneTanks.append(offsetPoint(p))
     }
     func registerRoadRect(_ rect: MapRect) {
         let placed = offsetRect(rect)
@@ -1101,6 +1136,7 @@ final class World {
             if let snap = evictedBricks[bi] {
                 freed += snap.count
                 evictedBricks.removeValue(forKey: bi)
+                if evictedCacheBrick == bi { evictedCacheBrick = -1 }
                 brickCodes[bi] = 0
                 markBrickDirty(bi)
             } else if brickState(bi) == .allocated {
@@ -1294,8 +1330,22 @@ final class World {
         if !inBounds(x, y, z) { return Mat.air }
         let bi = brickIndex(bx: x >> 4, by: y >> 4, bz: z >> 4)
         switch brickState(bi) {
-        case .empty, .evicted:
+        case .empty:
             return Mat.air
+        case .evicted:
+            // Hors anneau ne veut pas dire absent : la matière
+            // évincée reste lisible (raycast, validations,
+            // physique) via son snapshot, restaurée en brique
+            // allouée seulement à la première écriture.
+            if evictedCacheBrick != bi {
+                guard let snap = evictedBricks[bi] else {
+                    return Mat.air
+                }
+                evictedCacheData = World.decodeBrickRLE(snap)
+                evictedCacheBrick = bi
+            }
+            return evictedCacheData[
+                ((y & 15) * 16 + (z & 15)) * 16 + (x & 15)]
         case .sentinel:
             let rid = Int(brickRecipeCode(bi)) - 1
             guard rid >= 0 && rid < recipes.count else { return Mat.air }
@@ -1433,6 +1483,7 @@ final class World {
                     continue
                 }
                 evictedBricks[bi] = World.encodeBrickRLE(data)
+                if evictedCacheBrick == bi { evictedCacheBrick = -1 }
                 freeAllocatedBrick(bi)
                 brickCodes[bi] = World.evictedBrickCode
                 cachedBrick = -1
@@ -1441,6 +1492,40 @@ final class World {
             }
         }
         return (restored, evicted)
+    }
+
+    /// Évince par lot les briques allouées les plus loin d'une
+    /// brique focale (snapshot RLE, slot libéré). Utilisé par
+    /// la génération au plafond : le quartier en construction
+    /// reste résident, les quartiers finis partent en snapshot
+    /// au lieu d'être tronqués par les refus.
+    @discardableResult
+    func evictFarthestBricks(count: Int, from focus: Int) -> Int {
+        let fc = brickCoords(focus)
+        func distance2(_ bi: Int) -> Int {
+            let c = brickCoords(bi)
+            let dx = c.0 - fc.0
+            let dz = c.2 - fc.2
+            return dx * dx + dz * dz
+        }
+        var evicted = 0
+        for bi in allocatedBrickSet
+            .sorted(by: { distance2($0) > distance2($1) }) {
+            if evicted >= count { break }
+            guard bi != focus,
+                  brickState(bi) == .allocated,
+                  let data = allocatedBrickData(bi) else {
+                continue
+            }
+            evictedBricks[bi] = World.encodeBrickRLE(data)
+            if evictedCacheBrick == bi { evictedCacheBrick = -1 }
+            freeAllocatedBrick(bi)
+            brickCodes[bi] = World.evictedBrickCode
+            cachedBrick = -1
+            markBrickDirty(bi)
+            evicted += 1
+        }
+        return evicted
     }
     func allocatedSlot(_ bi: Int) -> Int? {
         guard brickState(bi) == .allocated else {
@@ -1530,6 +1615,7 @@ final class World {
         case .empty, .evicted: break
         }
         evictedBricks.removeValue(forKey: bi)
+                if evictedCacheBrick == bi { evictedCacheBrick = -1 }
         brickCodes[bi] = 0
         cachedBrick = -1
         markBrickDirty(bi)
@@ -1546,6 +1632,7 @@ final class World {
         case .empty, .evicted: break
         }
         evictedBricks.removeValue(forKey: bi)
+                if evictedCacheBrick == bi { evictedCacheBrick = -1 }
         brickCodes[bi] = World.sentinelBrickCodeBase
             + UInt16(recipeID(recipe))
         sentinelBrickCount += 1
@@ -1574,6 +1661,18 @@ final class World {
             brickCapRefusals += 1
             return nil
         }
+        if freeSlots.isEmpty && generationActive {
+            // Génération au plafond : la ville entière ne tient
+            // pas résidente (villa + quartiers > 6000 briques),
+            // mais elle ne doit jamais être tronquée. Les
+            // briques les plus loin du chantier courant partent
+            // en snapshot RLE par lots ; voxel() les lit à
+            // travers, l'anneau les restaure à l'approche.
+            _ = compactAllocatedBricks(maxScan: 512)
+            if freeSlots.isEmpty {
+                evictFarthestBricks(count: 256, from: bi)
+            }
+        }
         guard let slot = freeSlots.popLast() else {
             brickCapRefusals += 1
             return nil
@@ -1583,6 +1682,7 @@ final class World {
         var nonAir = 0
         if brickState(bi) == .evicted,
            let snapshot = evictedBricks.removeValue(forKey: bi) {
+            if evictedCacheBrick == bi { evictedCacheBrick = -1 }
             data = World.decodeBrickRLE(snapshot)
             nonAir = data.reduce(0) { $0 + ($1 == Mat.air ? 0 : 1) }
         } else if brickState(bi) == .sentinel {
@@ -1745,6 +1845,7 @@ final class World {
         sentinelBrickCount = 0
         brickCapRefusals = 0
         evictedBricks = [:]
+        evictedCacheBrick = -1
         allocatedBrickSet = []
         cachedBrick = -1
         cachedSlot = -1
@@ -3544,6 +3645,9 @@ final class World {
                                         World.evictedBrickCode
                                     evictedBricks[bi] =
                                         World.encodeBrickRLE(brick)
+                                    if evictedCacheBrick == bi {
+                                        evictedCacheBrick = -1
+                                    }
                                     markBrickDirty(bi)
                                 } else if let slot =
                                     materializeBrick(bi) {
@@ -3612,6 +3716,7 @@ final class World {
                         else { continue }
                         if brickState(bi) == .evicted {
                             evictedBricks[bi] = World.encodeBrickRLE(data)
+                if evictedCacheBrick == bi { evictedCacheBrick = -1 }
                             markBrickDirty(bi)
                             copied += 1
                         } else if let slot = materializeBrick(bi),

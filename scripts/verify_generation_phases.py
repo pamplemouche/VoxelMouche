@@ -134,8 +134,8 @@ check(cap.count("finishGeneration()") >= 8,
       "contrats, hangar, corniche, open world, QG : génération close")
 check("chunk-" in stream and "addStreamEntities" in stream,
       "chunks streamés : entités après murs/escaliers/meubles")
-check("builderVersion = 34" in storage,
-      "builderVersion 34 (cache pristine invalidé)")
+check("builderVersion = 35" in storage,
+      "builderVersion 35 (cache pristine invalidé)")
 
 # Simulation ordre des phases : files matérialisées à leur phase
 class Gen:
@@ -335,6 +335,32 @@ check("if !restored {" in storage
           "restoreLegacyDevBlankMapIfNeeded")[1].split(
           "mapsDirectory")[0],
       "legacy map vide sans backup : retour pristine réel")
+
+# Plafond briques génération (run 57 : 6000 saturé, génération
+# tronquée, files véhicules/butins vidées à la fermeture).
+check("evictFarthestBricks(count: 256, from: bi)" in world
+      and "generationActive" in world.split(
+          "func materializeBrick")[1].split("guard let slot")[0],
+      "plafond génération : éviction par lots, jamais tronquée")
+check("case .evicted:" in world.split("func voxel(")[1].split(
+          "func voxelAtIndex")[0]
+      and "decodeBrickRLE(snap)" in world,
+      "voxel() lit la matière évincée à travers le snapshot")
+finish = world.split("func finishGeneration()")[1].split(
+    "private func materializeGenerationPhase")[0]
+check(finish.index("advanceGenerationPhase(to: .loot)")
+      < finish.index("generationDepth = 0"),
+      "fermeture génération : files matérialisées avant depth=0")
+check("allocatedBrickCount > 5600" in finish,
+      "résidence finale bornée : marge de destruction")
+check("registerCamera(camera)" in read(
+          "VoxelMouche/VillaCotiereEstate.swift")
+      and "registerCamera(camera)" in cap
+      and "registerPropane" in cap,
+      "caméras/propane translatés à l'enregistrement")
+check("brickCapRefusals == 0" in harness
+      and "allocatedBrickCount <= 5800" in harness,
+      "harness : refus plafond et marge en échec dur")
 
 print()
 if failures:

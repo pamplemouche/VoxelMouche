@@ -618,7 +618,7 @@ extension World {
                 fill(fx, fx + 34, g + 1, g + 30, fz, fz + 34, Mat.white)
                 fill(fx, fx + 34, g + 31, g + 33, fz, fz + 34, Mat.red)
             }
-            propaneTanks.append(SIMD3(44, 4.2, 98))
+            registerPropane(SIMD3(44, 4.2, 98))
             _ = compactAllocatedBricks()
         }
         withBuildOffset(dxMeters: World.LiteralLayout.ateliersOffset.x,
@@ -749,12 +749,12 @@ extension World {
                 secretLoot(6 + i, spot.0, spot.1, spot.2)
             }
             // Caméras de ville (alerte étoiles).
-            cameras.append(contentsOf: [
+            for camera in [
                 CameraUnit(pos: SIMD3(124, 8, 62), baseYaw: Float.pi, phase: 0.5),
                 CameraUnit(pos: SIMD3(131, 9, 100), baseYaw: Float.pi, phase: 1.9),
                 CameraUnit(pos: SIMD3(149, 8, 96), baseYaw: Float.pi, phase: 3.3),
                 CameraUnit(pos: SIMD3(28, 7, 88), baseYaw: Float.pi, phase: 4.7)
-            ])
+            ] { registerCamera(camera) }
             car(960, 850, g + 1, alongX: true, length: 53, width: 21,
                 color: Mat.black, van: true, name: "Van blindé du CLUB")
         }
