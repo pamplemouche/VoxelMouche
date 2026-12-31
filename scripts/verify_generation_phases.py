@@ -361,6 +361,22 @@ check("registerCamera(camera)" in read(
 check("brickCapRefusals == 0" in harness
       and "allocatedBrickCount <= 5800" in harness,
       "harness : refus plafond et marge en échec dur")
+# Run 59 : 11 -> 2 FAIL (architecture absente, pièce sans
+# support), briques 5600, refus 0, évincées 6604. Causes :
+# présence échantillonnée en 9 points intérieurs (coques
+# creuses manquées) et support cherché depuis centre.y-0,15
+# (dalle au dessus exactement à centre.y sautée).
+check("func architecturePresent" in world
+      and "allocatedBrickData(bi)" in world.split(
+          "func architecturePresent")[1].split(
+          "func validateArchitecture")[0],
+      "présence architecture : scan briques, snapshots évincés lus")
+check("solidSamples" not in world,
+      "présence architecture : plus d'échantillon 9 points intérieurs")
+check("room.center.y - 0.05" in world
+      and "room.center.y - 0.15" not in world
+      and "item.pos.y - 0.05" in world,
+      "support pièce/butin : dalle sous les pieds incluse")
 
 print()
 if failures:

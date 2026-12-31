@@ -522,8 +522,11 @@ final class World {
             }
             // Support réel sous le modèle (sol, meuble, caisse)
             // à moins de 1,3 m, jamais un modèle flottant.
+            // Départ à -0,05 : le voxel juste sous les pieds,
+            // dont le dessus est exactement à pos.y — partir
+            // de -0,15 sautait la dalle de support elle-même.
             var supported = false
-            var y = item.pos.y - 0.15
+            var y = item.pos.y - 0.05
             while y > item.pos.y - 1.35 {
                 if isSolidAt(SIMD3(item.pos.x, y, item.pos.z)) {
                     supported = true
@@ -736,6 +739,66 @@ final class World {
                 connections: connections))
         }
     }
+    /// Matière réelle au-dessus du sol dans l'emprise déclarée,
+    /// brique par brique. Les briques évincées sont lues via
+    /// leur snapshot RLE (`allocatedBrickData` décode les
+    /// évincées) : hors anneau ne veut pas dire absent, et la
+    /// validation ne doit ni les lire comme de l'air ni les
+    /// restaurer en masse (plafond 6000). Les sentinelles
+    /// passent par `voxel()`, recette comprise.
+    private func architecturePresent(
+        _ spec: BuildingArchitectureSpec) -> Bool {
+        let f = spec.footprint
+        let x0 = max(0, Int(floor(f.minX * 10)))
+        let x1 = min(World.width - 1,
+                     Int(ceil(f.maxX * 10)) - 1)
+        let z0 = max(0, Int(floor(f.minZ * 10)))
+        let z1 = min(World.depth - 1,
+                     Int(ceil(f.maxZ * 10)) - 1)
+        guard x0 <= x1, z0 <= z1 else { return false }
+        // Au-dessus de la surface du sol (y=groundY) jusqu'à
+        // 12,8 m : murs, dalles et toits des bâtiments déclarés.
+        let y0 = World.groundY + 1
+        let y1 = min(World.height - 1, World.groundY + 128)
+        for by in (y0 >> 4)...(y1 >> 4) {
+            for bz in (z0 >> 4)...(z1 >> 4) {
+                for bx in (x0 >> 4)...(x1 >> 4) {
+                    let bi = brickIndex(bx: bx, by: by, bz: bz)
+                    let lx0 = max(x0, bx * 16) - bx * 16
+                    let lx1 = min(x1, bx * 16 + 15) - bx * 16
+                    let ly0 = max(y0, by * 16) - by * 16
+                    let ly1 = min(y1, by * 16 + 15) - by * 16
+                    let lz0 = max(z0, bz * 16) - bz * 16
+                    let lz1 = min(z1, bz * 16 + 15) - bz * 16
+                    if let data = allocatedBrickData(bi) {
+                        // Allouée ou évincée (snapshot décodé).
+                        for ly in ly0...ly1 {
+                            for lz in lz0...lz1 {
+                                for lx in lx0...lx1
+                                where Mat.isSolid(data[
+                                    (ly * 16 + lz) * 16 + lx]) {
+                                    return true
+                                }
+                            }
+                        }
+                    } else if brickState(bi) == .sentinel {
+                        for ly in ly0...ly1 {
+                            for lz in lz0...lz1 {
+                                for lx in lx0...lx1
+                                where Mat.isSolid(voxel(
+                                    bx * 16 + lx, by * 16 + ly,
+                                    bz * 16 + lz)) {
+                                    return true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     /// Validation géométrique légère mais réelle : portes et
     /// paliers d'escalier doivent avoir de l'air à hauteur corps,
     /// aucun bâtiment entrable sans porte déclarée.
@@ -754,31 +817,16 @@ final class World {
         // Preuve positive de présence : « porte non bouchée »
         // est vacuously vrai dans l'air quand le bâtiment a
         // été construit au mauvais endroit (villa à l'origine
-        // au lieu de l'île). Chaque emprise déclarée doit
-        // contenir de la matière au-dessus du sol.
-        for spec in buildingSpecs {
-            let f = spec.footprint
-            var solidSamples = 0
-            var samples = 0
-            for fx in [Float(0.08), 0.5, 0.92] {
-                for fz in [Float(0.08), 0.5, 0.92] {
-                    let px = f.minX + (f.maxX - f.minX) * fx
-                    let pz = f.minZ + (f.maxZ - f.minZ) * fz
-                    samples += 1
-                    for dy in [Float(0.5), 1.5, 2.5] {
-                        if isSolidAt(SIMD3(
-                            px, World.groundMeters + dy, pz)) {
-                            solidSamples += 1
-                            break
-                        }
-                    }
-                }
-            }
-            if samples > 0 && solidSamples == 0 {
-                issues.append(
-                    "\(spec.name): architecture absente "
-                    + "à l'emprise déclarée")
-            }
+        // au lieu de l'île). Scan par briques de toute
+        // l'emprise, snapshots évincés inclus : 9 points
+        // intérieurs manquaient les coques creuses dont les
+        // murs sont au périmètre, et une brique évincée hors
+        // anneau reste de la matière réelle, pas de l'air.
+        for spec in buildingSpecs
+        where !architecturePresent(spec) {
+            issues.append(
+                "\(spec.name): architecture absente "
+                + "à l'emprise déclarée")
         }
         for spec in stairSpecs {
             if blocked(spec.start) || blocked(spec.end) {
@@ -882,9 +930,15 @@ final class World {
                 // Support réel sous le centre : une pièce
                 // déclarée dans l'air (bâtiment construit
                 // ailleurs) ne doit pas passer la validation.
+                // Départ à -0,05 : la dalle dont le dessus est
+                // exactement à center.y (balcons villa y=7,2,
+                // dalle y=71) était sautée par un départ à
+                // -0,15, d'où « pièce sans support » sur des
+                // balcons bien dallés. isSolidAt lit les
+                // briques évincées via leur snapshot.
                 if room.name != "Extérieur" {
                     var supported = false
-                    var sy = room.center.y - 0.15
+                    var sy = room.center.y - 0.05
                     while sy > room.center.y - 1.75 {
                         if isSolidAt(SIMD3(room.center.x, sy,
                                            room.center.z)) {
